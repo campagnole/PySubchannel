@@ -1,0 +1,177 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Elemento Siemens/KWU 16x16-20 (Angra 2)
+# Arquivo: src/pysubchannel/io/presets/kwu_16x16.yaml
+# ==============================================================================
+# Elemento combustível Siemens/KWU Konvoi 16x16-20 (Angra 2):
+#   • 256 posições (16 x 16) = 236 varetas combustíveis UO2 + 20 tubos guias
+#     com simetria octante (289 subcanais, 544 gaps).
+#   • Altura ativa H = 3.90 m, passo P = 14.30 mm, D_rod = 10.75 mm, D_gt = 13.70 mm.
+#   • 9 grades espaçadoras: 2 NMV nas extremidades + 7 MV intermediárias.
+
+case:
+  name: kwu_16x16_angra2
+  description: "Elemento Siemens/KWU 16x16-20 Angra 2 (236 varetas, 20 tubos guias, 9 grades)"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 16
+  pitch: 14.30 mm
+  rod_diameter: 10.75 mm
+  guide_tube_diameter: 13.70 mm
+  height: 3.90 m
+  n_z: 24
+  boundary_condition: symmetry
+  guide_tube_arrangement: custom
+  guide_tube_positions:
+    # 20 tubos guias com simetria octante (coordenadas 0-indexadas 0..15)
+    - [2, 4]
+    - [2, 11]
+    - [4, 2]
+    - [4, 6]
+    - [4, 9]
+    - [4, 13]
+    - [6, 4]
+    - [6, 6]
+    - [6, 9]
+    - [6, 11]
+    - [9, 4]
+    - [9, 6]
+    - [9, 9]
+    - [9, 11]
+    - [11, 2]
+    - [11, 6]
+    - [11, 9]
+    - [11, 13]
+    - [13, 4]
+    - [13, 11]
+
+spacer_grids:
+  decay_superposition: max
+  items:
+    - z_center: 0.06 m
+      strap_height: 40 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.75
+      blockage_ratio: 0.20
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+    - z_center: 0.55 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 1.08 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 1.61 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 2.14 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 2.67 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 3.20 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 3.55 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.00
+      blockage_ratio: 0.25
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 26 deg
+      delta_beta_mv: 0.018
+      tdc: 0.036
+    - z_center: 3.84 m
+      strap_height: 40 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.75
+      blockage_ratio: 0.20
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+
+operating:
+  pressure_out: 15.8 MPa
+  mass_flux: 3400.0
+  t_inlet: 291.3 C
+  q_rod_avg: 20.5 kW/m
+  axial_profile: sine
+  radial_profile: cosine
+  radial_peaking_factor: 1.30
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  r_fuel: 4.555 mm                # Pastilha UO2 típica KWU 16x16 (D_pellet = 9.11 mm)
+  r_clad_inner: 4.650 mm          # Raio interno do revestimento Zry-4 (gap = 95 um)
+  r_clad_outer: 5.375 mm          # Raio externo do revestimento (D_rod / 2 = 10.75 / 2 mm)
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  directory: results/kwu_16x16
+  summary_json: true
+  print_summary: true

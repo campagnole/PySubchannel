@@ -1,0 +1,164 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Elemento Westinghouse 16x16-21 (Angra 1)
+# Arquivo: src/pysubchannel/io/presets/westinghouse_16x16.yaml
+# ==============================================================================
+# Elemento combustível Westinghouse 16x16-21 (Angra 1 / Krško):
+#   • 256 posições (16 x 16) = 235 varetas combustíveis UO2 + 20 tubos guias
+#     + 1 tubo de instrumentação em [7, 7] (total: 21 posições frias).
+#   • Passo P = 12.32 mm, D_rod = 9.50 mm, D_gt = 12.01 mm, H = 3.66 m.
+
+case:
+  name: westinghouse_16x16_angra1
+  description: "Elemento Westinghouse 16x16-21 Angra 1 (235 varetas UO2, 21 tubos guias/inst.)"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 16
+  pitch: 12.32 mm
+  rod_diameter: 9.50 mm
+  guide_tube_diameter: 12.01 mm
+  height: 3.66 m
+  n_z: 24
+  boundary_condition: symmetry
+  guide_tube_arrangement: custom
+  guide_tube_positions:
+    # 20 tubos guias + 1 tubo de instrumentação [7, 7] (0-indexado 0..15)
+    - [2, 4]
+    - [2, 8]
+    - [2, 11]
+    - [4, 2]
+    - [4, 13]
+    - [5, 5]
+    - [5, 8]
+    - [5, 10]
+    - [7, 2]
+    - [7, 5]
+    - [7, 7]
+    - [8, 10]
+    - [8, 13]
+    - [10, 5]
+    - [10, 7]
+    - [10, 10]
+    - [11, 2]
+    - [11, 13]
+    - [13, 4]
+    - [13, 7]
+    - [13, 11]
+
+spacer_grids:
+  # 8 grades estruturais Westinghouse (2 NMV extremas + 6 MV intermediárias, sem IFM)
+  decay_superposition: max
+  items:
+    - z_center: 0.04 m
+      strap_height: 38 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.80
+      blockage_ratio: 0.21
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+    - z_center: 0.61 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.05
+      blockage_ratio: 0.26
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.020
+      tdc: 0.038
+    - z_center: 1.13 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.05
+      blockage_ratio: 0.26
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.020
+      tdc: 0.038
+    - z_center: 1.65 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.05
+      blockage_ratio: 0.26
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.020
+      tdc: 0.038
+    - z_center: 2.17 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.05
+      blockage_ratio: 0.26
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.020
+      tdc: 0.038
+    - z_center: 2.69 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.05
+      blockage_ratio: 0.26
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.020
+      tdc: 0.038
+    - z_center: 3.21 m
+      strap_height: 42 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 1.05
+      blockage_ratio: 0.26
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.020
+      tdc: 0.038
+    - z_center: 3.62 m
+      strap_height: 38 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.80
+      blockage_ratio: 0.21
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3400.0
+  t_inlet: 288.0 C
+  q_rod_avg: 18.0 kW/m
+  axial_profile: sine
+  radial_profile: cosine
+  radial_peaking_factor: 1.30
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  r_fuel: 4.095 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  chf_model: epri
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  directory: results/westinghouse_16x16
+  summary_json: true
+  print_summary: true

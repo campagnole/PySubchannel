@@ -1,0 +1,278 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Exemplo Completo: Reator 100% Criado pelo Usuário
+# ==============================================================================
+# Este arquivo demonstra, passo a passo e sem usar nenhum preset oculto, como
+# montar um reator PWR/SMR completo do zero em um único arquivo YAML legível:
+#
+#   • Mapa 2D octogonal do núcleo (21 elementos combustíveis em grade 5x5)
+#   • Elemento combustível 7x7 desenhado do zero (passo, diâmetros das varetas,
+#     diâmetro dos tubos guias, folga inter-elementos e todas as coordenadas)
+#   • Discretização multi-escala combinando os 3 níveis ao mesmo tempo:
+#       - [2, 2] (elemento central quente)  -> pin_by_pin (64 subcanais finos)
+#       - [1,2], [2,1], [2,3], [3,2]        -> lumped_4ch (4 quadrantes cada)
+#       - 16 elementos periféricos          -> lumped_1ch (1 canal cada)
+#   • Canal paralelo de bypass com aquecimento gama direto (1%)
+#   • Bocais inferior/superior, orificing, bloqueio parcial local e aranha RCCA
+#   • 5 grades espaçadoras explícitas (2 NMV extremas + 3 MV misturadoras)
+#   • Mapa radial customizado de potência, perfil intra-elemento e tilt de T_in
+#   • Dimensões radiais completas da vareta (pastilha UO2 + gap He + Zry-4)
+#
+# Como executar:
+#   python -m pysubchannel validate examples/inputs/reator_customizado_completo.yaml
+#   python -m pysubchannel run examples/inputs/reator_customizado_completo.yaml
+#
+# Dica ("banana"): troque qualquer valor por `banana` (ou `?`) e rode `validate`
+# para listar as opções aceitas, unidades e faixa física daquela variável!
+
+case:
+  name: reator_smr_customizado
+  description: "Reator SMR/PWR 21 elementos (7x7) 100% especificado pelo usuário"
+  schema_version: 1
+
+# ------------------------------------------------------------------------------
+# 1. GEOMETRIA DO NÚCLEO E DO ELEMENTO COMBUSTÍVEL (100% EXPLÍCITA)
+# ------------------------------------------------------------------------------
+geometry:
+  type: core
+  name: smr_21elem_7x7_custom
+
+  # Mapa 2D do núcleo (grade 5x5 com cantos vazios -> 21 elementos ativos):
+  #   'X' = elemento combustível ativo | '.' = refletor / água fora do núcleo
+  #   Coordenadas: (ay, ax) com ay = linha 0..4, ax = coluna 0..4
+  core_mask:
+    - ".XXX."   # ay = 0: ativos em (0,1), (0,2), (0,3)
+    - "XXXXX"   # ay = 1: ativos em (1,0) .. (1,4)
+    - "XXXXX"   # ay = 2: ativos em (2,0) .. (2,4)  <- centro do núcleo: (2,2)
+    - "XXXXX"   # ay = 3: ativos em (3,0) .. (3,4)
+    - ".XXX."   # ay = 4: ativos em (4,1), (4,2), (4,3)
+
+  # Passo entre centros de elementos combustíveis adjacentes:
+  #   P_assy = n_rods * pitch + g_inter = 7 * 13.00 mm + 2.00 mm = 93.00 mm
+  #   (folga hidráulica inter-elementos g_inter = 2.00 mm)
+  assembly_pitch: 93.0 mm
+
+  n_z: 16                       # Volumes axiais base (alinhados automaticamente às grades)
+  symmetry: full                # full (360° completo) | quarter (1/4 de núcleo)
+  boundary_mode: shared         # shared (padrão CTF/SUBCHANFLOW) | split (gaps explícitos)
+  include_baffle_wall_friction: true
+
+  # Estratégia multi-escala (Zooming 2-way monolítico sobre o mesmo sistema SIMPLE):
+  default_fidelity: lumped_1ch  # Periferia: 1 canal equivalente por elemento
+  zoom_assemblies:
+    - [2, 2]                    # Elemento central quente resolvido pino-a-pino (8x8 = 64 canais)
+  assembly_fidelities:
+    # 4 vizinhos imediatos em resolução intermediária (4 quadrantes 2x2 cada):
+    "1,2": lumped_4ch
+    "2,1": lumped_4ch
+    "2,3": lumped_4ch
+    "3,2": lumped_4ch
+
+  # Elemento combustível 7x7 desenhado do zero:
+  #   • 49 posições (7 x 7) = 44 varetas combustíveis UO2 + 5 tubos guias/inst.
+  #   • Mapa visual das posições [ry, rx] (F = combustível, G = tubo guia, I = inst.):
+  #       rx: 0 1 2 3 4 5 6
+  #     ry=0: F F F F F F F
+  #     ry=1: F G F F F G F   -> tubos guias em [1, 1] e [1, 5]
+  #     ry=2: F F F F F F F
+  #     ry=3: F F F I F F F   -> tubo de instrumentação central em [3, 3]
+  #     ry=4: F F F F F F F
+  #     ry=5: F G F F F G F   -> tubos guias em [5, 1] e [5, 5]
+  #     ry=6: F F F F F F F
+  assembly:
+    n_rods: 7
+    pitch: 13.00 mm                 # Passo centro-a-centro entre pinos (P/D = 13.0 / 9.6 = 1.354)
+    rod_diameter: 9.60 mm           # Diâmetro externo da vareta combustível (folga entre pinos: 3.40 mm)
+    guide_tube_diameter: 12.00 mm   # Diâmetro externo dos tubos guias (folga mínima: 13.0 - 12.0 = 1.0 mm)
+    height: 2.40 m                  # Altura axial ativa (compacta, típica de SMR)
+    n_z: 16
+    boundary_condition: symmetry    # Rede aberta (sem caixa individual por elemento)
+    guide_tube_arrangement: custom
+    guide_tube_positions:
+      - [1, 1]                      # Tubo guia superior-esquerdo
+      - [1, 5]                      # Tubo guia superior-direito
+      - [3, 3]                      # Tubo de instrumentação central
+      - [5, 1]                      # Tubo guia inferior-esquerdo
+      - [5, 5]                      # Tubo guia inferior-direito
+
+  # Canal paralelo de bypass (folga baffle-barrel / vazamentos estruturais):
+  bypass:
+    enabled: true
+    area_fraction: 0.06             # 6% da área ativa total
+    dh: 20 mm                       # Diâmetro hidráulico equivalente do bypass
+    flow_fraction: 0.05             # 5% da vazão total desviada pelo bypass (auto-calibra K_bypass)
+    gamma_heating_fraction: 0.01    # 1% da potência total depositada por radiação gama no bypass
+
+  # Bocais inferior (z = 0) e superior (z = H), orificing, bloqueio local e aranha RCCA:
+  nozzles:
+    lower:
+      k_base: 1.80                  # Perda base de entrada no bocal inferior
+      blockage_ratio: 0.0
+      # Orificing: restringe levemente a vazão nos elementos periféricos mais frios
+      assembly_k_loss:
+        "0,1": 1.20
+        "0,3": 1.20
+        "4,1": 1.20
+        "4,3": 1.20
+      # Bloqueio parcial de 40% em um subcanal específico do elemento central [2, 2]:
+      # Chave no formato "ay,ax,iy,ix" (elemento [2,2], subcanal local iy=4, ix=4)
+      subchannel_blockage:
+        "2,2,4,4": 0.40
+    upper:
+      k_base: 1.40                  # Perda base de saída no bocal superior
+      bypass_k_loss: 0.50
+      # Efeito hidráulico da posição da aranha de barras de controle (RCCA) no topo:
+      spider:
+        k_seated: 2.50              # K adicional quando totalmente inserida (ARI = 1.0)
+        blockage_seated: 0.25       # Bloqueio fracionário assentado no bocal superior
+        decay_fraction: 0.20        # Decaimento exponencial ao retirar a aranha
+        spatial_mode: guide_tube_channels
+        default_insertion: 0.0      # 0.0 = ARO (retirada) nos demais elementos
+        insertions:
+          "1,1": 1.0                # Banco de controle totalmente inserido (ARI) em [1, 1]
+          "3,3": 1.0                # Banco de controle totalmente inserido (ARI) em [3, 3]
+          "2,2": 0.35               # Banco de regulação em 35% de inserção no elemento central
+
+# ------------------------------------------------------------------------------
+# 2. GRADES ESPAÇADORAS (5 GRADES EXPLÍCITAS AO LONGO DE H = 2.40 m)
+# ------------------------------------------------------------------------------
+spacer_grids:
+  decay_superposition: max          # max | nearest | sum
+  items:
+    - z_center: 0.12 m              # Grade NMV estrutural inferior (sem aletas)
+      strap_height: 36 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.75
+      blockage_ratio: 0.20
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+    - z_center: 0.68 m              # Grade MV inferior (perda calculada por Rehme)
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: rehme
+      blockage_ratio: 0.24
+      eps_vane: 0.06
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.20 m              # Grade MV central
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: rehme
+      blockage_ratio: 0.24
+      eps_vane: 0.06
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.72 m              # Grade MV superior (maior ângulo de aleta)
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: rehme
+      blockage_ratio: 0.24
+      eps_vane: 0.06
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 30 deg
+      delta_beta_mv: 0.020
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.042
+    - z_center: 2.28 m              # Grade NMV estrutural superior
+      strap_height: 36 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.75
+      blockage_ratio: 0.20
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+
+# ------------------------------------------------------------------------------
+# 3. CONDIÇÕES OPERACIONAIS E DISTRIBUIÇÃO DE POTÊNCIA
+# ------------------------------------------------------------------------------
+operating:
+  pressure_out: 15.5 MPa            # Pressão de referência no pleno superior
+  t_inlet: 290.0 C                  # Temperatura nominal na entrada (SI: 563.15 K)
+  total_power: 42.0 MW              # Potência térmica total (~18.9 kW/m médio por vareta)
+  total_mass_flow: 230.0 kg/s       # Vazão mássica total na entrada do vaso
+  is_full_core_power: true
+  is_full_core_flow: true
+  axial_profile: sine
+
+  # Mapa radial explícito de potência por elemento (alinhado ao core_mask 5x5):
+  radial_profile: custom
+  assembly_power_map:
+    - [0.00, 0.72, 0.85, 0.72, 0.00]
+    - [0.72, 0.96, 1.18, 0.96, 0.72]
+    - [0.85, 1.18, 1.38, 1.18, 0.85]
+    - [0.72, 0.96, 1.18, 0.96, 0.72]
+    - [0.00, 0.72, 0.85, 0.72, 0.00]
+
+  # Perfil intra-elemento nos pinos do bloco `pin_by_pin` [2, 2]:
+  intra_assembly_profile: cosine
+  intra_peaking_factor: 1.12
+
+  # Assimetria (tilt) de temperatura de entrada em um setor (+2 °C):
+  assembly_t_inlet:
+    "2,2": 292.0 C
+    "2,3": 292.0 C
+
+# ------------------------------------------------------------------------------
+# 4. REFRIGERANTE, VARETA 1D, SOLVER, LIMITES E SAÍDAS
+# ------------------------------------------------------------------------------
+fluid:
+  source: auto                      # auto (IAPWS-IF97 via CoolProp ou analítico) | iapws | analytic | file
+
+fuel:
+  enabled: true
+  # Raios consistentes com rod_diameter = 9.60 mm (r_clad_outer = 4.80 mm):
+  #   • Espessura do revestimento Zry-4 = 0.59 mm | Gap de hélio = 0.09 mm (90 um)
+  r_fuel: 4.12 mm
+  r_clad_inner: 4.21 mm
+  r_clad_outer: 4.80 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 8
+  n_clad_rings: 3
+  constant_k: false
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  beus_theta_m: 5.0
+  void_drift_model: none
+  chf_model: epri
+  vane_crossflow_mode: momentum
+  beta_mixing: 0.01
+  inlet_bc_mode: uniform_pressure
+  linear_solver: pcg_2level
+  parallel: true
+  max_outer_iter: 120
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  directory: ../../output_vtk/reator_customizado_input
+  prefix: reator_smr_customizado
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  vtk_binary: true
+  print_summary: true

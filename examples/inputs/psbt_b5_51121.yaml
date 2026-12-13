@@ -1,0 +1,38 @@
+# PySubchannel v0.3.1 — Exemplo 4: Benchmark OECD/NEA PSBT Ex. 2 (Feixe 5x5 B5, Run 5.1121)
+# Usa a tabela IAPWS-IF97 comprimida embutida no repositório (execução rápida e offline).
+# Execute com:
+#   pysubchannel run examples/inputs/psbt_b5_51121.yaml
+
+case:
+  name: psbt_b5_51121
+  description: "Benchmark OECD/NEA PSBT Fase I Exercício 2 — Run 5.1121 (alpha_exp = 0.1791)"
+
+geometry:
+  type: psbt
+  benchmark: b5
+  run_id: "5.1121"
+  n_z: 36
+
+fluid:
+  source: file
+  cache_path: ../../validation/psbt/data/iapws_psbt_full.npz
+
+fuel:
+  enabled: false
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.06
+  max_outer_iter: 250
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  directory: ../../output_vtk/psbt_b5_input
+  summary_json: true
+  outlet_csv: true

@@ -1,0 +1,27 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Exemplo 2: Elemento Westinghouse 17x17 via Herança de Preset
+# ==============================================================================
+# Demonstra como herdar o arquivo legível `src/pysubchannel/io/presets/westinghouse_17x17.yaml`
+# (que contém todos os diâmetros, passos, 25 posições de tubos guias e 11 grades)
+# e sobrescrever apenas os parâmetros desejados para o seu estudo!
+#
+# Para inspecionar o arquivo completo do preset no terminal:
+#   python -m pysubchannel presets westinghouse_17x17
+# Para executar:
+#   python -m pysubchannel run examples/inputs/westinghouse_17x17.yaml
+
+preset: westinghouse_17x17
+
+case:
+  name: westinghouse_17x17_estudo
+  description: "Estudo sobre o preset legível westinghouse_17x17.yaml com potência ajustada"
+
+operating:
+  q_rod_avg: 19.5 kW/m          # Sobrescreve apenas a potência linear média do preset
+  radial_peaking_factor: 1.32
+
+outputs:
+  directory: ../../output_vtk/westinghouse_17x17_input
+  summary_json: true
+  outlet_csv: true
+  vtk: false

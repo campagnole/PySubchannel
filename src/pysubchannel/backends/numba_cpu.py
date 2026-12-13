@@ -220,7 +220,8 @@ def _update_two_phase_properties_kernel(
             quality_eq[n, i] = x_eq
 
             cell_idx = n - 1 if n > 0 else 0
-            q_flux = linear_power[cell_idx, i] / max(heated_perim[i], 1e-12)
+            ph_i = heated_perim[i]
+            q_flux = linear_power[cell_idx, i] / ph_i if ph_i > 1e-12 else 0.0
             g_flux = abs(mass_flow[n, i]) / area[i]
 
             if subcool_mode == 2:
@@ -332,7 +333,7 @@ def _update_two_phase_properties_kernel_parallel(
     for i in prange(n_ch):
         ai = area[i]
         dhi = dh_ch[i]
-        phi_safe = max(heated_perim[i], 1e-12)
+        ph_i = heated_perim[i]
         for n in range(n_planes):
             p = pressure[n, i]
             h = enthalpy[n, i]
@@ -357,7 +358,7 @@ def _update_two_phase_properties_kernel_parallel(
             quality_eq[n, i] = x_eq
 
             cell_idx = n - 1 if n > 0 else 0
-            q_flux = linear_power[cell_idx, i] / phi_safe
+            q_flux = linear_power[cell_idx, i] / ph_i if ph_i > 1e-12 else 0.0
             g_flux = abs(mass_flow[n, i]) / ai
 
             if subcool_mode == 2:
@@ -561,7 +562,7 @@ def _compute_dnbr_kernel(
 
         for n in range(n_z):
             dzn = dz[n]
-            q_flux = linear_power[n, i] / max(ph_i, 1e-12)
+            q_flux = linear_power[n, i] / ph_i if ph_i > 1e-12 else 0.0
             p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
             g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area[i]
             x_mid = 0.5 * (quality_eq[n, i] + quality_eq[n + 1, i])
@@ -646,7 +647,7 @@ def _compute_dnbr_kernel_parallel(
 
         for n in range(n_z):
             dzn = dz[n]
-            q_flux = linear_power[n, i] / max(ph_i, 1e-12)
+            q_flux = linear_power[n, i] / ph_i if ph_i > 1e-12 else 0.0
             p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
             g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area[i]
             x_mid = 0.5 * (quality_eq[n, i] + quality_eq[n + 1, i])

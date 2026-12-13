@@ -2,6 +2,13 @@
 
 Código aberto e modular de análise termo-hidráulica por subcanal para reatores nucleares refrigerados a água pressurizada (PWR), desenvolvido para **pesquisa científica e ensino**.
 
+## Destaques da Versão 0.3.1 (Interface por Arquivo Único YAML Estilo OpenMC + Recurso "Banana")
+- **Arquivo Único Declarativo & CLI Unificada (`pysubchannel` / `python -m pysubchannel`):** especifique toda a simulação (geometria `bundle`, núcleo multi-escala `core` ou benchmark `psbt`, grades espaçadoras, bocais/bloqueios/aranha, fluido, vareta 1D, solver, limites e exportações JSON/CSV/VTK) em um único arquivo `.yaml`, com números puros em SI e suporte opcional a unidades legíveis (`15.5 MPa`, `296 C`, `12.6 mm`, `24 kW/m`, `3411 MW`).
+- **Diagnóstico Interativo "Banana" (Estilo OpenFOAM):** coloque `banana` (ou `?`) em qualquer variável ou seção — ou cometa qualquer erro/omissão no arquivo — e o PySubchannel responde imediatamente no formato **`"Ops! Isso não está certo ... Esperamos por algo assim:"`**, indicando a linha no YAML, uma frase curta lembrando o significado da variável, todas as opções válidas (ou tipo numérico/unidade/faixa), sugestão de typo e o bloco mínimo necessário para rodar.
+- **Presets Legíveis Baseados em Arquivos YAML (`src/pysubchannel/io/presets/`):** todos os 10 presets oficiais (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são arquivos YAML completos, comentados e diretamente executáveis, que também podem ser inspecionados (`pysubchannel presets [nome]`) ou herdados via `preset: <nome_ou_caminho.yaml>`.
+- **Exemplos Didáticos de SMR (NuScale & Reator 100% Customizado):** [`examples/inputs/nuscale_smr.yaml`](examples/inputs/nuscale_smr.yaml) modela o módulo **NuScale NPM-160** (37 elementos NuFuel-HTP2™ 17×17, $H = 2{,}0\text{ m}$, 5 grades HMP/HTP, circulação natural a 12,76 MPa / 160 MWth), e [`examples/inputs/reator_customizado_completo.yaml`](examples/inputs/reator_customizado_completo.yaml) demonstra passo a passo, sem presets ocultos, como montar um reator SMR/PWR de 21 elementos (7×7) do zero com mapa ASCII, diâmetros, passos, posições de tubos guias, 5 grades explícitas, bocais, orificing, bloqueio parcial, aranha RCCA, bypass e mapa radial customizado.
+- **API Python Estilo OpenMC (`pysubchannel.io`):** `SimulationInput.from_file("caso.yaml")`, `to_yaml(...)`, `run_input_file(...)`, `list_presets()`, `get_preset_path(...)`, `generate_template(...)` e `describe_schema(...)`. Consulte [`docs/INPUT_FILE_SPEC.md`](docs/INPUT_FILE_SPEC.md) e os exemplos prontos em `examples/inputs/`.
+
 ## Destaques da Versão 0.3.0 (Onda 3 — Núcleo Multi-Escala, Bocais & Aranha RCCA + Validação PSBT)
 - **Análise Multi-Escala de Núcleo PWR (`ReactorCoreBuilder` e `SubchannelSession.from_core`):** suporte nativo a mapas 2D arbitrários e preset **Westinghouse 17×17 VERA/BEAVRS (193 elementos)** em simetria `360°` ou `1/4`, com fidelidades **`lumped_1ch`**, **`lumped_4ch`**, **Zooming 2-way monolítico** e **Full-Core `pin_by_pin`** (~14.076 subcanais em 1/4 BEAVRS), fronteiras inter-elemento `shared` (CTF/SUBCHANFLOW) ou `split` e canal de **bypass** paralelo.
 - **Bocais Inferior/Superior, Bloqueios Locais & Posição da Aranha (RCCA):** configuração em SI (`LowerNozzleSpec`, `UpperNozzleSpec`, `SpiderSpec`) de perdas localizadas nos bocais, orificing, bloqueios **parciais** (Idelchik/Borda-Carnot) ou **totais** (`inlet_blocked`/`outlet_blocked` com redistribuição lateral 100% conservativa) por elemento ou subcanal, pleno inferior de pressão uniforme (`inlet_bc_mode="uniform_pressure"`) e sensibilidade à inserção da aranha de barras de controle no bocal superior.
@@ -35,9 +42,24 @@ Para usar propriedades reais **IAPWS-IF97** via CoolProp e o pré-condicionador 
 pip install -e ".[dev,thermo,fullcore]"
 ```
 
-## Execução dos Testes, Exemplos e Interface Gráfica
+## Execução por Arquivo Único (CLI), Testes, Exemplos e Interface Gráfica
 
 ```bash
+# Listar/inspecionar presets YAML legíveis, gerar um caso, validar ("banana") e executar:
+pysubchannel presets
+pysubchannel presets westinghouse_17x17
+pysubchannel init custom_reactor -o meu_reator.yaml
+pysubchannel validate meu_reator.yaml
+pysubchannel run meu_reator.yaml        # ou diretamente: pysubchannel meu_reator.yaml
+pysubchannel schema solver.void_model   # consulta opções de qualquer campo no terminal
+
+# Rodar os exemplos prontos de arquivo único (incluindo o reator 100% customizado):
+pysubchannel run examples/inputs/reator_customizado_completo.yaml
+pysubchannel run examples/inputs/pwr_3x3.yaml
+pysubchannel run examples/inputs/beavrs_quarter_zooming.yaml
+pysubchannel run examples/inputs/psbt_b5_51121.yaml
+
+# Suíte de testes e scripts Python didáticos:
 pytest -v
 python examples/run_pwr_3x3.py
 python examples/run_core_multiscale.py
@@ -84,7 +106,7 @@ py-subchannel/
 │   ├── benchmarks/             # Geometrias e casos oficiais OECD/NEA PSBT (S1–S4 e B5)
 │   ├── coupling/               # Contratos para OpenMC, preCICE e FMI
 │   ├── gui/                    # Interface gráfica web local (feixes, núcleo 2D + drill-down, otimização)
-│   └── io/                     # Exportação 3D VTK (.vtu ASCII e binário base64)
+│   └── io/                     # Arquivo único YAML (estilo OpenMC), diagnóstico "banana", CLI e VTK 3D (.vtu)
 ├── tests/                      # Suíte de verificação física (monofásico, vareta, bifásico, PSBT, núcleo multi-escala, GUI)
 ├── validation/psbt/            # Suíte reprodutível PSBT, lançadores .bat/.sh e baselines v0.2.0 / v0.2.5 / v0.3.0
 ├── examples/                   # Scripts didáticos (feixe 3x3, núcleo BEAVRS multi-escala, PSBT, Dakota e GUI)

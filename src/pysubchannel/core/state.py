@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,7 +50,9 @@ class FluidTable2D:
             [self.p_min, self.p_max, self.dp, self.h_min, self.h_max, self.dh],
             dtype=np.float64,
         )
-        tmp_path = target.with_name(f".{target.stem}.tmp.npz")
+        tmp_path = target.with_name(
+            f".{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz"
+        )
         saver = np.savez_compressed if compressed else np.savez
         with tmp_path.open("wb") as fh:
             saver(
@@ -69,7 +73,14 @@ class FluidTable2D:
                 mu_g=np.ascontiguousarray(self.mu_g, dtype=np.float64),
                 sigma=np.ascontiguousarray(self.sigma, dtype=np.float64),
             )
-        tmp_path.replace(target)
+        try:
+            tmp_path.replace(target)
+        except PermissionError:
+            # No Windows, dois workers paralelos podem criar o mesmo cache simultaneamente.
+            if target.exists():
+                tmp_path.unlink(missing_ok=True)
+            else:
+                raise
         return target
 
     @classmethod

@@ -1,0 +1,62 @@
+# PySubchannel v0.3.1 — Exemplo 1: Feixe PWR 3x3 Didático Bifásico
+# Execute com:
+#   pysubchannel run examples/inputs/pwr_3x3.yaml
+#   pysubchannel validate examples/inputs/pwr_3x3.yaml
+# Dica "banana": troque qualquer valor por `banana` (ex.: `void_model: banana`)
+# para listar todas as opções e unidades aceitas!
+
+case:
+  name: pwr_3x3_didatico
+  description: "Feixe PWR 3x3 com vareta central quente (+50%), grades MV e condução 1D"
+
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm              # ou 0.0126 (números puros são sempre SI)
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 24
+  boundary_condition: wall    # wall | symmetry
+
+spacer_grids:
+  preset: uniform_mv
+  n_grids: 5
+  loss_model: direct
+  vane_pattern: checkerboard_swirl
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3200.0           # kg/(m^2*s)
+  t_inlet: 296 C              # ou 569.15 (K)
+  q_rod_avg: 24 kW/m          # ou 24000.0 (W/m)
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.50
+
+fluid:
+  source: auto                # auto | iapws | analytic | file
+
+fuel:
+  enabled: true
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  directory: ../../output_vtk/pwr_3x3_input
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false

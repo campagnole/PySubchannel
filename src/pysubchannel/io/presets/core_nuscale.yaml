@@ -1,0 +1,285 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Reator SMR NuScale (NPM-160, 37 Elem.)
+# Arquivo: src/pysubchannel/io/presets/core_nuscale.yaml
+# ==============================================================================
+# Referência: NuScale Power Module (NPM-160 — US NRC DCA / FSAR Cap. 4), reator
+# modular pequeno (SMR) do tipo iPWR operando 100% em circulação natural:
+#
+#   • Núcleo com 37 elementos combustíveis NuFuel-HTP2™ (grade 7x7: 3-5-7-7-7-5-3).
+#   • Elemento 17x17 encurtado à meia-altura (H = 2,00 m vs. 3,66 m em PWR padrão):
+#       - 264 varetas combustíveis UO2 com revestimento M5® (D = 9,50 mm, P = 12,60 mm)
+#       - 24 tubos guias MONOBLOC™ Zry-4 (D = 12,24 mm) + 1 tubo de instrumentação central
+#       - Passo entre elementos P_assy = 215,036 mm (8,466 pol., folga = 0,836 mm)
+#   • 5 grades espaçadoras explícitas: 1 grade estrutural inferior HMP™ (Alloy 718)
+#     + 4 grades Zircaloy-4 HTP™ ao longo dos 2,00 m ativos.
+#   • Condições nominais em circulação natural (NPM-160):
+#       - Potência térmica: 160,0 MW (~8,19 kW/m médios por vareta -> grande margem DNBR)
+#       - Pressão de saída: 12,76 MPa (1.850 psia, T_sat ≈ 329,5 °C)
+#       - Temperatura de entrada: 258,3 °C (497 °F / 531,45 K)
+#       - Vazão total de circulação natural: 587,0 kg/s (~4,66e6 lbm/h)
+#   • Estratégia multi-escala (360° completo):
+#       - [3, 3] (elemento central quente)      -> pin_by_pin (324 subcanais finos)
+#       - [2,3], [3,2], [3,4], [4,3] (vizinhos) -> lumped_4ch (4 quadrantes cada)
+#       - 32 elementos periféricos              -> lumped_1ch (1 canal equivalente cada)
+#
+# Dica: para simular a variante uprated VOYGR / NPM-250, herde este arquivo com
+# `preset: nuscale` e sobrescreva `total_power: 250.0 MW`, `pressure_out: 13.8 MPa`
+# e `total_mass_flow: 740.0 kg/s` (ou use `symmetry: quarter` para 1/4 de núcleo).
+
+case:
+  name: nuscale_npm160_core
+  description: "Reator SMR NuScale NPM-160 (37 elementos NuFuel-HTP2 17x17, H=2,0 m, circulação natural)"
+  schema_version: 1
+
+# ------------------------------------------------------------------------------
+# 1. GEOMETRIA DO NÚCLEO (37 ELEMENTOS) E DO ELEMENTO NuFuel-HTP2™ 17x17
+# ------------------------------------------------------------------------------
+geometry:
+  type: core
+  name: nuscale_npm160_37elem
+
+  # Mapa 2D oficial de 37 elementos combustíveis (grade 7x7 simétrica 3-5-7-7-7-5-3):
+  #   'X' = elemento combustível ativo | '.' = refletor radial / água fora do núcleo
+  core_mask:
+    - "..XXX.."   # ay = 0 (3 elementos)
+    - ".XXXXX."   # ay = 1 (5 elementos)
+    - "XXXXXXX"   # ay = 2 (7 elementos)
+    - "XXXXXXX"   # ay = 3 (7 elementos — eixo central, centro em [3, 3])
+    - "XXXXXXX"   # ay = 4 (7 elementos)
+    - ".XXXXX."   # ay = 5 (5 elementos)
+    - "..XXX.."   # ay = 6 (3 elementos)
+
+  # Passo centro-a-centro entre elementos adjacentes (8,466 pol. — DCA Cap. 4):
+  #   P_assy = 17 * 12,60 mm + 0,836 mm (folga inter-elementos) = 215,036 mm
+  assembly_pitch: 215.036 mm
+
+  n_z: 16                       # Volumes axiais base (alinhados às 5 grades HMP/HTP)
+  symmetry: full                # full (360° — 37 elem.) | quarter (1/4 — 9,25 elem. equiv.)
+  boundary_mode: shared         # shared (padrão CTF/SUBCHANFLOW) | split
+  include_baffle_wall_friction: true
+
+  # Discretização multi-escala (Zooming 2-way monolítico):
+  default_fidelity: lumped_1ch  # 32 elementos externos em 1 canal equivalente
+  zoom_assemblies:
+    - [3, 3]                    # Elemento central quente resolvido pino-a-pino (18x18 = 324 canais)
+  assembly_fidelities:
+    # 4 vizinhos imediatos do anel interno em resolução intermediária (4 quadrantes cada):
+    "2,3": lumped_4ch
+    "3,2": lumped_4ch
+    "3,4": lumped_4ch
+    "4,3": lumped_4ch
+
+  # Elemento combustível NuFuel-HTP2™ (arranjo 17x17 encurtado para H = 2,00 m):
+  #   • 289 posições (17 x 17) = 264 varetas UO2 + 24 tubos guias + 1 tubo de instrumentação
+  assembly:
+    n_rods: 17
+    pitch: 12.60 mm                 # 0,496 pol. (P/D = 1,326)
+    rod_diameter: 9.50 mm           # 0,374 pol. (revestimento liga M5®)
+    guide_tube_diameter: 12.24 mm   # 0,482 pol. (tubos MONOBLOC™ Zircaloy-4)
+    height: 2.00 m                  # 200 cm / 78,74 pol. (altura ativa compacta SMR)
+    n_z: 16
+    boundary_condition: symmetry    # Rede aberta interconectada no núcleo
+    guide_tube_arrangement: custom
+    # Todas as 25 coordenadas [ry, rx] (0..16) dos 24 tubos guias + tubo central [8, 8]:
+    guide_tube_positions:
+      - [2, 5]
+      - [2, 8]
+      - [2, 11]
+      - [3, 3]
+      - [3, 13]
+      - [5, 2]
+      - [5, 5]
+      - [5, 8]
+      - [5, 11]
+      - [5, 14]
+      - [8, 2]
+      - [8, 5]
+      - [8, 8]                      # Tubo de instrumentação central
+      - [8, 11]
+      - [8, 14]
+      - [11, 2]
+      - [11, 5]
+      - [11, 8]
+      - [11, 11]
+      - [11, 14]
+      - [13, 3]
+      - [13, 13]
+      - [14, 5]
+      - [14, 8]
+      - [14, 11]
+
+  # Canal paralelo de bypass (refletor radial / folga core-barrel + vazamentos em tubos guias):
+  bypass:
+    enabled: true
+    area_fraction: 0.07             # 7% da área ativa total
+    dh: 22 mm                       # Diâmetro hidráulico equivalente do caminho de bypass
+    flow_fraction: 0.065            # ~6,5% da vazão total desviada pelo bypass (93,5% ativa)
+    gamma_heating_fraction: 0.01    # 1% de aquecimento gama volumétrico direto no bypass
+
+  # Bocais inferior/superior e banco regulador de barras de controle (CRAs):
+  #   • O NuScale possui 16 conjuntos de barras de controle (12 de desligamento ARO + 4 reguladoras).
+  nozzles:
+    lower:
+      k_base: 1.80                  # Placa inferior do núcleo + bocal de entrada NuFuel-HTP2
+      blockage_ratio: 0.0
+    upper:
+      k_base: 1.40                  # Placa superior do núcleo + bocal de saída
+      bypass_k_loss: 0.50
+      spider:
+        k_seated: 2.40              # K adicional da aranha CRA totalmente inserida (ARI = 1.0)
+        blockage_seated: 0.24       # Bloqueio fracionário assentado no bocal superior
+        decay_fraction: 0.20        # Decaimento exponencial ao retirar a aranha
+        spatial_mode: guide_tube_channels
+        default_insertion: 0.0      # 12 CRAs de desligamento totalmente retiradas (ARO = 0.0)
+        insertions:
+          # Banco regulador simétrico (4 CRAs) em 25% de inserção nominal para ajuste fino:
+          "2,2": 0.25
+          "2,4": 0.25
+          "4,2": 0.25
+          "4,4": 0.25
+
+# ------------------------------------------------------------------------------
+# 2. GRADES ESPAÇADORAS (5 GRADES EXPLÍCITAS NuFuel-HTP2™ EM H = 2,00 m)
+# ------------------------------------------------------------------------------
+# 1 grade inferior estrutural HMP™ (Alloy 718) + 4 grades Zircaloy-4 HTP™
+# (vão característico ~0,46 m entre grades ao longo dos 2,00 m ativos).
+spacer_grids:
+  decay_superposition: max
+  items:
+    - z_center: 0.12 m              # Grade 1: HMP™ Alloy 718 inferior (estrutural, sem aletas)
+      strap_height: 44 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.85
+      blockage_ratio: 0.22
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+    - z_center: 0.58 m              # Grade 2: HTP™ Zircaloy-4 (mistura térmica intermediária 1)
+      strap_height: 44 mm
+      grid_type: mv
+      loss_model: rehme
+      blockage_ratio: 0.23
+      eps_vane: 0.06
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.04 m              # Grade 3: HTP™ Zircaloy-4 (mistura térmica central 2)
+      strap_height: 44 mm
+      grid_type: mv
+      loss_model: rehme
+      blockage_ratio: 0.23
+      eps_vane: 0.06
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.50 m              # Grade 4: HTP™ Zircaloy-4 (mistura térmica superior 3)
+      strap_height: 44 mm
+      grid_type: mv
+      loss_model: rehme
+      blockage_ratio: 0.23
+      eps_vane: 0.06
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.90 m              # Grade 5: HTP™ Zircaloy-4 superior (estrutural de topo)
+      strap_height: 44 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.80
+      blockage_ratio: 0.22
+      vane_pattern: none
+      delta_beta_mv: 0.004
+      tdc: 0.019
+
+# ------------------------------------------------------------------------------
+# 3. CONDIÇÕES OPERACIONAIS NOMINAIS (NPM-160 — CIRCULAÇÃO NATURAL)
+# ------------------------------------------------------------------------------
+operating:
+  pressure_out: 12.76 MPa           # 1.850 psia (pressão nominal RCS NuScale DCA, T_sat ≈ 329,5 °C)
+  t_inlet: 258.3 C                  # 497 °F / 531,45 K (entrada nominal do núcleo)
+  total_power: 160.0 MW             # Potência térmica nominal NPM-160 (~8,19 kW/m médios)
+  total_mass_flow: 587.0 kg/s       # Vazão nominal em circulação natural (~4,66e6 lbm/h)
+  is_full_core_power: true
+  is_full_core_flow: true
+  axial_profile: sine
+
+  # Mapa radial típico de potência relativa por elemento (alinhado ao core_mask 7x7):
+  #   • Centro e anel interno enriquecidos / queimados em padrão xadrez BOC (pico ~1,28)
+  #   • Periferia com menor fator de potência junto ao refletor pesado de aço (~0,72–0,85)
+  radial_profile: custom
+  assembly_power_map:
+    - [0.00, 0.00, 0.72, 0.80, 0.72, 0.00, 0.00]
+    - [0.00, 0.84, 1.02, 1.10, 1.02, 0.84, 0.00]
+    - [0.72, 1.02, 1.14, 1.22, 1.14, 1.02, 0.72]
+    - [0.80, 1.10, 1.22, 1.28, 1.22, 1.10, 0.80]
+    - [0.72, 1.02, 1.14, 1.22, 1.14, 1.02, 0.72]
+    - [0.00, 0.84, 1.02, 1.10, 1.02, 0.84, 0.00]
+    - [0.00, 0.00, 0.72, 0.80, 0.72, 0.00, 0.00]
+
+  # Distribuição intra-elemento nos pinos do bloco `pin_by_pin` central [3, 3]:
+  intra_assembly_profile: cosine
+  intra_peaking_factor: 1.08
+
+# ------------------------------------------------------------------------------
+# 4. REFRIGERANTE, VARETA 1D (NuFuel-HTP2™ M5®), SOLVER, LIMITES E SAÍDAS
+# ------------------------------------------------------------------------------
+fluid:
+  source: auto                      # auto (IAPWS-IF97 via CoolProp ou analítico)
+
+fuel:
+  enabled: true
+  # Dimensões oficiais da vareta NuFuel-HTP2™ (pastilha UO2 + gap He + liga M5®):
+  #   • OD pastilha = 8,115 mm | ID revest. = 8,280 mm | OD revest. = 9,500 mm (espess. 0,61 mm)
+  r_fuel: 4.058 mm
+  r_clad_inner: 4.140 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 8
+  n_clad_rings: 3
+  constant_k: false
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  beus_theta_m: 5.0
+  void_drift_model: none
+  chf_model: epri
+  vane_crossflow_mode: momentum
+  beta_mixing: 0.01
+  inlet_bc_mode: uniform_pressure   # Pleno inferior equalizando ΔP entre elementos e bypass
+  linear_solver: pcg_2level         # PCG paralelo com pré-condicionador 2 níveis
+  parallel: true
+  max_outer_iter: 120
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 150 kPa              # Limite de ΔP compatível com circulação natural
+  max_void_limit: 0.70
+  max_velocity: 5.0 m/s
+
+outputs:
+  directory: results/nuscale_npm160
+  prefix: nuscale_npm160
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  vtk_binary: true
+  print_summary: true

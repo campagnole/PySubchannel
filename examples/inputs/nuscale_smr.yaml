@@ -1,0 +1,39 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Exemplo: Reator SMR NuScale (NPM-160, 37 Elementos)
+# ==============================================================================
+# Herda o preset oficial legível `src/pysubchannel/io/presets/core_nuscale.yaml`,
+# que declara explicitamente toda a geometria e física do NuScale Power Module
+# (US NRC DCA / FSAR Cap. 4):
+#   • 37 elementos NuFuel-HTP2™ 17x17 (H = 2,00 m, P = 12,60 mm, D = 9,50 mm,
+#     25 tubos guias/inst. explícitos, passo P_assy = 215,036 mm)
+#   • 5 grades espaçadoras explícitas (1 HMP™ Alloy 718 + 4 HTP™ Zircaloy-4)
+#   • Circulação natural nominal: 160 MWth, 12,76 MPa (1850 psia), 258,3 °C, 587 kg/s
+#   • Núcleo completo 360° multi-escala (central [3,3] pino-a-pino + 4 vizinhos
+#     em 4 quadrantes + 32 periféricos em 1 canal + bypass + banco regulador CRA)
+#
+# Para ver todos os dados explícitos do preset no terminal:
+#   python -m pysubchannel presets nuscale
+# Para executar:
+#   python -m pysubchannel run examples/inputs/nuscale_smr.yaml
+#
+# Dica — para simular a variante uprated VOYGR / NPM-250, basta descomentar:
+#   operating:
+#     total_power: 250.0 MW
+#     pressure_out: 13.8 MPa
+#     total_mass_flow: 740.0 kg/s
+
+preset: core_nuscale
+
+case:
+  name: nuscale_npm160_estudo
+  description: "Núcleo SMR NuScale NPM-160 (37 elem., 360° multi-escala) herdado de io/presets/core_nuscale.yaml"
+
+outputs:
+  directory: ../../output_vtk/nuscale_npm160_input
+  prefix: nuscale_npm160
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  vtk_binary: true
+  print_summary: true

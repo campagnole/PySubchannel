@@ -1,0 +1,78 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Mini-Núcleo 3x3 Zooming (VERA Prob. 4)
+# Arquivo: src/pysubchannel/io/presets/core_minicore_3x3.yaml
+# ==============================================================================
+# Mini-núcleo 3x3 elementos Westinghouse 17x17 com elemento central [1, 1]
+# resolvido pino-a-pino acoplado (2-way) aos 8 elementos vizinhos coarse.
+
+case:
+  name: minicore_3x3_zooming
+  description: "Mini-núcleo 3x3 elementos 17x17 com elemento central [1,1] pino-a-pino"
+  schema_version: 1
+
+geometry:
+  type: core
+  name: minicore_3x3_zooming
+  core_mask:
+    - "XXX"
+    - "XXX"
+    - "XXX"
+  assembly_pitch: 215.036 mm
+  n_z: 12
+  symmetry: full
+  default_fidelity: lumped_1ch
+  zoom_assemblies:
+    - [1, 1]
+  boundary_mode: shared
+  assembly:
+    preset: westinghouse_17x17
+    n_z: 12
+  bypass:
+    enabled: true
+    area_fraction: 0.06
+    dh: 20 mm
+    flow_fraction: 0.05
+  nozzles:
+    lower:
+      k_base: 1.8
+    upper:
+      k_base: 1.4
+
+operating:
+  pressure_out: 15.5 MPa
+  t_inlet: 292.7 C
+  total_power: 160 MW
+  total_mass_flow: 810 kg/s
+  is_full_core_power: true
+  is_full_core_flow: true
+  radial_profile: cosine
+  radial_peaking_factor: 1.25
+  axial_profile: sine
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  r_fuel: 4.095 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 6
+  n_clad_rings: 2
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  inlet_bc_mode: uniform_pressure
+  linear_solver: auto
+  max_outer_iter: 100
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+outputs:
+  directory: results/minicore_3x3
+  summary_json: true
+  outlet_csv: true
+  vtk: false
+  print_summary: true

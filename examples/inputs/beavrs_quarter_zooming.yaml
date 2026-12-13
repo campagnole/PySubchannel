@@ -1,0 +1,24 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Exemplo 3: Núcleo 1/4 BEAVRS 17x17 via Herança de Preset
+# ==============================================================================
+# Herda o arquivo legível `src/pysubchannel/io/presets/core_beavrs_17x17.yaml`
+# (que declara explicitamente o mapa 15x15 dos 193 elementos, dimensões 17x17,
+# 25 tubos guias, P_assy = 215.036 mm, bypass, bocais e aranha RCCA) e ajusta
+# apenas os parâmetros desejados para esta rodada.
+#
+# Para inspecionar todos os dados do preset no terminal:
+#   python -m pysubchannel presets core_beavrs_17x17
+# Para executar:
+#   python -m pysubchannel run examples/inputs/beavrs_quarter_zooming.yaml
+
+preset: core_beavrs_17x17
+
+case:
+  name: beavrs_quarter_zooming
+  description: "Quarto de núcleo BEAVRS 17x17 herdado de io/presets/core_beavrs_17x17.yaml"
+
+outputs:
+  directory: ../../output_vtk/beavrs_quarter_input
+  summary_json: true
+  outlet_csv: true
+  vtk: false

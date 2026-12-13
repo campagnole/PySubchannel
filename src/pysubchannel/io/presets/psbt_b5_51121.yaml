@@ -1,0 +1,56 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Benchmark OECD/NEA PSBT Ex. 2 (Feixe B5)
+# Arquivo: src/pysubchannel/io/presets/psbt_b5_51121.yaml
+# ==============================================================================
+# Benchmark experimental oficial OECD/NEA NUPEC PSBT Fase I, Exercício 2:
+#   • Feixe 5x5 aquecido (25 varetas D = 9.50 mm, P = 12.60 mm, duto 64.9 mm ->
+#     wall_distance = 7.25 mm, H = 3.658 m, 36 subcanais, 60 gaps).
+#   • 17 grades espaçadoras reais (7 MV, 2 NMV extremas, 8 suporte simples).
+#   • Run 5.1121: P = 167.39 kg/cm^2a (16.415 MPa), G = 4155.56 kg/(m^2*s),
+#     T_in = 316.9 C, Q = 2990 kW, fração de vazio medida alpha_exp = 0.1791
+#     nos 4 subcanais centrais na elevação z = 3.177 m.
+
+case:
+  name: psbt_b5_51121
+  description: "OECD/NEA PSBT Fase I Ex. 2 — Feixe 5x5 B5, Run 5.1121 (alpha_exp = 0.1791)"
+  schema_version: 1
+
+geometry:
+  type: psbt
+  benchmark: b5
+  run_id: "5.1121"
+  n_z: 36
+  k_mv: 1.0
+  k_nmv: 0.7
+  k_simple: 0.4
+
+operating:
+  pressure_out: 16.41535 MPa    # 167.39 kg/cm^2a
+  mass_flux: 4155.5556          # 14.96e6 kg/(m^2*h)
+  t_inlet: 316.9 C              # 590.05 K
+  total_power: 2990 kW          # 2.990 MW (distribuição radial Tipo A)
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: false
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  beus_theta_m: 5.0
+  chf_model: epri
+  beta_mixing: 0.06
+  max_outer_iter: 250
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  directory: results/psbt_b5
+  summary_json: true
+  outlet_csv: true
+  print_summary: true

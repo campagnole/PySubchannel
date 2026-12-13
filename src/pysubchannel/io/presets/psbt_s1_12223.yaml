@@ -1,0 +1,48 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Benchmark OECD/NEA PSBT Ex. 1 (S1)
+# Arquivo: src/pysubchannel/io/presets/psbt_s1_12223.yaml
+# ==============================================================================
+# Benchmark experimental oficial OECD/NEA NUPEC PSBT Fase I, Exercício 1:
+#   • Subcanal central individual S1 (Vol. I, Tabela 13):
+#     A = 107.098 mm^2, P_h = 29.845 mm, P_w = 54.645 mm, D_h = 7.840 mm, H = 1.555 m.
+#   • Run 1.2223 (regime saturado): P = 150.1 kg/cm^2a (14.720 MPa),
+#     G = 3030.6 kg/(m^2*s), T_in = 319.6 C, Q = 69.8 kW,
+#     fração de vazio medida alpha_exp = 0.311 em z = 1.400 m.
+
+case:
+  name: psbt_s1_12223
+  description: "OECD/NEA PSBT Fase I Ex. 1 — Subcanal central S1, Run 1.2223 (alpha_exp = 0.311)"
+  schema_version: 1
+
+geometry:
+  type: psbt
+  benchmark: s1
+  run_id: "1.2223"
+  n_z: 32
+  height: 1.555 m
+
+operating:
+  pressure_out: 14.71978 MPa    # 150.1 kg/cm^2a
+  mass_flux: 3030.6             # kg/(m^2*s)
+  t_inlet: 319.6 C              # 592.75 K
+  total_power: 69.8 kW
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: false
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  max_outer_iter: 200
+  tol_pressure: 1.0e-8
+  tol_enthalpy: 1.0e-8
+
+outputs:
+  directory: results/psbt_s1
+  summary_json: true
+  print_summary: true

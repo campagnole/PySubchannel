@@ -1,0 +1,143 @@
+# ==============================================================================
+# PySubchannel v0.3.1 — Preset Oficial: Feixe PWR 3x3 Didático Bifásico
+# Arquivo: src/pysubchannel/io/presets/pwr_3x3.yaml
+# ==============================================================================
+# Este arquivo é um preset oficial e também um arquivo de entrada 100% completo
+# e executável. Você pode rodá-lo diretamente, copiá-lo com `pysubchannel init`
+# ou herdá-lo em outro arquivo escrevendo `preset: pwr_3x3` no topo.
+#
+# Dica ("banana"): escreva `banana` em qualquer variável ou seção e rode
+# `pysubchannel validate <arquivo.yaml>` para listar todas as opções aceitas.
+
+case:
+  name: pwr_3x3_didatico
+  description: "Feixe PWR 3x3 didático bifásico com vareta central quente (+50%) e 5 grades MV"
+  schema_version: 1
+
+geometry:
+  type: bundle                  # bundle | core | psbt
+  n_rods: 3                     # Grade 3x3 de varetas -> (3+1)^2 = 16 subcanais, 24 gaps
+  pitch: 12.60 mm               # Passo centro-a-centro entre varetas (SI: 0.0126 m)
+  rod_diameter: 9.50 mm         # Diâmetro externo do revestimento (SI: 0.0095 m; P/D = 1.326)
+  height: 3.66 m                # Altura axial ativa aquecida
+  n_z: 24                       # Volumes axiais alvo (alinhados automaticamente às grades)
+  boundary_condition: wall      # wall (duto com atrito) | symmetry (rede infinita)
+  wall_distance: 6.30 mm        # Distância do centro da vareta periférica à parede (P / 2)
+  guide_tube_arrangement: none  # Sem tubos guias: todas as 9 posições são varetas combustíveis
+
+spacer_grids:
+  # 5 grades misturadoras (MV) espaçadas uniformemente ao longo dos 3.66 m
+  decay_superposition: max      # max | nearest | sum
+  items:
+    - z_center: 0.61 m
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.90
+      blockage_ratio: 0.24
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.22 m
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.90
+      blockage_ratio: 0.24
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 1.83 m
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.90
+      blockage_ratio: 0.24
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 2.44 m
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.90
+      blockage_ratio: 0.24
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+    - z_center: 3.05 m
+      strap_height: 40 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.90
+      blockage_ratio: 0.24
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 28 deg
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 12.0
+      decay_length_vane_dh: 8.0
+      tdc: 0.038
+
+operating:
+  pressure_out: 15.5 MPa        # Pressão nominal PWR na saída (SI: 15.5e6 Pa)
+  mass_flux: 3200.0             # Fluxo mássico de entrada G [kg/(m^2*s)]
+  t_inlet: 296.0 C              # Temperatura sub-resfriada de entrada (SI: 569.15 K)
+  q_rod_avg: 24.0 kW/m          # Potência linear média por vareta combustível (SI: 24000 W/m)
+  axial_profile: sine           # Perfil senoidal sen(pi*z/H) normalizado
+  radial_profile: uniform       # Fator 1.0 nas varetas + pico na vareta central abaixo
+  hot_rod_factor: 1.50          # Vareta central (1,1) com +50% de potência
+
+fluid:
+  source: auto                  # auto (IAPWS via CoolProp ou fallback analítico) | iapws | analytic | file
+
+fuel:
+  enabled: true                 # Condução radial 1D: UO2 (Fink 2000) + gap He + Zircaloy-4 (MATPRO)
+  r_fuel: 4.095 mm              # Raio externo da pastilha de UO2
+  r_clad_inner: 4.180 mm        # Raio interno do revestimento (gap radial He = 85 um)
+  r_clad_outer: 4.750 mm        # Raio externo do revestimento (D_rod / 2 = 9.50 / 2 mm)
+  h_gap: 10000 W/(m^2*K)        # Condutância térmica do gap de hélio
+  n_fuel_rings: 10              # Anéis radiais na pastilha
+  n_clad_rings: 3               # Anéis radiais no revestimento
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche       # chexal_lellouche | drift_flux | hem
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring   # bowring | saha_zuber
+  two_phase_mixing_model: beus       # beus | none
+  beus_theta_m: 5.0
+  void_drift_model: none             # none | lahey_moody
+  chf_model: epri                    # epri | w3
+  vane_crossflow_mode: momentum      # momentum | thermal
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  directory: results/pwr_3x3
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  print_summary: true
