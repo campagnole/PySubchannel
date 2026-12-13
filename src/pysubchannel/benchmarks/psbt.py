@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -81,15 +80,36 @@ PSBT_B5_RUN_5_1121 = PSBTBundleCase(
 )
 
 
-def build_psbt_s1_geometry(n_z: int = 32) -> SubchannelGeometry:
-    """Constrói a geometria SoA exata do subcanal central S1 do PSBT (1 canal, 0 gaps)."""
-    pitch = 12.60e-3
-    rod_d = 9.50e-3
-    height = 1.555
+# Geometrias experimentais oficiais do OECD/NEA PSBT Vol. I, Tabela 13 (SI: A [m^2], P_h [m], P_w [m])
+PSBT_SINGLE_CHANNEL_TABLE13: dict[str, tuple[float, float, float]] = {
+    "S1": (107.098e-6, 29.845e-3, 54.645e-3),  # Central típico (4 x 1/4 aquecido)
+    "S2": (107.098e-6, 22.384e-3, 54.645e-3),  # Central com tubo guia (3 x 1/4 aquecido)
+    "S3": (68.464e-6, 14.923e-3, 44.923e-3),   # Lateral (2 x 1/4 aquecido)
+    "S4": (42.592e-6, 7.461e-3, 33.161e-3),    # Canto (1 x 1/4 aquecido)
+}
 
-    area = np.array([pitch * pitch - 0.25 * math.pi * rod_d * rod_d], dtype=np.float64)
-    p_heated = np.array([math.pi * rod_d], dtype=np.float64)
-    p_wetted = p_heated.copy()
+
+def build_psbt_single_channel_geometry(
+    channel_type: str = "S1",
+    n_z: int = 32,
+    height: float = 1.555,
+) -> SubchannelGeometry:
+    """Constrói a geometria SoA experimental do PSBT Vol. I, Tabela 13 (S1–S4; 1 canal, 0 gaps)."""
+    key = channel_type.strip().upper()
+    if key not in PSBT_SINGLE_CHANNEL_TABLE13:
+        raise ValueError(
+            f"Tipo de subcanal PSBT inválido: '{channel_type}'. "
+            f"Use um de {sorted(PSBT_SINGLE_CHANNEL_TABLE13)}."
+        )
+    if n_z < 1:
+        raise ValueError(f"n_z deve ser >= 1, recebido {n_z}.")
+    if height <= 0.0:
+        raise ValueError(f"height deve ser > 0, recebido {height}.")
+
+    a_val, p_h_val, p_w_val = PSBT_SINGLE_CHANNEL_TABLE13[key]
+    area = np.array([a_val], dtype=np.float64)
+    p_heated = np.array([p_h_val], dtype=np.float64)
+    p_wetted = np.array([p_w_val], dtype=np.float64)
     dh = 4.0 * area / p_wetted
 
     z_nodes = np.linspace(0.0, height, n_z + 1, dtype=np.float64)
@@ -117,6 +137,11 @@ def build_psbt_s1_geometry(n_z: int = 32) -> SubchannelGeometry:
         ch_gap_sign=ch_gap_sign,
         k_grid=np.zeros((n_z, 1), dtype=np.float64),
     )
+
+
+def build_psbt_s1_geometry(n_z: int = 32) -> SubchannelGeometry:
+    """Constrói a geometria SoA experimental do subcanal central S1 (PSBT Vol. I, Tabela 13)."""
+    return build_psbt_single_channel_geometry("S1", n_z=n_z, height=1.555)
 
 
 def build_psbt_b5_geometry(

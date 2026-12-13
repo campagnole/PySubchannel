@@ -98,8 +98,14 @@ class SimulationRequest:
     # Termodinâmica e física bifásica
     fluid_source: str = "iapws"  # "iapws" ou "analytic"
     two_phase: bool = True
-    void_model: str = "drift_flux"  # "drift_flux" ou "hem"
+    void_model: str = "chexal_lellouche"  # "chexal_lellouche", "drift_flux" ou "hem"
     subcooled_boiling: bool = True
+    subcooled_boiling_model: str = "bowring"  # "bowring" ou "saha_zuber"
+    two_phase_mixing_model: str = "beus"  # "beus" ou "none"
+    beus_theta_m: float = 5.0
+    void_drift_model: str = "none"  # "none" (EM) ou "lahey_moody" (EMVD)
+    void_drift_km: float = 1.4
+    chf_model: str = "epri"  # "epri" ou "w3"
     # Condução 1D na vareta combustível
     solve_fuel: bool = True
     h_gap: float = 10000.0
@@ -191,8 +197,14 @@ class SimulationRequest:
             total_power_kw=total_power_kw,
             fluid_source=str(base.get("fluid_source", "iapws")),
             two_phase=_b("two_phase", True),
-            void_model=str(base.get("void_model", "drift_flux")),
+            void_model=str(base.get("void_model", "chexal_lellouche")),
             subcooled_boiling=_b("subcooled_boiling", True),
+            subcooled_boiling_model=str(base.get("subcooled_boiling_model", "bowring")),
+            two_phase_mixing_model=str(base.get("two_phase_mixing_model", "beus")),
+            beus_theta_m=_f("beus_theta_m", 5.0),
+            void_drift_model=str(base.get("void_drift_model", "none")),
+            void_drift_km=_f("void_drift_km", 1.4),
+            chf_model=str(base.get("chf_model", "epri")),
             solve_fuel=_b("solve_fuel", True),
             h_gap=_f("h_gap", 10000.0),
             n_fuel_rings=_i("n_fuel_rings", 10),
@@ -421,7 +433,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "total_power_kw": None,
                 "fluid_source": default_fluid,
                 "two_phase": True,
-                "void_model": "drift_flux",
+                "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
                 "h_gap": 10000.0,
@@ -474,7 +486,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "total_power_kw": None,
                 "fluid_source": default_fluid,
                 "two_phase": True,
-                "void_model": "drift_flux",
+                "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
                 "h_gap": 10000.0,
@@ -527,7 +539,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "total_power_kw": None,
                 "fluid_source": default_fluid,
                 "two_phase": True,
-                "void_model": "drift_flux",
+                "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
                 "h_gap": 10000.0,
@@ -580,7 +592,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "total_power_kw": None,
                 "fluid_source": default_fluid,
                 "two_phase": True,
-                "void_model": "drift_flux",
+                "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
                 "h_gap": 10000.0,
@@ -633,7 +645,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "total_power_kw": None,
                 "fluid_source": default_fluid,
                 "two_phase": True,
-                "void_model": "drift_flux",
+                "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
                 "h_gap": 10000.0,
@@ -671,7 +683,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "total_power_kw": round(PSBT_B5_RUN_5_1121.power_w * 1e-3, 2),
                 "fluid_source": default_fluid,
                 "two_phase": True,
-                "void_model": "drift_flux",
+                "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
                 "h_gap": 10000.0,
@@ -718,7 +730,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                     "total_power_kw": round(case.power_w * 1e-3, 2),
                     "fluid_source": default_fluid,
                     "two_phase": True,
-                    "void_model": "drift_flux",
+                    "void_model": "chexal_lellouche",
                     "subcooled_boiling": True,
                     "solve_fuel": False,
                     "h_gap": 10000.0,
@@ -1006,6 +1018,12 @@ class SimulationService:
             two_phase=req.two_phase,
             void_model=req.void_model,
             subcooled_boiling=req.subcooled_boiling,
+            subcooled_boiling_model=req.subcooled_boiling_model,
+            two_phase_mixing_model=req.two_phase_mixing_model,
+            beus_theta_m=req.beus_theta_m,
+            void_drift_model=req.void_drift_model,
+            void_drift_km=req.void_drift_km,
+            chf_model=req.chf_model,
             vane_crossflow_mode=req.vane_crossflow_mode,
         )
         metrics = self._backend.solve_steady_state(geom, state, fluid, cfg)
@@ -1513,6 +1531,11 @@ class SimulationService:
                 "two_phase": req.two_phase,
                 "void_model": req.void_model,
                 "subcooled_boiling": req.subcooled_boiling,
+                "subcooled_boiling_model": req.subcooled_boiling_model,
+                "two_phase_mixing_model": req.two_phase_mixing_model,
+                "beus_theta_m": req.beus_theta_m,
+                "void_drift_model": req.void_drift_model,
+                "void_drift_km": req.void_drift_km,
                 "solve_fuel": fstate is not None,
                 "can_export_vtk": mode != "psbt_s1" and n_rods >= 1,
                 "elapsed_s": round(elapsed_s, 3),
@@ -1687,6 +1710,12 @@ class SimulationService:
                 "two_phase": base_req.two_phase,
                 "void_model": base_req.void_model,
                 "subcooled_boiling": base_req.subcooled_boiling,
+                "subcooled_boiling_model": base_req.subcooled_boiling_model,
+                "two_phase_mixing_model": base_req.two_phase_mixing_model,
+                "beus_theta_m": base_req.beus_theta_m,
+                "void_drift_model": base_req.void_drift_model,
+                "void_drift_km": base_req.void_drift_km,
+                "chf_model": base_req.chf_model,
                 "vane_crossflow_mode": base_req.vane_crossflow_mode,
             },
             "fuel": {

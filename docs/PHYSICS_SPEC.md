@@ -34,7 +34,7 @@ $$\dot{m}_{i, n+1} - \dot{m}_{i, n} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{
 ### 3.2 Conservação de Energia
 $$\dot{m}_{i, n+1} h_{i, n+1} - \dot{m}_{i, n} h_{i, n} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} h^*_{g, n+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, q'^T_{g, n+1} = q'_{i, n} \Delta z_n$$
 
-onde $h^*_g$ é a entalpia *donor-cell* e a mistura turbulenta sem transferência líquida de massa é $q'^T_g = w'^T_g (h_{\text{from}[g]} - h_{\text{to}[g]})$, com $w'^T_g = \beta_g \bar{G}_g s_g$.
+onde $h^*_g$ é a entalpia *donor-cell* e a mistura turbulenta sem transferência líquida de massa é $q'^T_g = w'^T_g \big[(h_{\text{from}[g]} - h_{\text{to}[g]}) - \Delta h_{\text{eq},g}^{\text{VD}}\big]$, com $w'^T_g = \Theta_{\text{TP},g}\,\beta_{\text{eff},g} \bar{G}_g s_g$ ($\Theta_{\text{TP},g}$ via multiplicador de Beus na Seção 5.10 e termo opcional de deriva de vazio EMVD $\Delta h_{\text{eq},g}^{\text{VD}}$ na Seção 5.11).
 
 ### 3.3 Conservação de Momento Axial
 $$(P_{i, n+1} - P_{i, n}) A_i + \left(\frac{\dot{m}_{i, n+1}^2}{\rho_{i, n+1} A_i} - \frac{\dot{m}_{i, n}^2}{\rho_{i, n} A_i}\right) + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} u^*_{g, n+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, f_T w'^T_{g, n+1} (u_{\text{from}[g]} - u_{\text{to}[g]}) = -\Delta z_n \left(\frac{\phi_{lo}^2 f_i}{2 D_{h,i}} + \frac{\phi_{grid}^2 K_{grid, i, n}}{2 \Delta z_n}\right) \frac{\dot{m}_i |\dot{m}_i|}{\rho_i A_i} - \rho_i g_0 A_i \Delta z_n$$
@@ -56,15 +56,25 @@ $$\frac{1}{r} \frac{d}{dr}\left(k(T) \, r \frac{dT}{dr}\right) + q'''(r, z_n) = 
 
 ## 5. Modelo Bifásico (Fase 2)
 
-### 5.1 Ebulição Sub-resfriada (NVG — Saha-Zuber 1974 + Levy 1967)
-Com $Pe = G D_h c_{p,f} / k_f$:
-$$\Delta T_{sub,d} = \begin{cases} 0.0022\,\dfrac{q'' D_h}{k_f} & Pe \le 70\,000 \\ 153.8\,\dfrac{q''}{G c_{p,f}} & Pe > 70\,000 \end{cases}, \qquad x_d = -\frac{c_{p,f} \Delta T_{sub,d}}{h_{fg}}$$
-Para $x_{eq} = (h - h_f)/h_{fg} > x_d$:
-$$x = x_{eq} - x_d \exp\!\left(\frac{x_{eq}}{x_d} - 1\right)$$
+### 5.1 Ebulição Sub-resfriada (NVG — `subcooled_boiling_model`)
+O título real de escoamento $x \in [0, 1]$ a partir do título termodinâmico de equilíbrio $x_{eq} = (h - h_f)/h_{fg}$ utiliza o perfil exponencial de Levy (1967) a jusante do ponto de destacamento de bolhas $x_d = -c_{p,f}\Delta T_{\text{sub},d}/h_{fg}$:
+$$x = \begin{cases} 0 & \text{se } x_{eq} \le x_d \\ x_{eq} - x_d \exp\!\left(\dfrac{x_{eq}}{x_d} - 1\right) & \text{se } x_{eq} > x_d \end{cases}$$
+O critério de sub-resfriamento de destacamento $\Delta T_{\text{sub},d}$ é selecionável via `SolverConfig.subcooled_boiling_model`:
+1. **Bowring (1962, HPR-10) (`"bowring"`, padrão):** com $P_{\text{bar}} = P \times 10^{-5}$, velocidade líquida superficial $v_l = G / \rho_f$ e teto de início de ebulição nucleada (ONB) $\Delta T_{\text{ONB}} = q'' / h_{1\phi}$ (Dittus-Boelter),
+   $$\eta = (14.0 + 0.1\,P_{\text{bar}})\times 10^{-6}\;[\text{K}\cdot\text{m}^3/\text{W}], \qquad \Delta T_{\text{sub},d} = \min\!\left(\frac{\eta\,q''}{v_l},\;\frac{q''}{h_{1\phi}}\right)$$
+2. **Saha-Zuber (1974) (`"saha_zuber"`):** com $Pe = G D_h c_{p,f} / k_f$,
+   $$\Delta T_{\text{sub},d} = \begin{cases} 0.0022\,\dfrac{q'' D_h}{k_f} & Pe \le 70\,000 \\ 153.8\,\dfrac{q''}{G c_{p,f}} & Pe > 70\,000 \end{cases}$$
 
-### 5.2 Fração de Vazio ($\alpha$) — HEM e Drift-Flux (Zuber-Findlay 1965)
-$$\alpha = \frac{x}{\rho_g \left[ C_0 \left(\dfrac{x}{\rho_g} + \dfrac{1-x}{\rho_f}\right) + \dfrac{v_{gj}}{G} \right]}, \qquad v_{gj} = 1.41 \left[\frac{\sigma g (\rho_f - \rho_g)}{\rho_f^2}\right]^{0.25} (1-x)^{0.5}$$
-com $C_0 = 1.0 + 0.13(1-x)$ para Drift-Flux e $C_0 = 1, v_{gj} = 0$ para HEM. Densidade da mistura: $\rho_m = (1-\alpha)\rho_{l,eff} + \alpha \rho_g$.
+### 5.2 Fração de Vazio ($\alpha$) — `void_model`
+Densidade da mistura: $\rho_m = (1-\alpha)\rho_{l,\text{eff}} + \alpha \rho_g$. O fechamento $\alpha(x)$ é selecionável via `SolverConfig.void_model`:
+1. **Chexal-Lellouche (1992, *Prog. Nucl. Energy* 27(4):255–295) (`"chexal_lellouche"`, padrão):** correlação *drift-flux* independente de regime em faixa completa para escoamento vertical ascendente água–vapor. Com velocidades superficiais $j_g = Gx/\rho_g$, $j_f = G(1-x)/\rho_f$, $j = j_g + j_f$, números de Reynolds $\text{Re}_g = GxD_h/\mu_g$, $\text{Re}_f = G(1-x)D_h/\mu_f$, $\text{Re} = \max(\text{Re}_g, \text{Re}_f)$ e $P_{\text{crit}} = 22.120\text{ MPa}$:
+   $$A_1 = \frac{1}{1 + \exp(-\text{Re}/60\,000)}, \qquad B_1 = \min(0.8,\,A_1), \qquad K_0 = B_1 + (1-B_1)\left(\frac{\rho_g}{\rho_f}\right)^{0.25}, \qquad r = \frac{1 + 1.57\,(\rho_g/\rho_f)}{1 - B_1}$$
+   $$C_1 = \frac{4 P_{\text{crit}}^2}{P(P_{\text{crit}} - P)}, \qquad L(\alpha) = \frac{1 - \exp(-C_1 \alpha)}{1 - \exp(-C_1)}, \qquad C_0(\alpha) = \frac{L(\alpha)}{K_0 + (1 - K_0)\alpha^r}$$
+   $$v_{gj}(\alpha) = 1.41\left[\frac{(\rho_f - \rho_g) g_0 \sigma}{\rho_f^2}\right]^{0.25} C_2\,C_3\,C_4\,(1 - \alpha)^{B_1}$$
+   com $C_5 = \sqrt{150\,\rho_g/\rho_f}$, $C_2 = 1$ se $C_5 \ge 1$ senão $[1 - \exp(-C_5/(1-C_5))]^{-1}$; $C_3 = \max(0.50,\,2\exp(-|\text{Re}_f|/60\,000))$; $C_7 = (D_2/D_h)^{0.6}$ ($D_2 = 0.09144\text{ m}$), $C_8 = C_7/(1-C_7)$, $C_4 = 1$ se $C_7 \ge 1$ senão $[1 - \exp(-C_8)]^{-1}$. A raiz implícita de $f(\alpha) = \alpha[C_0(\alpha) j + v_{gj}(\alpha)] - j_g = 0$ em $(0, 1)$ (com $f(0) = -j_g < 0$ e $f(1) = j_f > 0$) é resolvida numericamente por bisseção garantida até $10^{-9}$.
+2. **Zuber-Findlay (1965) (`"drift_flux"`):**
+   $$\alpha = \frac{x}{\rho_g \left[ C_0 \left(\dfrac{x}{\rho_g} + \dfrac{1-x}{\rho_f}\right) + \dfrac{v_{gj}}{G} \right]}, \qquad C_0 = 1.0 + 0.13(1-x), \qquad v_{gj} = 1.41 \left[\frac{\sigma g_0 (\rho_f - \rho_g)}{\rho_f^2}\right]^{0.25} (1-x)^{0.5}$$
+3. **Modelo Homogêneo de Equilíbrio — HEM (`"hem"`):** caso limite com $C_0 = 1$, $v_{gj} = 0$.
 
 ### 5.3 Multiplicador de Atrito Bifásico — Müller-Steinhagen & Heck (1986)
 $$\phi_{lo}^2 = \left[1 + 2\left(\frac{B}{A} - 1\right)x\right](1-x)^{1/3} + \frac{B}{A} x^3, \qquad \frac{B}{A} = \frac{f_{go}\,\rho_f}{f_{lo}\,\rho_g}$$
@@ -73,8 +83,21 @@ Grades espaçadoras: multiplicador homogêneo $\phi_{grid}^2 = 1 + x(\rho_f/\rho
 ### 5.4 Transferência de Calor em Ebulição Nucleada — Thom (1965)
 $$\Delta T_{sat,Thom} = 22.65\,(q'' \times 10^{-6})^{0.5}\exp\!\left(-\frac{P}{8.7\times 10^6}\right)$$
 
-### 5.5 Fluxo Crítico de Calor (CHF) e Margem DNBR — Westinghouse W-3 (Tong 1967)
-Avaliado em cada volume axial aquecido fornecendo $\text{DNBR} = q''_{CHF,W3} / q''_{local}$.
+### 5.5 Fluxo Crítico de Calor (CHF) e Margem DNBR (`chf_model`)
+Avaliado em cada volume axial aquecido ($P_{h,i} > 0$, $q''_{\text{local}} = q'_{i,n} / P_{h,i} > 0$) fornecendo $\text{DNBR} = q''_{\text{CHF,eff}} / q''_{\text{local}}$. O modelo é selecionável via `SolverConfig.chf_model`:
+
+1. **EPRI-1 / Columbia — Reddy & Fighetti (1983, EPRI-NP-2609) (`chf_model="epri"`, padrão):** correlação generalizada de subcanal para feixes de varetas PWR/BWR válida em faixa ampla ($P \in [1.38,\,16.9]\text{ MPa}$, $G \in [271,\,5560]\text{ kg/(m}^2\cdot\text{s)}$, $x_e \in [-0.25,\,0.75]$). Com pressão reduzida $P_r = P / P_{\text{crit}}$ ($P_{\text{crit}} = 22.120\text{ MPa}$), fluxo mássico imperial $G_M = |G|\times 737.3381\times 10^{-6}\;[\text{Mlbm}/(\text{hr}\cdot\text{ft}^2)]$, fluxo térmico local $q''_M = q''_{\text{local}} / 3.15459075\times 10^6\;[\text{MBtu}/(\text{hr}\cdot\text{ft}^2)]$ e título de equilíbrio de entrada $x_{\text{in}} = (h_{0,i} - h_f)/h_{fg}$:
+   $$A = p_1\,P_r^{p_2}\,G_M^{p_5 + p_7 P_r}, \qquad C = p_3\,P_r^{p_4}\,G_M^{p_6 + p_8 P_r}$$
+   com constantes universais $p_1 = 0.5328$, $p_2 = 0.1212$, $p_3 = 1.6151$, $p_4 = 1.4066$, $p_5 = -0.3040$, $p_6 = 0.4843$, $p_7 = -0.3285$ e $p_8 = -2.0749$. Na forma de balanço térmico (com conversão final $q''_{\text{CHF,SI}} = 3.15459075\times 10^6\,q''_{\text{CHF},M}\;[\text{W/m}^2]$):
+   $$q''_{\text{CHF},M} = \frac{A\,F_A - x_{\text{in}}}{C\,F_C\,F_g\,C_{\text{nu}} + \dfrac{x_e - x_{\text{in}}}{q''_M}}$$
+   - **Fator de fluxo axial não-uniforme ($C_{\text{nu}}$):** com $Y(z) = \frac{1}{z_h}\int_0^{z_h} \frac{q''(z')}{q''(z)}\,dz'$ sobre o comprimento aquecido $z_h$,
+     $$C_{\text{nu}} = \max\!\left(0.25,\; 1.0 + \frac{Y(z) - 1.0}{1.0 + G_M}\right)$$
+     reduzindo identicamente a $C_{\text{nu}} = 1.0$ para perfil axial uniforme ($Y = 1$).
+   - **Fatores opcionais de parede fria (`epri_cold_wall`, padrão `False` para PWR):** quando ativos em subcanais com $P_w > P_h$, $F_A = G_M^{0.1}$ e $F_C = 1.183\,G_M^{0.1}$; caso contrário, $F_A = F_C = 1.0$.
+   - **Fator opcional de grade espaçadora (`epri_grid_factor`, padrão `False`, pois grades típicas de feixes PWR já integram a base EPRI-1):** $F_g = \text{clip}(1.3 - 0.3\,C_g,\,0.55,\,1.30)$ em função do coeficiente de perda da grade $C_g$ (reduzindo a $F_g = 1.0$ para $C_g = 1.0$ ou quando desativado). Um `f_chf_override > 0` explícito em `SpacerGridSpec` multiplica diretamente $q''_{\text{CHF,eff}}$.
+   - No limite $q''_{\text{local}} \to 0$, a expressão reduz suavemente à forma local $\max(A F_A - x_e,\,0)/(C F_C F_g C_{\text{nu}})$, com piso físico de $10^4\text{ W/m}^2$.
+
+2. **Westinghouse W-3 — Tong (1967) (`chf_model="w3"`):** correlação PWR clássica ($P \in [6.9,\,15.9]\text{ MPa}$, $x_e \in [-0.25,\,0.30]$) multiplicada pelo fator de espaçador de Tong $F_s$ (Seção 6.6).
 
 ### 5.6 Fatores de Canal Quente dos Subcanais ($F_{\Delta H}$, $F_Q$ e $F_R$)
 Com a entalpia média ponderada pela vazão mássica no plano axial $n$, $\bar{h}_n = \frac{\sum_j \dot{m}_{j,n} h_{j,n}}{\sum_j \dot{m}_{j,n}}$, e o aumento médio de entalpia do feixe $\overline{\Delta h}_n = \bar{h}_n - \bar{h}_0$:
@@ -120,6 +143,26 @@ No pacote `optimization/` (Anel 3), a otimização multi-objetivo suporta $M \ge
   4. **`weighted_sum` (Soma Ponderada Normalizada):** $p^* = \arg\min_{p \in \mathcal{P}} \sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)$.
 - **Indicador de Hipervolume Normalizado ($\text{HV}_{\text{norm}} \in [0, 1]$):** volume dominado por $\mathcal{P}$ no cubo normalizado $[0, 1]^M$ em relação ao ponto de referência nadir $(1, \dots, 1)$ (calculado exatamente em 2D pela soma de retângulos disjuntos e por inclusão-exclusão/amostragem determinística em $M \ge 3$).
 
+### 5.10 Multiplicador de Mistura Turbulenta Bifásica — Beus (1970) (`two_phase_mixing_model`)
+Em regime bifásico, a turbulência induzida pelas bolhas e golfadas intensifica a troca turbulenta lateral sem transferência líquida de massa entre subcanais adjacentes $(i, j)$ através do gap $g$:
+$$w'^T_{g, n} = \Theta_{\text{TP}}(n, g)\,\left(\beta_{\text{bare}} + \Delta\beta_{\text{grid}}(n, g)\right)\,\bar{G}_{g, n+1}\,s_g$$
+O fechamento de $\Theta_{\text{TP}} \ge 1$ é selecionável via `SolverConfig.two_phase_mixing_model`:
+1. **Beus (1970, WAPD-T-2438 / CTF / SUBCHANFLOW) (`"beus"`, padrão):** a partir do título real médio no gap $x_g = \frac{1}{4}(x_{n,i} + x_{n+1,i} + x_{n,j} + x_{n+1,j})$, pressão média $P_g$, fluxo mássico médio $\bar{G}_g$, diâmetro hidráulico médio $D_{h,g} = \frac{1}{2}(D_{h,i} + D_{h,j})$ e número de Reynolds líquido $\text{Re}_g = |\bar{G}_g| D_{h,g} / \mu_f(P_g)$, define-se o título de transição *slug*–anular de Wallis ($j_g^* = 0.4 + 0.6\,j_f^*$):
+   $$x_M = \frac{\dfrac{0.4\sqrt{\rho_f(\rho_f - \rho_g)\,g_0\,D_{h,g}}}{|\bar{G}_g|} + 0.6}{\sqrt{\dfrac{\rho_f}{\rho_g}} + 0.6}, \qquad x_0 = x_M\,\min\!\left(0.57\,\text{Re}_g^{0.0417},\;0.95\right)$$
+   e o multiplicador contínuo por partes (com pico $\Theta_M = \text{beus\_theta\_m} \ge 1$, padrão $5.0$):
+   $$\Theta_{\text{TP}}(x_g) = \begin{cases} 1.0 & \text{se } x_g \le 0 \\ 1.0 + (\Theta_M - 1.0)\,\dfrac{x_g}{x_M} & \text{se } 0 < x_g \le x_M \\ 1.0 + (\Theta_M - 1.0)\,\dfrac{x_M - x_0}{x_g - x_0} & \text{se } x_g > x_M \end{cases}$$
+   Por simetria exata em $(i, j)$, $\Theta_{\text{TP}}(n, g)$ preserva identicamente a conservação global de energia ($< 10^{-11}$), a transferência líquida nula de massa ($< 10^{-12}$), a simetria 2×2 e reduz-se exatamente a $\Theta_{\text{TP}} \equiv 1.0$ em regime monofásico ($x_g = 0$).
+2. **Constante (`"none"`):** mantém $\Theta_{\text{TP}} \equiv 1.0$ (mistura monofásica).
+
+### 5.11 Deriva de Vazio em Troca de Massa Igual — EMVD (Lahey & Moody, 1977) (`void_drift_model`)
+O PySubchannel adota troca turbulenta de massa igual (**EM**, sem transferência líquida de massa turbulenta, $\Delta\dot{m}_{\text{turb}} = 0$), permitindo ativar opcionalmente o modelo de **deriva de vazio (*Void Drift*) de Lahey & Moody (1977)** (**EMVD**) via `SolverConfig.void_drift_model`:
+1. **EM puro (`"none"`, padrão):** $\Delta h_{\text{eq},g}^{\text{VD}} \equiv 0$ (alinhado ao SUBCHANFLOW 2.1 na validação OECD/NEA PSBT, Tabela 7).
+2. **EMVD — Lahey & Moody (1977) (`"lahey_moody"`):** em escoamento bifásico com subcanais adjacentes $(i, j)$ de fluxos mássicos distintos ($G_i \ne G_j$), a fase vapor tende a migrar para o subcanal de maior fluxo mássico até a distribuição de equilíbrio de vazio (com atenuação linear $f_{\text{ann}}(\bar{\alpha}_g) = \text{clip}((1 - \bar{\alpha}_g)/0.25,\,0,\,1)$ na transição para escoamento anular/névoa $\bar{\alpha}_g > 0.75$):
+   $$(\alpha_i - \alpha_j)_{\text{eq}} = f_{\text{ann}}(\bar{\alpha}_g)\,K_M\,\bar{\alpha}_g\,\frac{G_i - G_j}{\bar{G}_g}, \qquad \bar{\alpha}_g = \frac{\alpha_i + \alpha_j}{2}, \qquad \bar{G}_g = \frac{|G_i| + |G_j|}{2}$$
+   com constante empírica configurável $K_M = \text{void\_drift\_km} \ge 0$ (padrão canônico $K_M = 1.4$). Mapeando os estados de equilíbrio limitados $\alpha_{\text{eq},i/j} = \text{clip}\!\left(\bar{\alpha}_g \pm \frac{1}{2}(\alpha_i - \alpha_j)_{\text{eq}},\,0,\,1\right)$ via título saturado exato $x(\alpha) = \frac{\alpha\rho_g}{\alpha\rho_g + (1-\alpha)\rho_f}$, obtém-se a diferença de entalpia de equilíbrio equivalente sob troca de massa igual ($\Delta\dot{m}_{\text{turb}} = 0$, concordando em $O(\Delta\alpha^3)$ com $\frac{\rho_f\rho_g}{\bar{\rho}_m^2}h_{fg}\Delta\alpha_{\text{eq}}$ e estritamente limitada a $[-h_{fg}, +h_{fg}]$):
+   $$\Delta h_{\text{eq},g}^{\text{VD}} = h_{fg}\,\left[x(\alpha_{\text{eq},i}) - x(\alpha_{\text{eq},j})\right], \qquad q'^T_{g,\text{EMVD}} = w'^T_g\,\left[(h_i - h_j) - \Delta h_{\text{eq},g}^{\text{VD}}\right]$$
+   Quando o canal doador da deriva é monofásico sub-resfriado ($\alpha_{\text{doador}} = 0$), $\Delta h_{\text{eq},g}^{\text{VD}}$ é limitado à magnitude da difusão externa $(h_i - h_j)$ no mesmo sentido para impedir resfriamento não-físico de líquido sub-resfriado. Por antissimetria exata em $(i, j)$, o termo entra de forma estritamente conservativa no lado direito da equação de energia implícita (com sub-relaxação de ponto fixo nas iterações externas SIMPLE), mantendo a matriz diagonalmente dominante (M-matriz), conservação exata de massa ($< 10^{-12}$) e energia ($< 10^{-11}$), simetria 2×2 e redução idêntica ao regime monofásico quando $\bar{\alpha}_g = 0$.
+
 ## 6. Modelagem de Grades Espaçadoras (Onda 1)
 
 ### 6.1 Malha Axial Alinhada às Grades
@@ -164,7 +207,11 @@ Um multiplicador explícito opcional `f_chf_override > 0` na `SpacerGridSpec` so
 Tabela 2D $(P, h)$ para propriedades de líquido ($\rho, T, \mu, k, c_p$) e curvas 1D de saturação em função de $P$ ($T_{sat}, h_f, h_g, \rho_f, \rho_g, \mu_f, \mu_g, \sigma$), consultadas em tempo $O(1)$ dentro dos kernels `@njit`, com cache binário `.npz` (`save_npz`/`load_npz`) para carregamento rápido.
 
 ## 8. Benchmark de Validação OECD/NEA PSBT (Fase I)
-- **Exercício 1 (Subcanal Central S1):** $P_{pitch} = 12.60\text{ mm}$, $D = 9.50\text{ mm}$, $L = 1.555\text{ m}$, medição em $z = 1.400\text{ m}$ (casos 1.2211, 1.2223 e 1.2237).
+- **Exercício 1 (Subcanais Individuais S1–S4 — Volume I, Tabela 13):** $L = 1.555\text{ m}$, medição em $z = 1.400\text{ m}$ (para S1, casos de referência 1.2211, 1.2223 e 1.2237). No aparato experimental de subcanal único, as folgas junto ao duto isolante aumentam a área de escoamento e o perímetro molhado em relação à célula interna nominal de um feixe ($p^2 - \pi D^2/4 = 87.878\text{ mm}^2$), devendo-se utilizar os valores exatos da Tabela 13 (unidades SI, $D_h = 4A/P_w$):
+  - **S1 (Central típico, 4×1/4 aquecido):** $A = 107.098 \times 10^{-6}\text{ m}^2$, $P_h = 29.845 \times 10^{-3}\text{ m}$, $P_w = 54.645 \times 10^{-3}\text{ m}$ ($D_h = 7.8395 \times 10^{-3}\text{ m}$).
+  - **S2 (Central com tubo guia, 3×1/4 aquecido):** $A = 107.098 \times 10^{-6}\text{ m}^2$, $P_h = 22.384 \times 10^{-3}\text{ m}$, $P_w = 54.645 \times 10^{-3}\text{ m}$.
+  - **S3 (Lateral, 2×1/4 aquecido):** $A = 68.464 \times 10^{-6}\text{ m}^2$, $P_h = 14.923 \times 10^{-3}\text{ m}$, $P_w = 44.923 \times 10^{-3}\text{ m}$.
+  - **S4 (Canto, 1×1/4 aquecido):** $A = 42.592 \times 10^{-6}\text{ m}^2$, $P_h = 7.461 \times 10^{-3}\text{ m}$, $P_w = 33.161 \times 10^{-3}\text{ m}$.
 - **Exercício 2 (Feixe 5×5 B5):** 25 varetas, 36 subcanais, 60 gaps, duto de $64.9\text{ mm}$, $L = 3.658\text{ m}$, distribuição radial Tipo A (3×3 internas = 100%, 16 periféricas = 85%), 17 grades espaçadoras (7 MV, 2 NMV, 8 simples) modeladas via `SpacerGridSpec` e medição nos 4 subcanais centrais em $z = 3.177\text{ m}$ (Run 5.1121, $\alpha_{exp} = 0.1791$).
 
 ## 9. Critérios Obrigatórios de Verificação

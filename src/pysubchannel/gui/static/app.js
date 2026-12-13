@@ -302,7 +302,7 @@
     if ($("decay_superposition")) $("decay_superposition").value = d.decay_superposition || "max";
     $("fluid_source").value = appState.coolpropAvailable ? (d.fluid_source || "iapws") : "analytic";
     $("two_phase").value = d.two_phase ? "true" : "false";
-    $("void_model").value = d.void_model || "drift_flux";
+    $("void_model").value = d.void_model || "chexal_lellouche";
     $("subcooled_boiling").checked = Boolean(d.subcooled_boiling);
     $("solve_fuel").checked = Boolean(d.solve_fuel);
 

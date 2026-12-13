@@ -20,9 +20,10 @@ validation/psbt/
 │   ├── run_validation.py                  # Executor CLI das Seções 3.1 a 3.6 + comparativo automático
 │   └── plot_validation.py                 # Gerador de gráficos comparativos (SVG puro + PNG opcional)
 └── results/
-    └── v0.2.0/                            # Linha de base oficial CONGELADA da versão 0.2.0
-        ├── REPORT.md                      # Relatório completo da v0.2.0 com análises e tabelas
-        ├── summary.json                   # KPIs resumidos da v0.2.0 (usados no comparativo de regressão)
+    ├── v0.2.0/                            # Linha de base histórica congelada da versão 0.2.0
+    └── v0.2.5/                            # Linha de base oficial CONGELADA da versão 0.2.5
+        ├── REPORT.md                      # Relatório completo da v0.2.5 (com comparativo vs. v0.2.0 e SCF)
+        ├── summary.json                   # KPIs resumidos da v0.2.5 (usados no comparativo de regressão)
         ├── validation_results.json        # Resultados detalhados caso a caso (~1.300 simulações)
         └── figures/                       # 6 painéis comparativos (PNG alta resolução + SVG vetorial)
 ```
@@ -60,17 +61,22 @@ python validation/psbt/scripts/run_validation.py --sections all --beta 0.06
 Opções CLI úteis em `scripts/run_validation.py`:
 - `--sections all|quick|3.1,3.3`: seleciona quais seções executar.
 - `--beta 0.06`: define o coeficiente de mistura turbulenta $\beta$ para as Seções 3.3–3.6.
+- `--void-model chexal_lellouche|drift_flux|hem`: modelo de fração de vazio (padrão: `chexal_lellouche`).
+- `--subcooled-model bowring|saha_zuber`: modelo de ebulição sub-resfriada (padrão: `bowring`).
+- `--two-phase-mixing beus|none` e `--beus-theta-m 5.0`: multiplicador bifásico de mistura (padrão: `beus`, $\Theta_M = 5{,}0$).
+- `--void-drift none|lahey_moody` e `--void-drift-km 1.4`: ativa EMVD de Lahey & Moody (1977) (padrão: `none` [EM puro]).
+- `--chf-model epri|w3`: correlação de CHF para DNB nas Seções 3.5–3.6 (padrão: `epri`).
 - `--workers 4`: controla o paralelismo na Seção 3.5 (DNB estacionário, 432 casos).
 - `--no-png`: gera apenas gráficos vetoriais `.svg` (zero dependência de navegador headless).
 - `--rebuild-fluid-table`: reconstrói a tabela IAPWS-IF97 via `CoolProp` (se instalado).
-- `--compare-baseline <summary.json>`: compara automaticamente todas as métricas com uma versão anterior (padrão: `results/v0.2.0/summary.json`).
+- `--compare-baseline <summary.json>`: compara automaticamente todas as métricas com uma versão anterior (padrão: `results/v0.2.5/summary.json`).
 
 ---
 
-## Política de Versionamento e Linha de Base Congelada (`v0.2.0`)
+## Política de Versionamento e Linhas de Base Congeladas (`v0.2.0` e `v0.2.5`)
 
-- A pasta **`results/v0.2.0/`** define a **fronteira oficial congelada da versão `0.2.0`**.
-- Se o script for executado ainda na versão `0.2.0`, os arquivos são salvos em `results/local_run/` (ignorado pelo Git) para proteger a linha de base oficial (use `--overwrite-baseline` apenas se desejar sobrescrevê-la intencionalmente).
-- **Qualquer aprimoramento futuro de física ou solver** (ex.: correção de `build_psbt_s1_geometry`, correlação de CHF EPRI/Groeneveld, Chexal-Lellouche + Bowring, multiplicador bifásico de Beus ou solver transiente da Onda 4) **deve avançar a versão** em `pyproject.toml` e `src/pysubchannel/__init__.py` (ex.: `0.3.0`) e executar `run_psbt_validation.bat` para gerar e arquivar `results/v0.3.0/` junto com a tabela de ganho sobre `v0.2.0`.
+- As pastas **`results/v0.2.0/`** e **`results/v0.2.5/`** definem as **fronteiras oficiais congeladas** das versões `0.2.0` e `0.2.5`.
+- Se o script for executado na versão atual já congelada (`0.2.5`), os arquivos são salvos em `results/local_run/` (ignorado pelo Git) para proteger a linha de base oficial (use `--overwrite-baseline` apenas se desejar sobrescrevê-la intencionalmente).
+- **Qualquer aprimoramento futuro** (ex.: solver transiente da Onda 4) **deve avançar a versão** em `pyproject.toml` e `src/pysubchannel/__init__.py` (ex.: `0.3.0`) e executar `run_psbt_validation.bat` para gerar e arquivar `results/v0.3.0/` junto com a tabela de ganho sobre `v0.2.5`.
 
-Consulte o relatório completo da versão atual em **[results/v0.2.0/REPORT.md](results/v0.2.0/REPORT.md)**.
+Consulte o relatório completo da versão atual em **[results/v0.2.5/REPORT.md](results/v0.2.5/REPORT.md)** (e o histórico anterior em **[results/v0.2.0/REPORT.md](results/v0.2.0/REPORT.md)**).

@@ -9,6 +9,7 @@ from pysubchannel.core.state import FluidTable2D
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PSBT_VAL_ROOT = REPO_ROOT / "validation" / "psbt"
 BASELINE_V020 = PSBT_VAL_ROOT / "results" / "v0.2.0"
+BASELINE_V025 = PSBT_VAL_ROOT / "results" / "v0.2.5"
 
 
 def test_psbt_reference_dataset_integrity() -> None:
@@ -88,6 +89,48 @@ def test_psbt_v020_frozen_baseline_and_runners() -> None:
 
     # Todas as 6 figuras (PNG + SVG) presentes na linha de base v0.2.0
     fig_dir = BASELINE_V020 / "figures"
+    for stem in (
+        "fig1_single_subchannel_void",
+        "fig2_mixing_a1_calibration",
+        "fig3_bundle_b5_void",
+        "fig4_transient_b7_void",
+        "fig5_steady_dnb_chf",
+        "fig6_transient_dnb_and_summary",
+    ):
+        assert (fig_dir / f"{stem}.png").is_file()
+        assert (fig_dir / f"{stem}.svg").is_file()
+
+
+def test_psbt_v025_frozen_baseline_and_gains_over_v020() -> None:
+    """Garante integridade da linha de base congelada v0.2.5 e ganhos quantitativos sobre v0.2.0."""
+    assert (BASELINE_V025 / "REPORT.md").is_file()
+    assert (BASELINE_V025 / "validation_results.json").is_file()
+
+    s020 = json.loads((BASELINE_V020 / "summary.json").read_text(encoding="utf-8"))
+    s025 = json.loads((BASELINE_V025 / "summary.json").read_text(encoding="utf-8"))
+    assert s025["pysubchannel_version"] == "0.2.5"
+
+    # Conservação exata na v0.2.5
+    cons = s025["conservation"]
+    assert cons["a1_beta006_max_mass_err"] < 1e-12
+    assert cons["a1_beta006_max_energy_err"] < 1e-11
+    assert cons["b5_max_mass_err"] < 1e-12
+    assert cons["b5_max_energy_err"] < 1e-11
+
+    # Regressão: v0.2.5 melhora estritamente S1–S4, B5, DNB estacionário e DNB transiente vs. v0.2.0
+    assert s025["sec_31_mean_rmse"]["py_df"] < s020["sec_31_mean_rmse"]["py_df"]
+    assert s025["sec_31_mean_rmse"]["py_df"] < s025["sec_31_mean_rmse"]["scf"]
+    assert s025["sec_33_mean_rmse"]["py"] < s020["sec_33_mean_rmse"]["py"]
+    assert (
+        s025["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"]
+        < s020["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"]
+    )
+    assert (
+        s025["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"]
+        < s020["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"]
+    )
+
+    fig_dir = BASELINE_V025 / "figures"
     for stem in (
         "fig1_single_subchannel_void",
         "fig2_mixing_a1_calibration",

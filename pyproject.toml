@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pysubchannel"
-version = "0.2.0"
+version = "0.2.5"
 description = "Modular open-source subchannel analysis code for PWR research and education"
 readme = "README.md"
 license = { text = "MIT" }

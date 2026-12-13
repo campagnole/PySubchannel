@@ -1,0 +1,115 @@
+{
+  "pysubchannel_version": "0.2.5",
+  "schema_version": 1,
+  "generated_utc": "2026-12-13T19:09:07Z",
+  "sections_run": [
+    "3.1",
+    "3.2",
+    "3.3",
+    "3.4",
+    "3.5",
+    "3.6"
+  ],
+  "beta_used": 0.06,
+  "models": {
+    "void_model": "chexal_lellouche",
+    "subcooled_model": "bowring",
+    "two_phase_mixing": "beus",
+    "beus_theta_m": 5.0,
+    "void_drift": "none",
+    "void_drift_km": 1.4,
+    "chf_model": "epri"
+  },
+  "conservation": {
+    "a1_beta006_max_mass_err": 4.2732102171069647e-16,
+    "a1_beta006_max_energy_err": 3.8951419090790836e-13,
+    "b5_max_mass_err": 6.979766355505379e-16,
+    "b5_max_energy_err": 6.056199374193689e-13
+  },
+  "sec_31_single_channels": {
+    "S1": {
+      "n": 43,
+      "py_df_mean_err": -0.0039,
+      "py_df_rmse": 0.0482,
+      "py_df_within_005_pct": 67.4,
+      "py_hem_rmse": 0.0829,
+      "scf_rmse": 0.0494
+    },
+    "S2": {
+      "n": 43,
+      "py_df_mean_err": 0.008,
+      "py_df_rmse": 0.0388,
+      "py_df_within_005_pct": 79.1,
+      "py_hem_rmse": 0.0901,
+      "scf_rmse": 0.04
+    },
+    "S3": {
+      "n": 18,
+      "py_df_mean_err": 0.0239,
+      "py_df_rmse": 0.0761,
+      "py_df_within_005_pct": 61.1,
+      "py_hem_rmse": 0.0634,
+      "scf_rmse": 0.0786
+    },
+    "S4": {
+      "n": 20,
+      "py_df_mean_err": -0.0106,
+      "py_df_rmse": 0.0316,
+      "py_df_within_005_pct": 90.0,
+      "py_hem_rmse": 0.0812,
+      "scf_rmse": 0.031
+    }
+  },
+  "sec_31_mean_rmse": {
+    "py_df": 0.0487,
+    "scf": 0.0498
+  },
+  "sec_32_mixing_a1": {
+    "py_beta006_rmse_c": 4.62,
+    "py_beta006_std_c": 4.4,
+    "py_beta006_mean_err_c": -1.409,
+    "py_beta006_within_10c_pct": 95.4,
+    "py_beta006_conv_tests": 59,
+    "py_beta005_rmse_c": 4.488,
+    "scf_fig5_rmse_c": 4.839
+  },
+  "sec_33_mean_rmse": {
+    "py": 0.0473,
+    "scf": 0.0473
+  },
+  "sec_33_quality_aii1_rmse": {
+    "B5": 0.00217,
+    "B6": 0.0023,
+    "B7": 0.00372,
+    "B8": 0.00235
+  },
+  "ex_i4_dp_7t_initial_kgcm2": {
+    "py": 1.6499,
+    "psbt_ref": 1.6,
+    "scf": 2.02
+  },
+  "sec_34_transient_b7_mean_rmse": {
+    "py_qs": 0.0572,
+    "scf_trans": 0.0431
+  },
+  "sec_35_steady_dnb": {
+    "overall_all": {
+      "n": 422,
+      "py_rel_bias_pct": -4.88,
+      "py_rel_rmse_pct": 9.61,
+      "py_within_10pct": 76.3,
+      "scf_rel_rmse_pct": 8.9
+    },
+    "overall_p_ge_6p9_mpa": {
+      "n": 396,
+      "py_rel_bias_pct": -4.09,
+      "py_rel_rmse_pct": 8.76,
+      "py_within_10pct": 80.1
+    }
+  },
+  "sec_36_transient_dnb": {
+    "n": 8,
+    "py_qs_power_rel_rmse_pct": 1.55,
+    "scf_power_rel_rmse_pct": 2.51
+  }
+}

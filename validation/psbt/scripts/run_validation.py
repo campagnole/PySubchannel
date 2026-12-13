@@ -34,7 +34,7 @@ PSBT_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = PSBT_ROOT.parent.parent
 DEFAULT_DATASET = PSBT_ROOT / "data" / "psbt_reference_dataset.json"
 DEFAULT_FLUID_NPZ = PSBT_ROOT / "data" / "iapws_psbt_full.npz"
-DEFAULT_BASELINE = PSBT_ROOT / "results" / "v0.2.0" / "summary.json"
+DEFAULT_BASELINE = PSBT_ROOT / "results" / "v0.2.5" / "summary.json"
 
 # Ensure local src/ is importable even if editable install was not executed
 SRC_DIR = REPO_ROOT / "src"
@@ -44,11 +44,12 @@ if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
 from pysubchannel import __version__  # noqa: E402
 from pysubchannel.backends.base import SolverConfig  # noqa: E402
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend  # noqa: E402
+from pysubchannel.benchmarks.psbt import build_psbt_single_channel_geometry  # noqa: E402
 from pysubchannel.core.builders import (  # noqa: E402
     build_pwr_square_bundle,
     map_rod_power_to_subchannels,
 )
-from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr  # noqa: E402
+from pysubchannel.core.geometry import SubchannelGeometry  # noqa: E402
 from pysubchannel.core.grids import SpacerGridSpec  # noqa: E402
 from pysubchannel.core.properties import (  # noqa: E402
     build_or_load_iapws_table,
@@ -60,14 +61,6 @@ KGCM2_TO_PA = 98066.5
 G_TO_SI = 1.0e6 / 3600.0  # 10^6 kg/(m^2 hr) -> kg/(m^2 s)
 ALL_SECTIONS = ("3.1", "3.2", "3.3", "3.4", "3.5", "3.6")
 QUICK_SECTIONS = ("3.1", "3.3", "3.4", "3.6")
-
-# Exact Volume I Table 13 single subchannel geometry (SI: area [m^2], P_h [m], P_w [m])
-SINGLE_CHANNEL_GEOMS: dict[str, tuple[float, float, float]] = {
-    "S1": (107.098e-6, 29.845e-3, 54.645e-3),  # Typical center (4 x 1/4 heated)
-    "S2": (107.098e-6, 22.384e-3, 54.645e-3),  # Thimble center (3 x 1/4 heated)
-    "S3": (68.464e-6, 14.923e-3, 44.923e-3),   # Side (2 x 1/4 heated)
-    "S4": (42.592e-6, 7.461e-3, 33.161e-3),    # Corner (1 x 1/4 heated)
-}
 
 # Exact Volume I Table 16 cosine axial power shape (24 equal nodes, sum = 24.0)
 COSINE_24 = np.array(
@@ -83,35 +76,8 @@ COSINE_24 = np.array(
 def build_single_channel_geometry(
     ch_type: str, n_z: int = 32, height: float = 1.555
 ) -> SubchannelGeometry:
-    """Build exact PSBT Volume I Table 13 single-subchannel geometry."""
-    a_val, p_h_val, p_w_val = SINGLE_CHANNEL_GEOMS[ch_type]
-    area = np.array([a_val], dtype=np.float64)
-    p_heated = np.array([p_h_val], dtype=np.float64)
-    p_wetted = np.array([p_w_val], dtype=np.float64)
-    dh = 4.0 * area / p_wetted
-    z_nodes = np.linspace(0.0, height, n_z + 1, dtype=np.float64)
-    dz = np.diff(z_nodes)
-    gap_from = np.empty(0, dtype=np.int32)
-    gap_to = np.empty(0, dtype=np.int32)
-    gap_width = np.empty(0, dtype=np.float64)
-    gap_length = np.empty(0, dtype=np.float64)
-    ch_gap_ptr, ch_gap_indices, ch_gap_sign = build_channel_gap_csr(1, gap_from, gap_to)
-    return SubchannelGeometry(
-        z_nodes=z_nodes,
-        dz=dz,
-        area=area,
-        wetted_perim=p_wetted,
-        heated_perim=p_heated,
-        dh=dh,
-        gap_from=gap_from,
-        gap_to=gap_to,
-        gap_width=gap_width,
-        gap_length=gap_length,
-        ch_gap_ptr=ch_gap_ptr,
-        ch_gap_indices=ch_gap_indices,
-        ch_gap_sign=ch_gap_sign,
-        k_grid=np.zeros((n_z, 1), dtype=np.float64),
-    )
+    """Delegate directly to canonical PSBT Volume I Table 13 geometry in pysubchannel.benchmarks.psbt."""
+    return build_psbt_single_channel_geometry(ch_type, n_z=n_z, height=height)
 
 
 def make_psbt_grids(
@@ -362,8 +328,14 @@ def solve_robust(
     *,
     beta_mixing: float = 0.06,
     two_phase: bool = True,
-    void_model: str = "drift_flux",
+    void_model: str = "chexal_lellouche",
     subcooled_boiling: bool = True,
+    subcooled_boiling_model: str = "bowring",
+    two_phase_mixing_model: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift_model: str = "none",
+    void_drift_km: float = 1.4,
+    chf_model: str = "epri",
     tol: float = 1e-6,
     warm_state: SubchannelState | None = None,
 ) -> tuple[SubchannelState, dict[str, float], bool]:
@@ -409,6 +381,12 @@ def solve_robust(
             two_phase=two_phase,
             void_model=void_model,
             subcooled_boiling=subcooled_boiling,
+            subcooled_boiling_model=subcooled_boiling_model,
+            two_phase_mixing_model=two_phase_mixing_model,
+            beus_theta_m=beus_theta_m,
+            void_drift_model=void_drift_model,
+            void_drift_km=void_drift_km,
+            chf_model=chf_model,
         )
         m = backend.solve_steady_state(geom, st, fluid, cfg)
         ok_fin = (
@@ -435,10 +413,18 @@ def solve_robust(
 
 
 def run_section_31_single_channels(
-    dataset: dict[str, Any], fluid: FluidTable2D, backend: NumbaCPUBackend
+    dataset: dict[str, Any],
+    fluid: FluidTable2D,
+    backend: NumbaCPUBackend,
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
 ) -> dict[str, Any]:
-    """Section 3.1: Flow in a Single Subchannel (S1-S4) — Drift-Flux vs HEM."""
-    print("\n=== Section 3.1: Single Subchannel Void Fraction (S1-S4) ===", flush=True)
+    """Section 3.1: Flow in a Single Subchannel (S1-S4) — Drift-Flux/CL vs HEM."""
+    print(
+        f"\n=== Section 3.1: Single Subchannel Void Fraction "
+        f"(S1-S4, void={void_model}, sub={subcooled_model}) ===",
+        flush=True,
+    )
     out: dict[str, Any] = {}
     z_meas = 1.400
 
@@ -467,7 +453,10 @@ def run_section_31_single_channels(
             alphas: dict[str, float] = {}
             x_eq_meas = 0.0
             dp_kgcm2 = 0.0
-            for model in ("drift_flux", "hem"):
+            for slot, model, use_sub in (
+                ("df", void_model, True),
+                ("hem", "hem", False),
+            ):
                 st = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
                 st.mass_flow[0, 0] = g_si * geom.area[0]
                 st.enthalpy[0, 0] = h_in
@@ -479,11 +468,12 @@ def run_section_31_single_channels(
                     tol_enthalpy=1e-8,
                     two_phase=True,
                     void_model=model,
-                    subcooled_boiling=(model == "drift_flux"),
+                    subcooled_boiling=use_sub,
+                    subcooled_boiling_model=subcooled_model,
                 )
                 backend.solve_steady_state(geom, st, fluid, cfg)
-                alphas[model] = float(np.interp(z_meas, geom.z_nodes, st.void_fraction[:, 0]))
-                if model == "drift_flux":
+                alphas[slot] = float(np.interp(z_meas, geom.z_nodes, st.void_fraction[:, 0]))
+                if slot == "df":
                     x_eq_meas = float(np.interp(z_meas, geom.z_nodes, st.quality_eq[:, 0]))
                     dp_kgcm2 = float(st.pressure_drop_total[-1, 0]) / KGCM2_TO_PA
 
@@ -498,7 +488,7 @@ def run_section_31_single_channels(
                     "clipped_gt_08": bool(r.get("clipped_gt_08", False)),
                     "alpha_exp": r["alpha_exp"],
                     "alpha_scf": r["alpha_scf"],
-                    "alpha_py_df": round(alphas["drift_flux"], 5),
+                    "alpha_py_df": round(alphas["df"], 5),
                     "alpha_py_hem": round(alphas["hem"], 5),
                     "x_eq_py": round(x_eq_meas, 5),
                     "dp_kgcm2_py": round(dp_kgcm2, 4),
@@ -701,10 +691,24 @@ def run_section_32_mixing_a1(
 
 
 def run_section_33_bundle_void(
-    dataset: dict[str, Any], fluid: FluidTable2D, backend: NumbaCPUBackend, beta_opt: float = 0.06
+    dataset: dict[str, Any],
+    fluid: FluidTable2D,
+    backend: NumbaCPUBackend,
+    beta_opt: float = 0.06,
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
 ) -> dict[str, Any]:
     """Section 3.3: Steady-State Bundle Void Fraction (B5 N=73 + B5-B8 quality check)."""
-    print(f"\n=== Section 3.3: Steady-State Bundle Void Fraction (beta={beta_opt}) ===", flush=True)
+    print(
+        f"\n=== Section 3.3: Steady-State Bundle Void Fraction "
+        f"(void={void_model}, sub={subcooled_model}, tp_mix={two_phase_mixing}({beus_theta_m:.1f}), "
+        f"vd={void_drift}({void_drift_km:.2f}), beta={beta_opt}) ===",
+        flush=True,
+    )
     central4 = [14, 15, 20, 21]
     z_levels = {"lower": 2.216, "middle": 2.669, "upper": 3.177}
 
@@ -733,8 +737,13 @@ def run_section_33_bundle_void(
             q_ch,
             beta_mixing=beta_opt,
             two_phase=True,
-            void_model="drift_flux",
+            void_model=void_model,
             subcooled_boiling=True,
+            subcooled_boiling_model=subcooled_model,
+            two_phase_mixing_model=two_phase_mixing,
+            beus_theta_m=beus_theta_m,
+            void_drift_model=void_drift,
+            void_drift_km=void_drift_km,
             tol=1e-6,
         )
         if not ok:
@@ -828,8 +837,13 @@ def run_section_33_bundle_void(
                 q_ch,
                 beta_mixing=beta_opt,
                 two_phase=True,
-                void_model="drift_flux",
+                void_model=void_model,
                 subcooled_boiling=True,
+                subcooled_boiling_model=subcooled_model,
+                two_phase_mixing_model=two_phase_mixing,
+                beus_theta_m=beus_theta_m,
+                void_drift_model=void_drift,
+                void_drift_km=void_drift_km,
                 tol=1e-6,
             )
             m_tot = np.sum(st.mass_flow, axis=1)
@@ -859,11 +873,22 @@ def run_section_33_bundle_void(
 
 
 def run_section_34_transient_b7_quasi_steady(
-    dataset: dict[str, Any], fluid: FluidTable2D, backend: NumbaCPUBackend, beta_opt: float = 0.06
+    dataset: dict[str, Any],
+    fluid: FluidTable2D,
+    backend: NumbaCPUBackend,
+    beta_opt: float = 0.06,
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
 ) -> dict[str, Any]:
     """Section 3.4: Quasi-steady-state evaluation of Bundle B7 transients (7T: PI/FR/DP/TI)."""
     print(
-        f"\n=== Section 3.4: Bundle B7 Transients (Quasi-Steady Evaluation, beta={beta_opt}) ===",
+        f"\n=== Section 3.4: Bundle B7 Transients (Quasi-Steady Evaluation, "
+        f"void={void_model}, sub={subcooled_model}, tp_mix={two_phase_mixing}({beus_theta_m:.1f}), "
+        f"vd={void_drift}({void_drift_km:.2f}), beta={beta_opt}) ===",
         flush=True,
     )
     geom_b7, _, gt_b7 = build_bundle_geometry("B7", n_z=24, vane_pattern="none", delta_beta_mv=0.0)
@@ -896,8 +921,13 @@ def run_section_34_transient_b7_quasi_steady(
                 q_ch,
                 beta_mixing=beta_opt,
                 two_phase=True,
-                void_model="drift_flux",
+                void_model=void_model,
                 subcooled_boiling=True,
+                subcooled_boiling_model=subcooled_model,
+                two_phase_mixing_model=two_phase_mixing,
+                beus_theta_m=beus_theta_m,
+                void_drift_model=void_drift,
+                void_drift_km=void_drift_km,
                 tol=1e-6,
                 warm_state=st_warm,
             )
@@ -962,6 +992,13 @@ def find_critical_power_w3(
     t_in_k: float,
     beta_opt: float = 0.06,
     q_init_mw: float = 3.5,
+    chf_model: str = "epri",
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
 ) -> tuple[float, float, str, int]:
     """Find steady-state critical power Q [MW] where min_dnbr == 1.0."""
     h_in = enthalpy_from_pt(fluid, p_pa, t_in_k)
@@ -985,8 +1022,14 @@ def find_critical_power_w3(
             q_mw * q_unit,
             beta_mixing=beta_opt,
             two_phase=True,
-            void_model="drift_flux",
+            void_model=void_model,
             subcooled_boiling=True,
+            subcooled_boiling_model=subcooled_model,
+            two_phase_mixing_model=two_phase_mixing,
+            beus_theta_m=beus_theta_m,
+            void_drift_model=void_drift,
+            void_drift_km=void_drift_km,
+            chf_model=chf_model,
             tol=1e-5,
             warm_state=st_good,
         )
@@ -1057,9 +1100,21 @@ def find_critical_power_w3(
 
 
 def _run_one_dnb_assembly(
-    args: tuple[str, list[dict[str, Any]], str, float],
+    args: tuple[str, list[dict[str, Any]], str, float, str, str, str, str, float, str, float],
 ) -> tuple[str, dict[str, Any]]:
-    bname, rows, fluid_npz_str, beta_opt = args
+    (
+        bname,
+        rows,
+        fluid_npz_str,
+        beta_opt,
+        chf_model,
+        void_model,
+        subcooled_model,
+        two_phase_mixing,
+        beus_theta_m,
+        void_drift,
+        void_drift_km,
+    ) = args
     warnings.filterwarnings("ignore", category=MatrixRankWarning)
     warnings.filterwarnings("ignore", category=RuntimeWarning)
     t0 = time.perf_counter()
@@ -1083,6 +1138,13 @@ def _run_one_dnb_assembly(
             t_in_k,
             beta_opt=beta_opt,
             q_init_mw=q_guess,
+            chf_model=chf_model,
+            void_model=void_model,
+            subcooled_model=subcooled_model,
+            two_phase_mixing=two_phase_mixing,
+            beus_theta_m=beus_theta_m,
+            void_drift=void_drift,
+            void_drift_km=void_drift_km,
         )
         cases_res.append(
             {
@@ -1144,16 +1206,37 @@ def run_section_35_steady_dnb(
     fluid_npz_path: Path,
     beta_opt: float = 0.06,
     workers: int = 0,
+    chf_model: str = "epri",
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
 ) -> dict[str, Any]:
     """Section 3.5: Steady-State Critical Heat Flux (A0, A2, A3, A4, A8, A13)."""
     n_workers = min(6, max(1, os.cpu_count() or 2)) if workers <= 0 else workers
     print(
         f"\n=== Section 3.5: Steady-State DNB / Critical Power "
-        f"(A0-A13, beta={beta_opt}, workers={n_workers}) ===",
+        f"(A0-A13, chf={chf_model}, void={void_model}, sub={subcooled_model}, "
+        f"tp_mix={two_phase_mixing}({beus_theta_m:.1f}), vd={void_drift}({void_drift_km:.2f}), "
+        f"beta={beta_opt}, workers={n_workers}) ===",
         flush=True,
     )
     tasks = [
-        (bname, dataset["vol1"][bname], str(fluid_npz_path), beta_opt)
+        (
+            bname,
+            dataset["vol1"][bname],
+            str(fluid_npz_path),
+            beta_opt,
+            chf_model,
+            void_model,
+            subcooled_model,
+            two_phase_mixing,
+            beus_theta_m,
+            void_drift,
+            void_drift_km,
+        )
         for bname in ("A0", "A2", "A3", "A4", "A8", "A13")
     ]
     out: dict[str, Any] = {}
@@ -1187,11 +1270,24 @@ def run_section_35_steady_dnb(
 
 
 def run_section_36_transient_dnb_quasi_steady(
-    dataset: dict[str, Any], fluid: FluidTable2D, backend: NumbaCPUBackend, beta_opt: float = 0.06
+    dataset: dict[str, Any],
+    fluid: FluidTable2D,
+    backend: NumbaCPUBackend,
+    beta_opt: float = 0.06,
+    chf_model: str = "epri",
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
 ) -> list[dict[str, Any]]:
     """Section 3.6: Quasi-steady-state evaluation of Transient DNB (11T [A4] & 12T [A8])."""
     print(
-        f"\n=== Section 3.6: Transient DNB (Quasi-Steady Evaluation, beta={beta_opt}) ===",
+        f"\n=== Section 3.6: Transient DNB (Quasi-Steady Evaluation, "
+        f"chf={chf_model}, void={void_model}, sub={subcooled_model}, "
+        f"tp_mix={two_phase_mixing}({beus_theta_m:.1f}), vd={void_drift}({void_drift_km:.2f}), "
+        f"beta={beta_opt}) ===",
         flush=True,
     )
     geoms = {
@@ -1225,8 +1321,14 @@ def run_section_36_transient_dnb_quasi_steady(
                 q_mw * q_unit,
                 beta_mixing=beta_opt,
                 two_phase=True,
-                void_model="drift_flux",
+                void_model=void_model,
                 subcooled_boiling=True,
+                subcooled_boiling_model=subcooled_model,
+                two_phase_mixing_model=two_phase_mixing,
+                beus_theta_m=beus_theta_m,
+                void_drift_model=void_drift,
+                void_drift_km=void_drift_km,
+                chf_model=chf_model,
                 tol=1e-6,
                 warm_state=st_warm,
             )
@@ -1258,6 +1360,13 @@ def run_section_36_transient_dnb_quasi_steady(
                 r_last["t_in_c"] + 273.15,
                 beta_opt=beta_opt,
                 q_init_mw=r_last["power_mw"],
+                chf_model=chf_model,
+                void_model=void_model,
+                subcooled_model=subcooled_model,
+                two_phase_mixing=two_phase_mixing,
+                beus_theta_m=beus_theta_m,
+                void_drift=void_drift,
+                void_drift_km=void_drift_km,
             )
             q_dnb_py = q_crit_end
             if len(rows) >= 6 and rows[-1]["power_mw"] > rows[-2]["power_mw"] + 1e-4:
@@ -1295,7 +1404,26 @@ def build_summary(out: dict[str, Any]) -> dict[str, Any]:
         "generated_utc": out["meta"]["generated_utc"],
         "sections_run": out["meta"]["sections_run"],
         "beta_used": out["meta"]["beta_used"],
+        "models": {
+            "void_model": out["meta"].get("void_model", "chexal_lellouche"),
+            "subcooled_model": out["meta"].get("subcooled_model", "bowring"),
+            "two_phase_mixing": out["meta"].get("two_phase_mixing", "beus"),
+            "beus_theta_m": out["meta"].get("beus_theta_m", 5.0),
+            "void_drift": out["meta"].get("void_drift", "none"),
+            "void_drift_km": out["meta"].get("void_drift_km", 1.4),
+            "chf_model": out["meta"].get("chf_model", "epri"),
+        },
     }
+    conservation: dict[str, float] = {}
+    if "sec_32_mixing_a1" in out:
+        b06_cons = [s for s in out["sec_32_mixing_a1"]["sweep"] if s["label"] == "beta_0.06"][0]
+        conservation["a1_beta006_max_mass_err"] = b06_cons["max_mass_err"]
+        conservation["a1_beta006_max_energy_err"] = b06_cons["max_energy_err"]
+    if "sec_33_bundle_void" in out:
+        conservation["b5_max_mass_err"] = out["sec_33_bundle_void"]["b5_stats"]["max_mass_err"]
+        conservation["b5_max_energy_err"] = out["sec_33_bundle_void"]["b5_stats"]["max_energy_err"]
+    if conservation:
+        summary["conservation"] = conservation
     if "sec_31_single_channels" in out:
         s31 = out["sec_31_single_channels"]
         summary["sec_31_single_channels"] = {
@@ -1548,6 +1676,48 @@ def main(argv: list[str] | None = None) -> int:
         help="Coeficiente de mistura turbulenta beta usado nas Seções 3.3–3.6 (padrão: 0.06).",
     )
     parser.add_argument(
+        "--chf-model",
+        default="epri",
+        choices=("epri", "w3"),
+        help="Correlação de CHF para DNB nas Seções 3.5 e 3.6 (padrão: epri).",
+    )
+    parser.add_argument(
+        "--void-model",
+        default="chexal_lellouche",
+        choices=("chexal_lellouche", "drift_flux", "hem"),
+        help="Modelo de fração de vazio nas Seções 3.1, 3.3–3.6 (padrão: chexal_lellouche).",
+    )
+    parser.add_argument(
+        "--subcooled-model",
+        default="bowring",
+        choices=("bowring", "saha_zuber"),
+        help="Modelo de ebulição sub-resfriada nas Seções 3.1, 3.3–3.6 (padrão: bowring).",
+    )
+    parser.add_argument(
+        "--two-phase-mixing",
+        default="beus",
+        choices=("beus", "none"),
+        help="Multiplicador de mistura turbulenta bifásica nas Seções 3.3–3.6 (padrão: beus).",
+    )
+    parser.add_argument(
+        "--beus-theta-m",
+        type=float,
+        default=5.0,
+        help="Valor de pico Theta_M do multiplicador de Beus na transição slug-anular (padrão: 5.0).",
+    )
+    parser.add_argument(
+        "--void-drift",
+        default="none",
+        choices=("none", "lahey_moody"),
+        help="Modelo de deriva de vazio EMVD nas Seções 3.3–3.6 (padrão: none [EM puro]).",
+    )
+    parser.add_argument(
+        "--void-drift-km",
+        type=float,
+        default=1.4,
+        help="Constante empírica K_M de Lahey & Moody (1977) para EMVD (padrão: 1.4).",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=0,
@@ -1581,7 +1751,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--compare-baseline",
         default=str(DEFAULT_BASELINE),
-        help="Arquivo summary.json de linha de base para comparativo (padrão: v0.2.0).",
+        help="Arquivo summary.json de linha de base para comparativo (padrão: v0.2.5).",
     )
     parser.add_argument(
         "--skip-plots",
@@ -1634,30 +1804,81 @@ def main(argv: list[str] | None = None) -> int:
             "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "sections_run": list(sections),
             "beta_used": args.beta,
+            "void_model": args.void_model,
+            "subcooled_model": args.subcooled_model,
+            "two_phase_mixing": args.two_phase_mixing,
+            "beus_theta_m": args.beus_theta_m,
+            "void_drift": args.void_drift,
+            "void_drift_km": args.void_drift_km,
+            "chf_model": args.chf_model,
             "fluid_table": str(fluid_path.name),
             "dataset_schema": dataset.get("meta", {}).get("schema_version", 1),
         }
     }
 
     if "3.1" in sections:
-        out["sec_31_single_channels"] = run_section_31_single_channels(dataset, fluid, backend)
+        out["sec_31_single_channels"] = run_section_31_single_channels(
+            dataset,
+            fluid,
+            backend,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+        )
     if "3.2" in sections:
         out["sec_32_mixing_a1"] = run_section_32_mixing_a1(dataset, fluid, backend)
     if "3.3" in sections:
         out["sec_33_bundle_void"] = run_section_33_bundle_void(
-            dataset, fluid, backend, beta_opt=args.beta
+            dataset,
+            fluid,
+            backend,
+            beta_opt=args.beta,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+            two_phase_mixing=args.two_phase_mixing,
+            beus_theta_m=args.beus_theta_m,
+            void_drift=args.void_drift,
+            void_drift_km=args.void_drift_km,
         )
     if "3.4" in sections:
         out["sec_34_transient_b7"] = run_section_34_transient_b7_quasi_steady(
-            dataset, fluid, backend, beta_opt=args.beta
+            dataset,
+            fluid,
+            backend,
+            beta_opt=args.beta,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+            two_phase_mixing=args.two_phase_mixing,
+            beus_theta_m=args.beus_theta_m,
+            void_drift=args.void_drift,
+            void_drift_km=args.void_drift_km,
         )
     if "3.5" in sections:
         out["sec_35_steady_dnb"] = run_section_35_steady_dnb(
-            dataset, fluid_path, beta_opt=args.beta, workers=args.workers
+            dataset,
+            fluid_path,
+            beta_opt=args.beta,
+            workers=args.workers,
+            chf_model=args.chf_model,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+            two_phase_mixing=args.two_phase_mixing,
+            beus_theta_m=args.beus_theta_m,
+            void_drift=args.void_drift,
+            void_drift_km=args.void_drift_km,
         )
     if "3.6" in sections:
         out["sec_36_transient_dnb"] = run_section_36_transient_dnb_quasi_steady(
-            dataset, fluid, backend, beta_opt=args.beta
+            dataset,
+            fluid,
+            backend,
+            beta_opt=args.beta,
+            chf_model=args.chf_model,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+            two_phase_mixing=args.two_phase_mixing,
+            beus_theta_m=args.beus_theta_m,
+            void_drift=args.void_drift,
+            void_drift_km=args.void_drift_km,
         )
 
     out["meta"]["total_elapsed_s"] = round(time.perf_counter() - t_start, 2)

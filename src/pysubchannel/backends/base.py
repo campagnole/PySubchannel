@@ -21,8 +21,16 @@ class SolverConfig:
     gravity: float = 9.80665         # Aceleração da gravidade [m/s^2]
     # Controles do modelo bifásico (Fase 2)
     two_phase: bool = False
-    void_model: str = "drift_flux"   # "drift_flux" ou "hem"
+    void_model: str = "chexal_lellouche"       # "chexal_lellouche", "drift_flux" ou "hem"
     subcooled_boiling: bool = True
+    subcooled_boiling_model: str = "bowring"   # "bowring" ou "saha_zuber"
+    two_phase_mixing_model: str = "beus"       # "beus" (Beus 1970) ou "none"
+    beus_theta_m: float = 5.0                  # Pico Theta_M de Beus na transição slug-anular
+    void_drift_model: str = "none"             # "none" (EM puro) ou "lahey_moody" (EMVD 1977)
+    void_drift_km: float = 1.4                 # Constante empírica K_M de Lahey & Moody (1977)
+    chf_model: str = "epri"                    # "epri" (Reddy-Fighetti 1983) ou "w3" (Westinghouse W-3)
+    epri_cold_wall: bool = False     # Fatores de parede fria EPRI (F_A, F_C)
+    epri_grid_factor: bool = False   # Fator de grade EPRI F_g = 1.3 - 0.3*K_g
     # Controles de aletas misturadoras das grades espaçadoras (Onda 1)
     vane_crossflow_mode: str = "momentum"  # "momentum" (SIMPLE) ou "thermal" (didático)
 

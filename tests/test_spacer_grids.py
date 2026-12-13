@@ -395,7 +395,13 @@ def test_yhl_htc_and_tong_chf_spacer_factor_effects() -> None:
             geom,
             st,
             fluid,
-            SolverConfig(max_outer_iter=150, tol_pressure=1e-9, tol_enthalpy=1e-9, two_phase=True),
+            SolverConfig(
+                max_outer_iter=150,
+                tol_pressure=1e-9,
+                tol_enthalpy=1e-9,
+                two_phase=True,
+                chf_model="w3",
+            ),
         )
         fstate = solve_bundle_fuel_rods(geom, st, fluid, spec, q_rod, n_rods_side=2)
         return geom, st, fstate.t_clad_outer

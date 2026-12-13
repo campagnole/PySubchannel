@@ -1,17 +1,93 @@
+from pathlib import Path
+
 import numpy as np
+import pytest
 
 from pysubchannel.backends.base import SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
 from pysubchannel.benchmarks.psbt import (
     PSBT_B5_RUN_5_1121,
     PSBT_S1_CASES,
+    PSBT_SINGLE_CHANNEL_TABLE13,
     build_psbt_b5_geometry,
     build_psbt_b5_power_type_a,
     build_psbt_s1_geometry,
+    build_psbt_single_channel_geometry,
     enthalpy_from_pt,
 )
 from pysubchannel.core.properties import build_analytic_pwr_table
-from pysubchannel.core.state import SubchannelState
+from pysubchannel.core.state import FluidTable2D, SubchannelState
+
+
+def test_psbt_single_channel_table13_dimensions() -> None:
+    """Valida as dimensões experimentais SI da Tabela 13 (OECD/NEA PSBT Vol. I) para S1–S4."""
+    geom_s1 = build_psbt_s1_geometry(n_z=32)
+    assert geom_s1.n_ch == 1
+    assert geom_s1.n_gap == 0
+    assert np.isclose(geom_s1.area[0], 107.098e-6, rtol=1e-12)
+    assert np.isclose(geom_s1.heated_perim[0], 29.845e-3, rtol=1e-12)
+    assert np.isclose(geom_s1.wetted_perim[0], 54.645e-3, rtol=1e-12)
+    assert np.isclose(geom_s1.dh[0], 4.0 * 107.098e-6 / 54.645e-3, rtol=1e-12)
+    assert np.isclose(geom_s1.z_nodes[-1], 1.555, rtol=1e-12)
+
+    for key, (area_exp, ph_exp, pw_exp) in PSBT_SINGLE_CHANNEL_TABLE13.items():
+        g = build_psbt_single_channel_geometry(key.lower(), n_z=16)
+        assert np.isclose(g.area[0], area_exp, rtol=1e-12)
+        assert np.isclose(g.heated_perim[0], ph_exp, rtol=1e-12)
+        assert np.isclose(g.wetted_perim[0], pw_exp, rtol=1e-12)
+        assert np.isclose(g.dh[0], 4.0 * area_exp / pw_exp, rtol=1e-12)
+
+    with pytest.raises(ValueError, match="Tipo de subcanal PSBT inválido"):
+        build_psbt_single_channel_geometry("S9")
+
+
+def test_psbt_s1_run_12223_conservation_and_oecd_quality() -> None:
+    """Confirma conservação exata e título de equilíbrio OECD Tab. AI-2 (~0.046) na Run 1.2223."""
+    npz_path = (
+        Path(__file__).resolve().parent.parent
+        / "validation"
+        / "psbt"
+        / "data"
+        / "iapws_psbt_full.npz"
+    )
+    fluid = FluidTable2D.load_npz(npz_path)
+    geom = build_psbt_s1_geometry(n_z=32)
+    case = [c for c in PSBT_S1_CASES if c.run_id == "1.2223"][0]
+
+    h_in = enthalpy_from_pt(fluid, case.pressure_pa, case.t_inlet_k)
+    q_lin = case.power_w / float(geom.z_nodes[-1])
+    st = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
+    st.mass_flow[0, 0] = case.mass_flux * geom.area[0]
+    st.enthalpy[0, 0] = h_in
+    st.pressure[-1, 0] = case.pressure_pa
+    st.linear_power[:, 0] = q_lin
+
+    NumbaCPUBackend().solve_steady_state(
+        geom,
+        st,
+        fluid,
+        SolverConfig(
+            max_outer_iter=200,
+            tol_pressure=1e-8,
+            tol_enthalpy=1e-8,
+            two_phase=True,
+            void_model="drift_flux",
+            subcooled_boiling=True,
+        ),
+    )
+
+    m_in = float(st.mass_flow[0, 0])
+    assert np.allclose(st.mass_flow[:, 0], m_in, rtol=1e-12)
+    e_err = abs(m_in * (float(st.enthalpy[-1, 0]) - h_in) - case.power_w) / case.power_w
+    assert e_err < 1e-11
+
+    # Balanço analítico 1D em z = 1.400 m e título de equilíbrio OECD Vol. II Tab. AI-2 (0.0460)
+    h_1400 = float(np.interp(1.400, geom.z_nodes, st.enthalpy[:, 0]))
+    h_1400_exact = h_in + (q_lin * 1.400) / m_in
+    assert np.isclose(h_1400, h_1400_exact, rtol=1e-11)
+
+    x_eq_1400 = float(np.interp(1.400, geom.z_nodes, st.quality_eq[:, 0]))
+    assert abs(x_eq_1400 - 0.0460) < 0.002
 
 
 def test_psbt_s1_subcooled_and_saturated_void_trends():
@@ -21,12 +97,17 @@ def test_psbt_s1_subcooled_and_saturated_void_trends():
     backend = NumbaCPUBackend()
 
     alphas_df = []
+    alphas_df_nosub = []
     alphas_hem = []
     for case in PSBT_S1_CASES:
         h_in = enthalpy_from_pt(fluid, case.pressure_pa, case.t_inlet_k)
         q_lin = case.power_w / float(geom.z_nodes[-1])
 
-        for model, bucket in (("drift_flux", alphas_df), ("hem", alphas_hem)):
+        for model, sub_boil, bucket in (
+            ("drift_flux", True, alphas_df),
+            ("drift_flux", False, alphas_df_nosub),
+            ("hem", False, alphas_hem),
+        ):
             st = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
             st.mass_flow[0, 0] = case.mass_flux * geom.area[0]
             st.enthalpy[0, 0] = h_in
@@ -42,15 +123,19 @@ def test_psbt_s1_subcooled_and_saturated_void_trends():
                     tol_enthalpy=1e-8,
                     two_phase=True,
                     void_model=model,
-                    subcooled_boiling=(model == "drift_flux"),
+                    subcooled_boiling=sub_boil,
                 ),
             )
             bucket.append(float(np.interp(1.400, geom.z_nodes, st.void_fraction[:, 0])))
 
     # Monotonicidade física entre os 3 casos (1.2211 < 1.2223 < 1.2237)
     assert alphas_df[0] < alphas_df[1] < alphas_df[2]
-    # Em ebulição saturada (1.2223 e 1.2237), Drift-Flux prevê menor vazio que HEM (S > 1)
-    assert alphas_df[1] < alphas_hem[1]
+    # No regime sub-resfriado (1.2211), Saha-Zuber/Levy gera vazio enquanto HEM é nulo
+    assert alphas_df[0] > 0.0 and alphas_hem[0] == 0.0
+    # Sob mesmo título de equilíbrio (subcooled_boiling=False), Drift-Flux < HEM (S > 1)
+    assert alphas_df_nosub[1] < alphas_hem[1]
+    assert alphas_df_nosub[2] < alphas_hem[2]
+    # Em ebulição saturada desenvolvida (1.2237), o escorregamento domina mesmo com Levy ativo
     assert alphas_df[2] < alphas_hem[2]
 
 

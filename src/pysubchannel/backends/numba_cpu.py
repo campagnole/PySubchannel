@@ -8,9 +8,14 @@ from scipy.sparse.linalg import spsolve
 from pysubchannel.backends.base import SolverConfig
 from pysubchannel.closures.spacer_grids import rehme_grid_k, w3_spacer_factor_tong
 from pysubchannel.closures.two_phase import (
+    beus_two_phase_mixing_multiplier,
+    bowring_levy_quality,
+    chf_epri_si,
     chf_westinghouse_w3_si,
+    lahey_moody_emvd_enthalpy_offset,
     phi2_muller_steinhagen_heck,
     saha_zuber_levy_quality,
+    void_fraction_chexal_lellouche,
     void_fraction_drift_flux,
     void_fraction_hem,
 )
@@ -89,10 +94,14 @@ def _update_two_phase_properties_kernel(
     h_min: float,
     dh_tab: float,
     gravity: float,
-    use_drift_flux: bool,
-    use_subcooled_boiling: bool,
+    void_mode: int,
+    subcool_mode: int,
 ) -> None:
-    """Atualiza rho_m, T, x_eq, x, alpha e multiplicadores bifásicos em todos os planos."""
+    """Atualiza rho_m, T, x_eq, x, alpha e multiplicadores bifásicos em todos os planos.
+
+    void_mode: 0=hem, 1=drift_flux (Zuber-Findlay), 2=chexal_lellouche (1992).
+    subcool_mode: 0=desativado, 1=saha_zuber, 2=bowring.
+    """
     n_planes, n_ch = pressure.shape
     n_z = n_planes - 1
 
@@ -124,7 +133,11 @@ def _update_two_phase_properties_kernel(
             q_flux = linear_power[cell_idx, i] / max(heated_perim[i], 1e-12)
             g_flux = abs(mass_flow[n, i]) / area[i]
 
-            if use_subcooled_boiling:
+            if subcool_mode == 2:
+                x_true = bowring_levy_quality(
+                    x_eq, q_flux, g_flux, p, dh_ch[i], rho_f, cp_l, mu_f, k_l, h_fg
+                )
+            elif subcool_mode == 1:
                 x_true = saha_zuber_levy_quality(
                     x_eq, q_flux, g_flux, dh_ch[i], cp_l, k_l, h_fg
                 )
@@ -133,7 +146,11 @@ def _update_two_phase_properties_kernel(
             quality_flow[n, i] = x_true
 
             if x_true > 0.0:
-                if use_drift_flux:
+                if void_mode == 2:
+                    alpha = void_fraction_chexal_lellouche(
+                        x_true, g_flux, p, dh_ch[i], rho_f, rho_g, mu_f, mu_g, sigma, gravity
+                    )
+                elif void_mode == 1:
                     alpha = void_fraction_drift_flux(x_true, g_flux, rho_f, rho_g, sigma, gravity)
                 else:
                     alpha = void_fraction_hem(x_true, rho_f, rho_g)
@@ -170,10 +187,116 @@ def _update_two_phase_properties_kernel(
 
 
 @njit(cache=True)
-def _compute_dnbr_kernel(
+def _update_two_phase_mixing_kernel(
     area: np.ndarray,
     dh_ch: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    pressure: np.ndarray,
+    mass_flow: np.ndarray,
+    quality_flow: np.ndarray,
+    rho_f_tab: np.ndarray,
+    rho_g_tab: np.ndarray,
+    mu_f_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    gravity: float,
+    theta_m: float,
+    theta_mix_gap: np.ndarray,
+) -> None:
+    """Atualiza o multiplicador de mistura turbulenta bifásica de Beus por gap (n_z, n_gap)."""
+    n_z, n_gap = theta_mix_gap.shape
+    for n in range(n_z):
+        for g in range(n_gap):
+            ii = gap_from[g]
+            jj = gap_to[g]
+            x_gap = 0.25 * (
+                quality_flow[n, ii]
+                + quality_flow[n + 1, ii]
+                + quality_flow[n, jj]
+                + quality_flow[n + 1, jj]
+            )
+            if x_gap <= 0.0:
+                theta_mix_gap[n, g] = 1.0
+            else:
+                p_gap = 0.25 * (
+                    pressure[n, ii]
+                    + pressure[n + 1, ii]
+                    + pressure[n, jj]
+                    + pressure[n + 1, jj]
+                )
+                g_gap = 0.25 * (
+                    (abs(mass_flow[n, ii]) + abs(mass_flow[n + 1, ii])) / area[ii]
+                    + (abs(mass_flow[n, jj]) + abs(mass_flow[n + 1, jj])) / area[jj]
+                )
+                dh_gap = 0.5 * (dh_ch[ii] + dh_ch[jj])
+                rho_f = interp_1d(rho_f_tab, p_gap, p_min, dp)
+                rho_g = interp_1d(rho_g_tab, p_gap, p_min, dp)
+                mu_f = interp_1d(mu_f_tab, p_gap, p_min, dp)
+                theta_mix_gap[n, g] = beus_two_phase_mixing_multiplier(
+                    x_gap, g_gap, dh_gap, rho_f, rho_g, mu_f, gravity, theta_m
+                )
+
+
+@njit(cache=True)
+def _update_void_drift_kernel(
+    area: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    void_fraction: np.ndarray,
+    h_f_tab: np.ndarray,
+    h_g_tab: np.ndarray,
+    rho_f_tab: np.ndarray,
+    rho_g_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    k_m: float,
+    relax_vd: float,
+    dh_eq_vd_gap: np.ndarray,
+) -> None:
+    """Atualiza o termo de deriva de vazio EMVD Delta h_eq^VD por gap (n_z, n_gap)."""
+    n_z, n_gap = dh_eq_vd_gap.shape
+    for n in range(n_z):
+        for g in range(n_gap):
+            ii = gap_from[g]
+            jj = gap_to[g]
+            alpha_i = 0.5 * (void_fraction[n, ii] + void_fraction[n + 1, ii])
+            alpha_j = 0.5 * (void_fraction[n, jj] + void_fraction[n + 1, jj])
+            if alpha_i <= 0.0 and alpha_j <= 0.0:
+                dh_new = 0.0
+            else:
+                g_i = 0.5 * (mass_flow[n, ii] + mass_flow[n + 1, ii]) / area[ii]
+                g_j = 0.5 * (mass_flow[n, jj] + mass_flow[n + 1, jj]) / area[jj]
+                h_i = 0.5 * (enthalpy[n, ii] + enthalpy[n + 1, ii])
+                h_j = 0.5 * (enthalpy[n, jj] + enthalpy[n + 1, jj])
+                p_gap = 0.25 * (
+                    pressure[n, ii]
+                    + pressure[n + 1, ii]
+                    + pressure[n, jj]
+                    + pressure[n + 1, jj]
+                )
+                h_f = interp_1d(h_f_tab, p_gap, p_min, dp)
+                h_g = interp_1d(h_g_tab, p_gap, p_min, dp)
+                rho_f = interp_1d(rho_f_tab, p_gap, p_min, dp)
+                rho_g = interp_1d(rho_g_tab, p_gap, p_min, dp)
+                h_fg = max(h_g - h_f, 1.0)
+                dh_new = lahey_moody_emvd_enthalpy_offset(
+                    alpha_i, alpha_j, g_i, g_j, h_i, h_j, rho_f, rho_g, h_fg, k_m
+                )
+            dh_eq_vd_gap[n, g] = (1.0 - relax_vd) * dh_eq_vd_gap[n, g] + relax_vd * dh_new
+
+
+@njit(cache=True)
+def _compute_dnbr_kernel(
+    dz: np.ndarray,
+    area: np.ndarray,
+    dh_ch: np.ndarray,
+    wetted_perim: np.ndarray,
     heated_perim: np.ndarray,
+    k_grid: np.ndarray,
     pressure: np.ndarray,
     enthalpy: np.ndarray,
     mass_flow: np.ndarray,
@@ -182,31 +305,71 @@ def _compute_dnbr_kernel(
     grid_tdc_eff: np.ndarray,
     f_chf_grid_override: np.ndarray,
     h_f_tab: np.ndarray,
+    h_g_tab: np.ndarray,
     p_min: float,
     dp: float,
+    use_epri: bool,
+    epri_cold_wall: bool,
+    epri_grid_factor: bool,
     chf_out: np.ndarray,
     dnbr_out: np.ndarray,
     f_chf_grid_out: np.ndarray,
 ) -> None:
-    """Calcula q''_CHF (Westinghouse W-3 × fator de espaçador F_s de Tong) e DNBR."""
+    """Calcula q''_CHF (EPRI-1 ou Westinghouse W-3 × F_s de Tong) e DNBR em SI."""
     n_z, n_ch = linear_power.shape
-    for n in range(n_z):
-        for i in range(n_ch):
-            q_flux = linear_power[n, i] / max(heated_perim[i], 1e-12)
+    for i in range(n_ch):
+        ph_i = heated_perim[i]
+        pw_i = wetted_perim[i]
+        is_cw = epri_cold_wall and (pw_i > ph_i + 1e-9)
+        h_in = enthalpy[0, i]
+        cum_q = 0.0
+        z_heated = 0.0
+        k_upstream = 1.0
+
+        for n in range(n_z):
+            dzn = dz[n]
+            q_flux = linear_power[n, i] / max(ph_i, 1e-12)
             p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
             g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area[i]
             x_mid = 0.5 * (quality_eq[n, i] + quality_eq[n + 1, i])
             h_f = interp_1d(h_f_tab, p_mid, p_min, dp)
-            h_in = enthalpy[0, i]
+
+            if k_grid[n, i] > 0.0:
+                k_upstream = k_grid[n, i]
+
+            if q_flux > 1e-6:
+                z_mid_h = z_heated + 0.5 * dzn
+                q_int_mid = cum_q + 0.5 * q_flux * dzn
+                y_axial = (q_int_mid / max(z_mid_h, 1e-12)) / q_flux
+                cum_q += q_flux * dzn
+                z_heated += dzn
+            else:
+                y_axial = 1.0
 
             f_ovr = f_chf_grid_override[n, i]
-            if f_ovr > 0.0:
-                f_s = f_ovr
+            if use_epri:
+                h_g = interp_1d(h_g_tab, p_mid, p_min, dp)
+                x_in = (h_in - h_f) / max(h_g - h_f, 1.0)
+                k_fg = k_upstream if epri_grid_factor else 1.0
+                q_chf_base = chf_epri_si(
+                    p_mid, g_mid, x_mid, x_in, q_flux, is_cw, y_axial, k_fg
+                )
+                if f_ovr > 0.0:
+                    f_s = f_ovr
+                    q_chf = q_chf_base * f_ovr
+                else:
+                    f_g = min(max(1.3 - 0.3 * k_fg, 0.55), 1.30)
+                    f_s = 1.0 / f_g if epri_grid_factor else 1.0
+                    q_chf = q_chf_base
+                f_chf_grid_out[n, i] = f_s
             else:
-                f_s = w3_spacer_factor_tong(g_mid, grid_tdc_eff[n, i])
-            f_chf_grid_out[n, i] = f_s
+                if f_ovr > 0.0:
+                    f_s = f_ovr
+                else:
+                    f_s = w3_spacer_factor_tong(g_mid, grid_tdc_eff[n, i])
+                f_chf_grid_out[n, i] = f_s
+                q_chf = chf_westinghouse_w3_si(p_mid, g_mid, x_mid, dh_ch[i], h_f, h_in) * f_s
 
-            q_chf = chf_westinghouse_w3_si(p_mid, g_mid, x_mid, dh_ch[i], h_f, h_in) * f_s
             chf_out[n, i] = q_chf
             dnbr_out[n, i] = q_chf / q_flux if q_flux > 1.0 else 1.0e9
 
@@ -437,6 +600,7 @@ def _momentum_predictor_kernel(
     viscosity: np.ndarray,
     phi2_wall: np.ndarray,
     phi2_grid: np.ndarray,
+    theta_mix_gap: np.ndarray,
     beta_mixing: float,
     k_lateral: float,
     f_turb_mom: float,
@@ -539,7 +703,7 @@ def _momentum_predictor_kernel(
                     abs(mass_flow[n + 1, ii]) / area[ii]
                     + abs(mass_flow[n + 1, jj]) / area[jj]
                 )
-                beta_eff = beta_mixing + beta_grid_add[n, g]
+                beta_eff = (beta_mixing + beta_grid_add[n, g]) * theta_mix_gap[n, g]
                 w_turb = beta_eff * g_bar * gap_width[g]
 
                 # Linearização implícita de Patankar (dominância diagonal incondicional)
@@ -888,9 +1052,11 @@ def _solve_energy_implicit_kernel(
     cross_flow: np.ndarray,
     linear_power: np.ndarray,
     enthalpy: np.ndarray,
+    theta_mix_gap: np.ndarray,
+    dh_eq_vd_gap: np.ndarray,
     beta_mixing: float,
     use_vane_thermal: bool,
-    max_gs_iter: int = 80,
+    max_gs_iter: int = 250,
     tol_gs: float = 1e-13,
 ) -> float:
     """Resolve a equação de energia implícita plano-a-plano via Gauss-Seidel (diagonal dominante)."""
@@ -931,7 +1097,7 @@ def _solve_energy_implicit_kernel(
                         abs(mass_flow[n + 1, ii]) / area[ii]
                         + abs(mass_flow[n + 1, jj]) / area[jj]
                     )
-                    beta_eff = beta_mixing + beta_grid_add[n, g]
+                    beta_eff = (beta_mixing + beta_grid_add[n, g]) * theta_mix_gap[n, g]
                     w_turb = beta_eff * g_bar * gap_width[g]
 
                     if use_vane_thermal:
@@ -944,6 +1110,9 @@ def _solve_energy_implicit_kernel(
 
                     diag += dzn * w_turb
                     rhs += dzn * w_turb * enthalpy[n + 1, nb]
+                    dh_vd = dh_eq_vd_gap[n, g]
+                    if dh_vd != 0.0:
+                        rhs += dzn * s * w_turb * dh_vd
 
                     if w_out >= 0.0:
                         diag += dzn * w_out
@@ -994,8 +1163,62 @@ class NumbaCPUBackend:
         viscosity = np.empty((n_z + 1, n_ch), dtype=np.float64)
         phi2_wall = np.ones((n_z, n_ch), dtype=np.float64)
         phi2_grid = np.ones((n_z, n_ch), dtype=np.float64)
+        theta_mix_gap = np.ones((n_z, geom.n_gap), dtype=np.float64)
+        dh_eq_vd_gap = np.zeros((n_z, geom.n_gap), dtype=np.float64)
 
-        use_drift_flux = config.void_model.lower() != "hem"
+        void_key = config.void_model.strip().lower()
+        if void_key == "chexal_lellouche":
+            void_mode = 2
+        elif void_key == "drift_flux":
+            void_mode = 1
+        elif void_key == "hem":
+            void_mode = 0
+        else:
+            raise ValueError(
+                f"void_model inválido: '{config.void_model}'. "
+                "Use 'chexal_lellouche', 'drift_flux' ou 'hem'."
+            )
+
+        subcool_key = config.subcooled_boiling_model.strip().lower()
+        if subcool_key not in ("bowring", "saha_zuber"):
+            raise ValueError(
+                f"subcooled_boiling_model inválido: '{config.subcooled_boiling_model}'. "
+                "Use 'bowring' ou 'saha_zuber'."
+            )
+        if not config.subcooled_boiling:
+            subcool_mode = 0
+        elif subcool_key == "bowring":
+            subcool_mode = 2
+        else:
+            subcool_mode = 1
+        tp_mix_key = config.two_phase_mixing_model.strip().lower()
+        if tp_mix_key not in ("beus", "none"):
+            raise ValueError(
+                f"two_phase_mixing_model inválido: '{config.two_phase_mixing_model}'. "
+                "Use 'beus' ou 'none'."
+            )
+        if config.beus_theta_m < 1.0 or not np.isfinite(config.beus_theta_m):
+            raise ValueError(
+                f"beus_theta_m inválido: {config.beus_theta_m}. Deve ser finito e >= 1.0."
+            )
+        use_beus_mixing = tp_mix_key == "beus" and config.beus_theta_m > 1.0
+        vd_key = config.void_drift_model.strip().lower()
+        if vd_key not in ("none", "lahey_moody"):
+            raise ValueError(
+                f"void_drift_model inválido: '{config.void_drift_model}'. "
+                "Use 'none' ou 'lahey_moody'."
+            )
+        if config.void_drift_km < 0.0 or not np.isfinite(config.void_drift_km):
+            raise ValueError(
+                f"void_drift_km inválido: {config.void_drift_km}. Deve ser finito e >= 0.0."
+            )
+        use_void_drift = vd_key == "lahey_moody" and config.void_drift_km > 0.0
+        chf_key = config.chf_model.strip().lower()
+        if chf_key not in ("epri", "w3"):
+            raise ValueError(
+                f"chf_model inválido: '{config.chf_model}'. Use 'epri' ou 'w3'."
+            )
+        use_epri = chf_key == "epri"
         vane_mode = config.vane_crossflow_mode.strip().lower()
         if vane_mode not in ("momentum", "thermal"):
             raise ValueError(
@@ -1049,9 +1272,46 @@ class NumbaCPUBackend:
                     fluid.h_min,
                     fluid.dh,
                     config.gravity,
-                    use_drift_flux,
-                    config.subcooled_boiling,
+                    void_mode,
+                    subcool_mode,
                 )
+                if use_beus_mixing and geom.n_gap > 0:
+                    _update_two_phase_mixing_kernel(
+                        geom.area,
+                        geom.dh,
+                        geom.gap_from,
+                        geom.gap_to,
+                        state.pressure,
+                        state.mass_flow,
+                        state.quality_flow,
+                        fluid.rho_f,
+                        fluid.rho_g,
+                        fluid.mu_f,
+                        fluid.p_min,
+                        fluid.dp,
+                        config.gravity,
+                        config.beus_theta_m,
+                        theta_mix_gap,
+                    )
+                if use_void_drift and geom.n_gap > 0:
+                    _update_void_drift_kernel(
+                        geom.area,
+                        geom.gap_from,
+                        geom.gap_to,
+                        state.pressure,
+                        state.enthalpy,
+                        state.mass_flow,
+                        state.void_fraction,
+                        fluid.h_f,
+                        fluid.h_g,
+                        fluid.rho_f,
+                        fluid.rho_g,
+                        fluid.p_min,
+                        fluid.dp,
+                        config.void_drift_km,
+                        1.0 if it == 1 else 0.4,
+                        dh_eq_vd_gap,
+                    )
             else:
                 _update_properties_kernel(
                     state.pressure,
@@ -1090,6 +1350,7 @@ class NumbaCPUBackend:
                 viscosity,
                 phi2_wall,
                 phi2_grid,
+                theta_mix_gap,
                 config.beta_mixing,
                 config.k_lateral,
                 config.f_turb_momentum,
@@ -1161,6 +1422,8 @@ class NumbaCPUBackend:
                 state.cross_flow,
                 state.linear_power,
                 state.enthalpy,
+                theta_mix_gap,
+                dh_eq_vd_gap,
                 config.beta_mixing,
                 use_vane_thermal,
             )
@@ -1203,13 +1466,16 @@ class NumbaCPUBackend:
                 fluid.h_min,
                 fluid.dh,
                 config.gravity,
-                use_drift_flux,
-                config.subcooled_boiling,
+                void_mode,
+                subcool_mode,
             )
             _compute_dnbr_kernel(
+                geom.dz,
                 geom.area,
                 geom.dh,
+                geom.wetted_perim,
                 geom.heated_perim,
+                geom.k_grid,
                 state.pressure,
                 state.enthalpy,
                 state.mass_flow,
@@ -1218,8 +1484,12 @@ class NumbaCPUBackend:
                 geom.grid_tdc_eff,
                 geom.f_chf_grid_override,
                 fluid.h_f,
+                fluid.h_g,
                 fluid.p_min,
                 fluid.dp,
+                use_epri,
+                config.epri_cold_wall,
+                config.epri_grid_factor,
                 state.chf,
                 state.dnbr,
                 state.f_chf_grid,

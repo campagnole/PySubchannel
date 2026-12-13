@@ -419,6 +419,7 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
                 "spacer_grid_preset": "none",
                 "fluid_source": "analytic",
                 "solve_fuel": False,
+                "q_rod_kw_m": 20.0,
             },
             "method": "nsga2",
             "dakota_method": "moga",

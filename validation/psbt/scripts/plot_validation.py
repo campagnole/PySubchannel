@@ -24,7 +24,7 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 PSBT_ROOT = SCRIPT_DIR.parent
 DEFAULT_DATASET = PSBT_ROOT / "data" / "psbt_reference_dataset.json"
-DEFAULT_RESULTS = PSBT_ROOT / "results" / "v0.2.0" / "validation_results.json"
+DEFAULT_RESULTS = PSBT_ROOT / "results" / "v0.2.5" / "validation_results.json"
 
 FONT = "'Segoe UI', Arial, Helvetica, sans-serif"
 
@@ -301,16 +301,21 @@ def save_figure(
 
 
 def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str, str] | None) -> None:
+    meta = res.get("meta", {})
+    v_mod = str(meta.get("void_model", "drift_flux"))
+    s_mod = str(meta.get("subcooled_model", "saha_zuber"))
+    py_lbl = "Chexal-Lellouche + Bowring" if (v_mod == "chexal_lellouche" and s_mod == "bowring") else "Drift-Flux"
+    py_short = "CL+B" if py_lbl.startswith("Chexal") else "DF"
     svg = SVGCanvas(1320, 1020)
     draw_header(
         svg,
         f"Seção 3.1 — Fração de Vazio em Subcanais Individuais (PSBT Séries S1–S4 | PySubchannel v{ver})",
-        "Reprodução das Figs. 1–4 de Imke & Sanchez (2012): PySubchannel (Drift-Flux e HEM) vs. SUBCHANFLOW (Chexal-Lellouche + Bowring)",
+        f"Reprodução das Figs. 1–4 de Imke & Sanchez (2012): PySubchannel ({py_lbl} e HEM) vs. SUBCHANFLOW (Chexal-Lellouche + Bowring)",
     )
-    ly, lx = 74, 245
+    ly, lx = 74, 195
     svg.circle(lx, ly, 5.0, fill=C_PY, stroke="#FFFFFF", stroke_width="1.0")
-    svg.text(lx + 11, ly + 4, "PySubchannel (Drift-Flux)", font_size="12", font_weight="600", fill=C_DARK)
-    lx += 205
+    svg.text(lx + 11, ly + 4, f"PySubchannel ({py_lbl})", font_size="12", font_weight="600", fill=C_DARK)
+    lx += 275 if py_lbl.startswith("Chexal") else 205
     svg.diamond(lx, ly, 5.5, fill="none", stroke=C_SCF, stroke_width="1.9")
     svg.text(lx + 11, ly + 4, "SUBCHANFLOW (Ref.)", font_size="12", font_weight="600", fill=C_DARK)
     lx += 185
@@ -360,9 +365,9 @@ def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
 
         sd, sh, ss = sec["stats_py_df"], sec["stats_py_hem"], sec["stats_scf"]
         draw_stats_box(
-            svg, x0 + pw - 238, y0 + ph - 72, 228,
+            svg, x0 + pw - 246, y0 + ph - 72, 236,
             [
-                (f"PySub (DF): viés {sd['mean_err']:+.3f} | RMSE {sd['rmse_nm1']:.3f} ({sd['within_005_pct']:.0f}%)".replace(".", ","), C_PY, True),
+                (f"PySub ({py_short}): viés {sd['mean_err']:+.3f} | RMSE {sd['rmse_nm1']:.3f} ({sd['within_005_pct']:.0f}%)".replace(".", ","), C_PY, True),
                 (f"SUBCHANFLOW: viés {ss['mean_err']:+.3f} | RMSE {ss['rmse_nm1']:.3f} ({ss['within_005_pct']:.0f}%)".replace(".", ","), C_SCF, True),
                 (f"PySub (HEM): RMSE {sh['rmse_nm1']:.3f} | ±0,05: {sh['within_005_pct']:.0f}%".replace(".", ","), "#64748B", False),
             ],
@@ -478,19 +483,25 @@ def make_fig2(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
 
 
 def make_fig3(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str, str] | None) -> None:
+    meta = res.get("meta", {})
+    v_mod = str(meta.get("void_model", "drift_flux"))
+    tp_mix = str(meta.get("two_phase_mixing", "none"))
+    py_lbl = "Chexal-Lellouche + Beus" if (v_mod == "chexal_lellouche" and tp_mix == "beus") else (
+        "Chexal-Lellouche" if v_mod == "chexal_lellouche" else "Drift-Flux"
+    )
     svg = SVGCanvas(1440, 560)
     draw_header(
         svg,
         f"Seção 3.3 — Fração de Vazio Estacionária em Feixe 5×5 (Conjunto B5, N = 73 | PySubchannel v{ver})",
         "Reprodução das Figs. 6–8 de Imke & Sanchez (2012): Média dos 4 subcanais centrais nas cotas Inferior, Média e Superior",
     )
-    ly, lx = 74, 365
+    ly, lx = 74, 330
     svg.circle(lx, ly, 5.0, fill=C_PY, stroke="#FFFFFF", stroke_width="1.0")
-    svg.text(lx + 11, ly + 4, "PySubchannel (Drift-Flux)", font_size="12", font_weight="600", fill=C_DARK)
-    lx += 215
+    svg.text(lx + 11, ly + 4, f"PySubchannel ({py_lbl})", font_size="12", font_weight="600", fill=C_DARK)
+    lx += 275 if "Beus" in py_lbl else 225
     svg.diamond(lx, ly, 5.5, fill="none", stroke=C_SCF, stroke_width="1.9")
-    svg.text(lx + 11, ly + 4, "SUBCHANFLOW (Chexal-Lellouche)", font_size="12", font_weight="600", fill=C_DARK)
-    lx += 265
+    svg.text(lx + 11, ly + 4, "SUBCHANFLOW (Chexal-Lellouche + Beus)", font_size="12", font_weight="600", fill=C_DARK)
+    lx += 305
     svg.rect(lx - 8, ly - 5, 22, 10, fill=C_BAND, stroke="#94A3B8", stroke_width="0.9", stroke_dasharray="3,2")
     svg.text(lx + 20, ly + 4, "Faixa ±0,05", font_size="12", font_weight="500", fill="#475569")
 
@@ -619,19 +630,21 @@ def make_fig4(
 
 
 def make_fig5(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str, str] | None) -> None:
+    chf_key = str(res.get("meta", {}).get("chf_model", "w3")).lower()
+    chf_lbl = "EPRI-1" if chf_key == "epri" else "W-3"
     svg = SVGCanvas(1440, 990)
     draw_header(
         svg,
         f"Seção 3.5 — Fluxo Crítico de Calor / Potência Crítica Estacionária (A0–A13, N = 422 | PySubchannel v{ver})",
-        "Reprodução das Figs. 17–22 de Imke & Sanchez (2012): PySubchannel vs. SUBCHANFLOW (EPRI)",
+        f"Reprodução das Figs. 17–22 de Imke & Sanchez (2012): PySubchannel ({chf_lbl}) vs. SUBCHANFLOW (EPRI)",
     )
-    ly, lx = 74, 165
+    ly, lx = 74, 155
     svg.circle(lx, ly, 4.8, fill=C_PY, stroke="#FFFFFF", stroke_width="0.9")
-    svg.text(lx + 11, ly + 4, "PySubchannel (P ≥ 6,9 MPa)", font_size="11.8", font_weight="600", fill=C_DARK)
-    lx += 225
+    svg.text(lx + 11, ly + 4, f"PySubchannel {chf_lbl} (P ≥ 6,9 MPa)", font_size="11.8", font_weight="600", fill=C_DARK)
+    lx += 265
     svg.square(lx, ly, 4.4, fill=C_WARN, stroke="#FFFFFF", stroke_width="0.9")
-    svg.text(lx + 11, ly + 4, "PySubchannel (P < 6,9 MPa — baixa pressão)", font_size="11.8", font_weight="600", fill=C_WARN)
-    lx += 305
+    svg.text(lx + 11, ly + 4, f"PySubchannel {chf_lbl} (P < 6,9 MPa)", font_size="11.8", font_weight="600", fill=C_WARN)
+    lx += 265
     svg.diamond(lx, ly, 5.2, fill="none", stroke=C_SCF, stroke_width="1.85")
     svg.text(lx + 11, ly + 4, "SUBCHANFLOW (EPRI)", font_size="11.8", font_weight="600", fill=C_DARK)
     lx += 185
@@ -807,16 +820,23 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         vs = float(np.mean([s34[k]["stats"][lvl]["scf_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
         rows_cmp.append(("3.4 Transiente 7T (α)", vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
     if "sec_35_steady_dnb" in res:
-        ep_hi, es_all = [], []
+        chf_key = str(res.get("meta", {}).get("chf_model", "w3")).lower()
+        ep_all, ep_hi, es_all = [], [], []
         for b in ("A0", "A2", "A3", "A4", "A8", "A13"):
             for c in res["sec_35_steady_dnb"][b]["cases"]:
                 if c.get("q_crit_exp_mw") is not None:
+                    rp = (c["q_crit_py_mw"] - c["q_crit_exp_mw"]) / c["q_crit_exp_mw"]
+                    ep_all.append(rp)
                     es_all.append((c["q_crit_scf_mw"] - c["q_crit_exp_mw"]) / c["q_crit_exp_mw"])
                     if c["p_mpa"] >= 6.9:
-                        ep_hi.append((c["q_crit_py_mw"] - c["q_crit_exp_mw"]) / c["q_crit_exp_mw"])
-        vp = 100.0 * float(np.sqrt(np.mean(np.square(ep_hi))))
+                        ep_hi.append(rp)
         vs = 100.0 * float(np.sqrt(np.mean(np.square(es_all))))
-        rows_cmp.append(("3.5 DNB Estac. P≥6,9 (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
+        if chf_key == "epri":
+            vp = 100.0 * float(np.sqrt(np.mean(np.square(ep_all))))
+            rows_cmp.append(("3.5 DNB Estac. Todos (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
+        else:
+            vp = 100.0 * float(np.sqrt(np.mean(np.square(ep_hi))))
+            rows_cmp.append(("3.5 DNB Estac. P≥6,9 (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
     tr_py_q = 100.0 * float(np.sqrt(np.mean([((r["py_qs_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
     tr_scf_q = 100.0 * float(np.sqrt(np.mean([((r["scf_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
     rows_cmp.append(("3.6 DNB Trans. Q_crit (%)", tr_py_q, tr_scf_q, 10.0, f"{tr_py_q:.1f}%", f"{tr_scf_q:.1f}%"))

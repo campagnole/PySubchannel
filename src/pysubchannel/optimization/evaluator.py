@@ -214,8 +214,16 @@ class DakotaEvaluator:
             k_lateral=float(sol_cfg.get("k_lateral", 0.5)),
             f_turb_momentum=float(sol_cfg.get("f_turb_momentum", 0.5)),
             two_phase=bool(sol_cfg.get("two_phase", True)),
-            void_model=str(sol_cfg.get("void_model", "drift_flux")),
+            void_model=str(sol_cfg.get("void_model", "chexal_lellouche")),
             subcooled_boiling=bool(sol_cfg.get("subcooled_boiling", True)),
+            subcooled_boiling_model=str(sol_cfg.get("subcooled_boiling_model", "bowring")),
+            two_phase_mixing_model=str(sol_cfg.get("two_phase_mixing_model", "beus")),
+            beus_theta_m=float(sol_cfg.get("beus_theta_m", 5.0)),
+            void_drift_model=str(sol_cfg.get("void_drift_model", "none")),
+            void_drift_km=float(sol_cfg.get("void_drift_km", 1.4)),
+            chf_model=str(sol_cfg.get("chf_model", "epri")),
+            epri_cold_wall=bool(sol_cfg.get("epri_cold_wall", False)),
+            epri_grid_factor=bool(sol_cfg.get("epri_grid_factor", False)),
             vane_crossflow_mode=str(sol_cfg.get("vane_crossflow_mode", "momentum")),
         )
 
