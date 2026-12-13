@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from numpy.typing import NDArray
+
+
+def _empty_2d() -> NDArray[np.float64]:
+    return np.empty((0, 0), dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class SubchannelGeometry:
+    """Representação SoA da geometria axial e conectividade lateral de um feixe PWR."""
+
+    # Malha axial: z_nodes tem tamanho (n_z + 1), dz tem tamanho (n_z,)
+    z_nodes: NDArray[np.float64]
+    dz: NDArray[np.float64]
+
+    # Propriedades geométricas dos subcanais: tamanho (n_ch,)
+    area: NDArray[np.float64]            # Área de escoamento A_i [m^2]
+    wetted_perim: NDArray[np.float64]    # Perímetro molhado P_w,i [m]
+    heated_perim: NDArray[np.float64]    # Perímetro aquecido P_h,i [m]
+    dh: NDArray[np.float64]              # Diâmetro hidráulico D_h,i [m]
+
+    # Conectividade dos gaps: tamanho (n_gap,)
+    gap_from: NDArray[np.int32]          # Índice i (< j)
+    gap_to: NDArray[np.int32]            # Índice j (> i)
+    gap_width: NDArray[np.float64]       # Largura do gap s_g [m]
+    gap_length: NDArray[np.float64]      # Distância centroide-centroide l_g [m]
+
+    # Índice CSR para percorrer rapidamente os gaps incidentes em cada subcanal i
+    ch_gap_ptr: NDArray[np.int32]        # Tamanho (n_ch + 1,)
+    ch_gap_indices: NDArray[np.int32]    # Tamanho (2 * n_gap,)
+    ch_gap_sign: NDArray[np.int8]        # +1 se i == from[g], -1 se i == to[g]
+
+    # Perda localizada direta/detalhada de grades espaçadoras: shape (n_z, n_ch)
+    k_grid: NDArray[np.float64]
+
+    # Campos SoA pré-compilados de grades espaçadoras (Onda 1)
+    # Bloqueio quadrático eps^2 para perda dinâmica de Rehme C_v(Re) * eps^2: (n_z, n_ch)
+    grid_rehme_eps2: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # Acréscimo de mistura turbulenta Delta_beta(z, g) com decaimento axial: (n_z, n_gap)
+    beta_grid_add: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # Coeficiente direcionado de aleta C_vane(z, g) para momento lateral SIMPLE: (n_z, n_gap)
+    vane_force_coeff: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # Projeção de divergência nula de C_vane(z, g) para modo térmico didático: (n_z, n_gap)
+    vane_swirl_divfree: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # Multiplicador convectivo de HTC (Yao-Hochreiter-Leech) Nu/Nu_0: (n_z, n_ch)
+    htc_grid_mult: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # TDC efetivo da grade a montante para fator de espaçador W-3 de Tong (F_s): (n_z, n_ch)
+    grid_tdc_eff: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # Override explícito do multiplicador CHF de grade (<= 0 indica usar F_s de Tong): (n_z, n_ch)
+    f_chf_grid_override: NDArray[np.float64] = field(default_factory=_empty_2d)
+
+    def __post_init__(self) -> None:
+        n_z = int(self.dz.shape[0])
+        n_ch = int(self.area.shape[0])
+        n_gap = int(self.gap_from.shape[0])
+
+        ch_fields: tuple[tuple[str, float], ...] = (
+            ("grid_rehme_eps2", 0.0),
+            ("htc_grid_mult", 1.0),
+            ("grid_tdc_eff", 0.0),
+            ("f_chf_grid_override", 0.0),
+        )
+        for name, fill_val in ch_fields:
+            arr = getattr(self, name)
+            if arr.shape == (0, 0):
+                filled = (
+                    np.ones((n_z, n_ch), dtype=np.float64)
+                    if fill_val == 1.0
+                    else np.zeros((n_z, n_ch), dtype=np.float64)
+                )
+                object.__setattr__(self, name, filled)
+            else:
+                if arr.shape != (n_z, n_ch):
+                    raise ValueError(
+                        f"Campo '{name}' deve ter shape ({n_z}, {n_ch}), recebido {arr.shape}."
+                    )
+                object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
+
+        gap_fields = ("beta_grid_add", "vane_force_coeff", "vane_swirl_divfree")
+        for name in gap_fields:
+            arr = getattr(self, name)
+            if arr.shape == (0, 0):
+                object.__setattr__(self, name, np.zeros((n_z, n_gap), dtype=np.float64))
+            else:
+                if arr.shape != (n_z, n_gap):
+                    raise ValueError(
+                        f"Campo '{name}' deve ter shape ({n_z}, {n_gap}), recebido {arr.shape}."
+                    )
+                object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
+
+    @property
+    def n_z(self) -> int:
+        return int(self.dz.shape[0])
+
+    @property
+    def n_ch(self) -> int:
+        return int(self.area.shape[0])
+
+    @property
+    def n_gap(self) -> int:
+        return int(self.gap_from.shape[0])
+
+
+def build_channel_gap_csr(
+    n_ch: int,
+    gap_from: NDArray[np.int32],
+    gap_to: NDArray[np.int32],
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int8]]:
+    """Constrói a estrutura CSR de incidência subcanal <-> gap a partir da lista de gaps."""
+    adj: list[list[tuple[int, int]]] = [[] for _ in range(n_ch)]
+    for g in range(gap_from.shape[0]):
+        i, j = int(gap_from[g]), int(gap_to[g])
+        if i >= j:
+            raise ValueError(
+                f"Convenção violada no gap {g}: esperado from < to, recebido ({i}, {j})."
+            )
+        adj[i].append((g, 1))
+        adj[j].append((g, -1))
+
+    ptr = np.zeros(n_ch + 1, dtype=np.int32)
+    indices = np.empty(2 * gap_from.shape[0], dtype=np.int32)
+    signs = np.empty(2 * gap_from.shape[0], dtype=np.int8)
+
+    cursor = 0
+    for i in range(n_ch):
+        ptr[i] = cursor
+        for g, s in adj[i]:
+            indices[cursor] = g
+            signs[cursor] = s
+            cursor += 1
+    ptr[n_ch] = cursor
+    return ptr, indices, signs

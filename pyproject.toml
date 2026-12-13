@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pysubchannel"
+version = "0.2.0"
+description = "Modular open-source subchannel analysis code for PWR research and education"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "numba>=0.59",
+    "scipy>=1.11",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+thermo = ["CoolProp>=6.6"]
+viz = ["pyvista>=0.43", "h5py>=3.10"]
+coupling = ["pyprecice>=3.0", "fmpy>=0.3"]
+dev = ["pytest>=8.0", "ruff>=0.4", "mypy>=1.10"]
+
+[project.scripts]
+pysubchannel-gui = "pysubchannel.gui.server:main"
+pysubchannel-dakota = "pysubchannel.optimization.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pysubchannel"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "numba.*",
+    "scipy.*",
+    "yaml.*",
+    "CoolProp.*",
+    "pyprecice.*",
+    "fmpy.*",
+    "openmc.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

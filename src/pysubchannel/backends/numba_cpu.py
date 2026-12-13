@@ -1,0 +1,1316 @@
+from __future__ import annotations
+
+import numpy as np
+from numba import njit
+from scipy.sparse import coo_matrix
+from scipy.sparse.linalg import spsolve
+
+from pysubchannel.backends.base import SolverConfig
+from pysubchannel.closures.spacer_grids import rehme_grid_k, w3_spacer_factor_tong
+from pysubchannel.closures.two_phase import (
+    chf_westinghouse_w3_si,
+    phi2_muller_steinhagen_heck,
+    saha_zuber_levy_quality,
+    void_fraction_drift_flux,
+    void_fraction_hem,
+)
+from pysubchannel.core.geometry import SubchannelGeometry
+from pysubchannel.core.properties import interp_1d
+from pysubchannel.core.properties import interp_bilinear as _interp_bilinear
+from pysubchannel.core.state import FluidTable2D, SubchannelState
+
+
+@njit(cache=True)
+def _darcy_friction(re: float) -> float:
+    """Correlação de McAdams (turbulento) / Poiseuille (laminar)."""
+    if re < 2300.0:
+        return 64.0 / max(re, 1.0)
+    return 0.184 * (re ** -0.2)
+
+
+@njit(cache=True)
+def _update_properties_kernel(
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    density: np.ndarray,
+    temperature: np.ndarray,
+    viscosity: np.ndarray,
+    rho_tab: np.ndarray,
+    t_tab: np.ndarray,
+    mu_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh: float,
+) -> None:
+    """Atualiza propriedades monofásicas (rho, T, mu) em todos os planos axiais."""
+    n_planes, n_ch = pressure.shape
+    for n in range(n_planes):
+        for i in range(n_ch):
+            p = pressure[n, i]
+            h = enthalpy[n, i]
+            density[n, i] = _interp_bilinear(rho_tab, p, h, p_min, dp, h_min, dh)
+            temperature[n, i] = _interp_bilinear(t_tab, p, h, p_min, dp, h_min, dh)
+            viscosity[n, i] = _interp_bilinear(mu_tab, p, h, p_min, dp, h_min, dh)
+
+
+@njit(cache=True)
+def _update_two_phase_properties_kernel(
+    area: np.ndarray,
+    dh_ch: np.ndarray,
+    heated_perim: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    linear_power: np.ndarray,
+    density: np.ndarray,
+    temperature: np.ndarray,
+    viscosity: np.ndarray,
+    quality_eq: np.ndarray,
+    quality_flow: np.ndarray,
+    void_fraction: np.ndarray,
+    phi2_wall: np.ndarray,
+    phi2_grid: np.ndarray,
+    rho_tab: np.ndarray,
+    t_tab: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    h_f_tab: np.ndarray,
+    h_g_tab: np.ndarray,
+    rho_f_tab: np.ndarray,
+    rho_g_tab: np.ndarray,
+    mu_f_tab: np.ndarray,
+    mu_g_tab: np.ndarray,
+    sigma_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    gravity: float,
+    use_drift_flux: bool,
+    use_subcooled_boiling: bool,
+) -> None:
+    """Atualiza rho_m, T, x_eq, x, alpha e multiplicadores bifásicos em todos os planos."""
+    n_planes, n_ch = pressure.shape
+    n_z = n_planes - 1
+
+    for n in range(n_planes):
+        for i in range(n_ch):
+            p = pressure[n, i]
+            h = enthalpy[n, i]
+
+            rho_l = _interp_bilinear(rho_tab, p, h, p_min, dp, h_min, dh_tab)
+            t_l = _interp_bilinear(t_tab, p, h, p_min, dp, h_min, dh_tab)
+            mu_l = _interp_bilinear(mu_tab, p, h, p_min, dp, h_min, dh_tab)
+            k_l = _interp_bilinear(k_tab, p, h, p_min, dp, h_min, dh_tab)
+            cp_l = _interp_bilinear(cp_tab, p, h, p_min, dp, h_min, dh_tab)
+
+            t_sat = interp_1d(t_sat_tab, p, p_min, dp)
+            h_f = interp_1d(h_f_tab, p, p_min, dp)
+            h_g = interp_1d(h_g_tab, p, p_min, dp)
+            rho_f = interp_1d(rho_f_tab, p, p_min, dp)
+            rho_g = interp_1d(rho_g_tab, p, p_min, dp)
+            mu_f = interp_1d(mu_f_tab, p, p_min, dp)
+            mu_g = interp_1d(mu_g_tab, p, p_min, dp)
+            sigma = interp_1d(sigma_tab, p, p_min, dp)
+
+            h_fg = max(h_g - h_f, 1.0)
+            x_eq = (h - h_f) / h_fg
+            quality_eq[n, i] = x_eq
+
+            cell_idx = n - 1 if n > 0 else 0
+            q_flux = linear_power[cell_idx, i] / max(heated_perim[i], 1e-12)
+            g_flux = abs(mass_flow[n, i]) / area[i]
+
+            if use_subcooled_boiling:
+                x_true = saha_zuber_levy_quality(
+                    x_eq, q_flux, g_flux, dh_ch[i], cp_l, k_l, h_fg
+                )
+            else:
+                x_true = min(1.0, max(0.0, x_eq))
+            quality_flow[n, i] = x_true
+
+            if x_true > 0.0:
+                if use_drift_flux:
+                    alpha = void_fraction_drift_flux(x_true, g_flux, rho_f, rho_g, sigma, gravity)
+                else:
+                    alpha = void_fraction_hem(x_true, rho_f, rho_g)
+
+                rho_liq_eff = rho_f if x_eq >= 0.0 else rho_l
+                density[n, i] = (1.0 - alpha) * rho_liq_eff + alpha * rho_g
+                temperature[n, i] = t_sat if x_eq >= 0.0 else t_l
+                viscosity[n, i] = mu_f if x_eq >= 0.0 else mu_l
+                void_fraction[n, i] = alpha
+            else:
+                density[n, i] = rho_l
+                temperature[n, i] = t_l
+                viscosity[n, i] = mu_l
+                void_fraction[n, i] = 0.0
+
+    for n in range(n_z):
+        for i in range(n_ch):
+            x_mid = 0.5 * (quality_flow[n, i] + quality_flow[n + 1, i])
+            if x_mid > 0.0:
+                p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
+                g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area[i]
+                rho_f = interp_1d(rho_f_tab, p_mid, p_min, dp)
+                rho_g = interp_1d(rho_g_tab, p_mid, p_min, dp)
+                mu_f = interp_1d(mu_f_tab, p_mid, p_min, dp)
+                mu_g = interp_1d(mu_g_tab, p_mid, p_min, dp)
+
+                phi2_wall[n, i] = phi2_muller_steinhagen_heck(
+                    x_mid, g_mid, dh_ch[i], rho_f, rho_g, mu_f, mu_g
+                )
+                phi2_grid[n, i] = 1.0 + x_mid * (rho_f / rho_g - 1.0)
+            else:
+                phi2_wall[n, i] = 1.0
+                phi2_grid[n, i] = 1.0
+
+
+@njit(cache=True)
+def _compute_dnbr_kernel(
+    area: np.ndarray,
+    dh_ch: np.ndarray,
+    heated_perim: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    quality_eq: np.ndarray,
+    linear_power: np.ndarray,
+    grid_tdc_eff: np.ndarray,
+    f_chf_grid_override: np.ndarray,
+    h_f_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    chf_out: np.ndarray,
+    dnbr_out: np.ndarray,
+    f_chf_grid_out: np.ndarray,
+) -> None:
+    """Calcula q''_CHF (Westinghouse W-3 × fator de espaçador F_s de Tong) e DNBR."""
+    n_z, n_ch = linear_power.shape
+    for n in range(n_z):
+        for i in range(n_ch):
+            q_flux = linear_power[n, i] / max(heated_perim[i], 1e-12)
+            p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
+            g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area[i]
+            x_mid = 0.5 * (quality_eq[n, i] + quality_eq[n + 1, i])
+            h_f = interp_1d(h_f_tab, p_mid, p_min, dp)
+            h_in = enthalpy[0, i]
+
+            f_ovr = f_chf_grid_override[n, i]
+            if f_ovr > 0.0:
+                f_s = f_ovr
+            else:
+                f_s = w3_spacer_factor_tong(g_mid, grid_tdc_eff[n, i])
+            f_chf_grid_out[n, i] = f_s
+
+            q_chf = chf_westinghouse_w3_si(p_mid, g_mid, x_mid, dh_ch[i], h_f, h_in) * f_s
+            chf_out[n, i] = q_chf
+            dnbr_out[n, i] = q_chf / q_flux if q_flux > 1.0 else 1.0e9
+
+
+@njit(cache=True)
+def _compute_f_chf_grid_kernel(
+    area: np.ndarray,
+    mass_flow: np.ndarray,
+    grid_tdc_eff: np.ndarray,
+    f_chf_grid_override: np.ndarray,
+    f_chf_grid_out: np.ndarray,
+) -> None:
+    """Calcula apenas o fator de espaçador CHF (F_s) em modo monofásico para diagnósticos/VTK."""
+    n_z, n_ch = f_chf_grid_out.shape
+    for n in range(n_z):
+        for i in range(n_ch):
+            f_ovr = f_chf_grid_override[n, i]
+            if f_ovr > 0.0:
+                f_chf_grid_out[n, i] = f_ovr
+            else:
+                g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area[i]
+                f_chf_grid_out[n, i] = w3_spacer_factor_tong(g_mid, grid_tdc_eff[n, i])
+
+
+@njit(cache=True)
+def _compute_hydraulic_diagnostics_kernel(
+    dz: np.ndarray,
+    area: np.ndarray,
+    dh_ch: np.ndarray,
+    k_grid: np.ndarray,
+    grid_rehme_eps2: np.ndarray,
+    pressure: np.ndarray,
+    mass_flow: np.ndarray,
+    density: np.ndarray,
+    viscosity: np.ndarray,
+    phi2_wall: np.ndarray,
+    phi2_grid: np.ndarray,
+    axial_velocity_out: np.ndarray,
+    dp_total_out: np.ndarray,
+    dp_local_out: np.ndarray,
+    dp_friction_out: np.ndarray,
+    loss_coeff_local_out: np.ndarray,
+    loss_coeff_cum_out: np.ndarray,
+    k_grid_eff_out: np.ndarray,
+) -> None:
+    """Calcula velocidade axial e perda de carga (pressão e coeficiente K) em SI."""
+    n_z = dz.shape[0]
+    n_ch = area.shape[0]
+
+    for i in range(n_ch):
+        ai = area[i]
+        p0 = pressure[0, i]
+        for n in range(n_z + 1):
+            axial_velocity_out[n, i] = mass_flow[n, i] / max(density[n, i] * ai, 1e-12)
+            dp_total_out[n, i] = p0 - pressure[n, i]
+
+        dp_friction_out[0, i] = 0.0
+        loss_coeff_cum_out[0, i] = 0.0
+        cum_dp_irr = 0.0
+        cum_k = 0.0
+
+        for n in range(n_z):
+            dzn = dz[n]
+            m_mid = 0.5 * (mass_flow[n, i] + mass_flow[n + 1, i])
+            rho_mid = 0.5 * (density[n, i] + density[n + 1, i])
+            mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
+            re = abs(m_mid) * dh_ch[i] / max(ai * mu_mid, 1e-12)
+            f_darcy = _darcy_friction(re)
+            k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
+
+            k_wall_loc = phi2_wall[n, i] * f_darcy * dzn / dh_ch[i]
+            k_grid_loc = phi2_grid[n, i] * k_eff
+            k_loc = k_wall_loc + k_grid_loc
+
+            g_mid = m_mid / ai
+            q_dyn = 0.5 * g_mid * abs(g_mid) / max(rho_mid, 1e-12)
+            dp_irr_loc = k_loc * q_dyn
+
+            k_grid_eff_out[n, i] = k_eff
+            loss_coeff_local_out[n, i] = k_loc
+            dp_local_out[n, i] = pressure[n, i] - pressure[n + 1, i]
+
+            cum_k += k_loc
+            cum_dp_irr += dp_irr_loc
+            loss_coeff_cum_out[n + 1, i] = cum_k
+            dp_friction_out[n + 1, i] = cum_dp_irr
+
+
+@njit(cache=True)
+def _compute_hot_channel_factors_kernel(
+    dz: np.ndarray,
+    heated_perim: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    linear_power: np.ndarray,
+    f_delta_h_out: np.ndarray,
+    f_q_out: np.ndarray,
+    f_radial_out: np.ndarray,
+) -> None:
+    """Calcula os fatores de canal quente F_dH(z, i), F_Q(z, i) e F_R(i) dos subcanais."""
+    n_z, n_ch = linear_power.shape
+
+    # 1. Entalpia média ponderada pela vazão mássica na entrada (n = 0)
+    m0_tot = 0.0
+    mh0_tot = 0.0
+    q0_tot = 0.0
+    for i in range(n_ch):
+        m0_tot += mass_flow[0, i]
+        mh0_tot += mass_flow[0, i] * enthalpy[0, i]
+        q0_tot += linear_power[0, i]
+    h0_bar = mh0_tot / max(m0_tot, 1e-12)
+
+    # Limite contínuo z -> 0+ para F_dH no plano de entrada
+    if q0_tot > 1e-9 and m0_tot > 1e-12:
+        dh_dz_avg = q0_tot / m0_tot
+        for i in range(n_ch):
+            m_i0 = mass_flow[0, i]
+            if m_i0 > 1e-12:
+                f_delta_h_out[0, i] = (linear_power[0, i] / m_i0) / dh_dz_avg
+            else:
+                f_delta_h_out[0, i] = 0.0
+    else:
+        for i in range(n_ch):
+            f_delta_h_out[0, i] = 1.0
+
+    # 2. F_dH(z_n, i) nos planos n = 1 .. n_z
+    for n in range(1, n_z + 1):
+        mn_tot = 0.0
+        mhn_tot = 0.0
+        for i in range(n_ch):
+            mn_tot += mass_flow[n, i]
+            mhn_tot += mass_flow[n, i] * enthalpy[n, i]
+        hn_bar = mhn_tot / max(mn_tot, 1e-12)
+        dh_bar = hn_bar - h0_bar
+
+        if abs(dh_bar) > 1e-6:
+            inv_dh_bar = 1.0 / dh_bar
+            for i in range(n_ch):
+                f_delta_h_out[n, i] = (enthalpy[n, i] - enthalpy[0, i]) * inv_dh_bar
+        else:
+            for i in range(n_ch):
+                f_delta_h_out[n, i] = 1.0
+
+    # 3. Fluxo de calor médio do feixe e fatores F_Q(z, i) e F_R(i)
+    h_tot = 0.0
+    for n in range(n_z):
+        h_tot += dz[n]
+
+    q_tot = 0.0
+    ph_tot = 0.0
+    for i in range(n_ch):
+        ph_tot += heated_perim[i]
+        for n in range(n_z):
+            q_tot += linear_power[n, i] * dz[n]
+
+    a_h_tot = ph_tot * h_tot
+    q_flux_avg = q_tot / a_h_tot if a_h_tot > 1e-12 else 0.0
+
+    if q_flux_avg > 1e-9:
+        inv_q_avg = 1.0 / q_flux_avg
+        for i in range(n_ch):
+            ph_i = heated_perim[i]
+            if ph_i > 1e-12:
+                q_ch_tot = 0.0
+                inv_ph_i = 1.0 / ph_i
+                for n in range(n_z):
+                    q_lin = linear_power[n, i]
+                    q_ch_tot += q_lin * dz[n]
+                    f_q_out[n, i] = (q_lin * inv_ph_i) * inv_q_avg
+                f_radial_out[i] = (q_ch_tot / (ph_i * h_tot)) * inv_q_avg
+            else:
+                f_radial_out[i] = 0.0
+                for n in range(n_z):
+                    f_q_out[n, i] = 0.0
+    else:
+        for i in range(n_ch):
+            f_radial_out[i] = 0.0
+            for n in range(n_z):
+                f_q_out[n, i] = 0.0
+
+
+def compute_hot_channel_factors(
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+) -> dict[str, float]:
+    """Calcula in-place em ``state`` os fatores de canal quente F_dH, F_Q e F_R.
+
+    Retorna um resumo com os valores máximos do elemento.
+    """
+    _compute_hot_channel_factors_kernel(
+        geom.dz,
+        geom.heated_perim,
+        state.enthalpy,
+        state.mass_flow,
+        state.linear_power,
+        state.f_delta_h,
+        state.f_q,
+        state.f_radial,
+    )
+    return {
+        "f_delta_h": float(np.max(state.f_delta_h[-1, :])),
+        "f_delta_h_channel": float(int(np.argmax(state.f_delta_h[-1, :]))),
+        "f_q": float(np.max(state.f_q)),
+        "f_radial_max": float(np.max(state.f_radial)),
+    }
+
+
+@njit(cache=True)
+def _momentum_predictor_kernel(
+    dz: np.ndarray,
+    area: np.ndarray,
+    dh_ch: np.ndarray,
+    k_grid: np.ndarray,
+    grid_rehme_eps2: np.ndarray,
+    beta_grid_add: np.ndarray,
+    vane_force_coeff: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    gap_width: np.ndarray,
+    gap_length: np.ndarray,
+    ch_gap_ptr: np.ndarray,
+    ch_gap_indices: np.ndarray,
+    ch_gap_sign: np.ndarray,
+    pressure: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    density: np.ndarray,
+    viscosity: np.ndarray,
+    phi2_wall: np.ndarray,
+    phi2_grid: np.ndarray,
+    beta_mixing: float,
+    k_lateral: float,
+    f_turb_mom: float,
+    gravity: float,
+    relax_m: float,
+    relax_w: float,
+    use_vane_momentum: bool,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Passo preditor de momento axial e lateral (SIMPLE) + coeficientes d_ax e d_lat."""
+    n_z = dz.shape[0]
+    n_ch = area.shape[0]
+    n_gap = gap_from.shape[0]
+
+    d_ax = np.empty((n_z, n_ch), dtype=np.float64)
+    d_lat = np.empty((n_z, n_gap), dtype=np.float64)
+
+    m_star = mass_flow.copy()
+    w_star = cross_flow.copy()
+    max_mom_res = 0.0
+
+    u_ax = np.empty((n_z + 1, n_ch), dtype=np.float64)
+    for n in range(n_z + 1):
+        for i in range(n_ch):
+            u_ax[n, i] = mass_flow[n, i] / (density[n, i] * area[i])
+
+    # 1. Momento lateral em cada gap g, volume n (armazenado em cross_flow[n+1, g])
+    #    Dirigido pelo gradiente de pressão no nó n: P[n, i] - P[n, j] (malha deslocada SPD)
+    for n in range(n_z):
+        dzn = dz[n]
+        for g in range(n_gap):
+            i = gap_from[g]
+            j = gap_to[g]
+            sg = gap_width[g]
+            lg = gap_length[g]
+            w_old = cross_flow[n + 1, g]
+            w_prev = cross_flow[n, g]
+
+            if w_old >= 0.0:
+                u_donor = u_ax[n + 1, i]
+                rho_donor = density[n + 1, i]
+            else:
+                u_donor = u_ax[n + 1, j]
+                rho_donor = density[n + 1, j]
+
+            u_prev = u_ax[n, i] if w_prev >= 0.0 else u_ax[n, j]
+
+            a_inert = abs(u_donor) / dzn
+            w_fric_scale = abs(w_old)
+            vane_rhs = 0.0
+            if use_vane_momentum:
+                cv = vane_force_coeff[n, g]
+                if cv != 0.0:
+                    g_bar_lat = 0.5 * (
+                        abs(mass_flow[n + 1, i]) / area[i]
+                        + abs(mass_flow[n + 1, j]) / area[j]
+                    )
+                    rho_bar_lat = 0.5 * (density[n + 1, i] + density[n + 1, j])
+                    w_vane_target = abs(cv) * g_bar_lat * sg
+                    if w_vane_target > w_fric_scale:
+                        w_fric_scale = w_vane_target
+                    vane_rhs = (
+                        k_lateral
+                        * abs(cv)
+                        * cv
+                        * (g_bar_lat * g_bar_lat / max(2.0 * rho_bar_lat, 1e-12))
+                        * (sg / lg)
+                    )
+            a_fric = (k_lateral * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+            a_w = max(a_inert + a_fric, 1e-6)
+
+            rhs = (sg / lg) * (pressure[n, i] - pressure[n, j]) + (u_prev * w_prev) / dzn + vane_rhs
+            w_new = rhs / a_w
+            w_star[n + 1, g] = (1.0 - relax_w) * w_old + relax_w * w_new
+            d_lat[n, g] = relax_w * (sg / lg) / a_w
+
+    # 2. Momento axial em cada subcanal i, volume n -> n+1
+    for n in range(n_z):
+        dzn = dz[n]
+        for i in range(n_ch):
+            ai = area[i]
+            m_in = mass_flow[n, i]
+            m_old = mass_flow[n + 1, i]
+            rho_in = density[n, i]
+            rho_out = density[n + 1, i]
+            rho_mid = 0.5 * (rho_in + rho_out)
+            mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
+
+            a_lat = 0.0
+            rhs_lat = 0.0
+            inv_rho_a = 1.0 / max(rho_out * ai, 1e-12)
+            for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                g = ch_gap_indices[idx]
+                s = ch_gap_sign[idx]
+                ii = gap_from[g]
+                jj = gap_to[g]
+                nb = jj if i == ii else ii
+                wg = w_star[n + 1, g]
+                w_out = s * wg
+                g_bar = 0.5 * (
+                    abs(mass_flow[n + 1, ii]) / area[ii]
+                    + abs(mass_flow[n + 1, jj]) / area[jj]
+                )
+                beta_eff = beta_mixing + beta_grid_add[n, g]
+                w_turb = beta_eff * g_bar * gap_width[g]
+
+                # Linearização implícita de Patankar (dominância diagonal incondicional)
+                c_turb = dzn * f_turb_mom * w_turb
+                a_lat += c_turb * inv_rho_a
+                rhs_lat += c_turb * u_ax[n + 1, nb]
+
+                if w_out >= 0.0:
+                    a_lat += dzn * w_out * inv_rho_a
+                else:
+                    rhs_lat += dzn * (-w_out) * u_ax[n + 1, nb]
+
+            m_mid = 0.5 * (m_in + m_old)
+            re = abs(m_mid) * dh_ch[i] / max(ai * mu_mid, 1e-12)
+            f_darcy = _darcy_friction(re)
+            k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
+
+            # Força de atrito + grade = k_fric * |m_mid| * m_mid
+            k_fric = (
+                0.5 * phi2_wall[n, i] * f_darcy * dzn / dh_ch[i]
+                + 0.5 * phi2_grid[n, i] * k_eff
+            ) / (rho_mid * ai)
+
+            a_acc = abs(m_old) * inv_rho_a
+            a_f = 0.5 * k_fric * abs(m_mid)
+            a_m = max(a_acc + a_f + a_lat, 1e-6)
+
+            dp_force = ai * (pressure[n, i] - pressure[n + 1, i])
+            grav_force = rho_mid * gravity * ai * dzn
+            inlet_mom = (m_in * abs(m_in)) / (rho_in * ai)
+            fric_in_term = 0.5 * k_fric * abs(m_mid) * m_in
+
+            rhs = dp_force - grav_force + inlet_mom + rhs_lat - fric_in_term
+            m_new = rhs / a_m
+            res = abs(m_new - m_old) / max(abs(m_old), 1e-9)
+            if res > max_mom_res:
+                max_mom_res = res
+
+            m_star[n + 1, i] = (1.0 - relax_m) * m_old + relax_m * m_new
+            d_ax[n, i] = relax_m * ai / a_m
+
+    for n in range(1, n_z + 1):
+        for i in range(n_ch):
+            mass_flow[n, i] = m_star[n, i]
+        for g in range(n_gap):
+            cross_flow[n, g] = w_star[n, g]
+
+    return d_ax, d_lat, max_mom_res
+
+
+@njit(cache=True)
+def _assemble_pressure_correction_coo(
+    dz: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    ch_gap_ptr: np.ndarray,
+    ch_gap_indices: np.ndarray,
+    ch_gap_sign: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    d_ax: np.ndarray,
+    d_lat: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Monta matriz esparsa exatamente SPD (COO) de correção de pressão P' para n = 0 .. n_z-1.
+
+    Em cada volume n (n = 0 .. n_z-1) e subcanal i:
+      m'_{n+1, i} - m'_{n, i} + dz_n * sum_g S_{i,g} w'_{n+1, g} = m*_{n, i} - m*_{n+1, i} - dz_n * sum_g S_{i,g} w*_{n+1, g}
+    com m'_{n+1, i} = d_ax[n, i]*(P'_{n, i} - P'_{n+1, i}), m'_{0, i} = 0, P'_{n_z, i} = 0,
+    e w'_{n+1, g} = d_lat[n, g]*(P'_{n, from[g]} - P'_{n, to[g]}).
+    """
+    n_z = dz.shape[0]
+    n_ch = ch_gap_ptr.shape[0] - 1
+    n_gap = gap_from.shape[0]
+    n_unknowns = n_z * n_ch
+
+    max_nnz = n_unknowns * 3 + n_z * (2 * n_gap)
+    rows = np.empty(max_nnz, dtype=np.int32)
+    cols = np.empty(max_nnz, dtype=np.int32)
+    vals = np.empty(max_nnz, dtype=np.float64)
+    rhs = np.zeros(n_unknowns, dtype=np.float64)
+
+    nnz = 0
+    for n in range(n_z):
+        dzn = dz[n]
+        for i in range(n_ch):
+            row = n * n_ch + i
+            diag = 0.0
+
+            # Fluxo axial saindo do volume n (plano n+1)
+            c_up = d_ax[n, i]
+            diag += c_up
+            if n + 1 < n_z:
+                rows[nnz] = row
+                cols[nnz] = (n + 1) * n_ch + i
+                vals[nnz] = -c_up
+                nnz += 1
+
+            # Fluxo axial entrando no volume n (plano n, para n > 0)
+            if n > 0:
+                c_dn = d_ax[n - 1, i]
+                diag += c_dn
+                rows[nnz] = row
+                cols[nnz] = (n - 1) * n_ch + i
+                vals[nnz] = -c_dn
+                nnz += 1
+
+            # Fluxos laterais no volume n
+            net_lat = 0.0
+            for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                g = ch_gap_indices[idx]
+                s = ch_gap_sign[idx]
+                ii = gap_from[g]
+                jj = gap_to[g]
+                nb = jj if i == ii else ii
+
+                c_lat = dzn * d_lat[n, g]
+                diag += c_lat
+                rows[nnz] = row
+                cols[nnz] = n * n_ch + nb
+                vals[nnz] = -c_lat
+                nnz += 1
+
+                net_lat += s * cross_flow[n + 1, g]
+
+            rows[nnz] = row
+            cols[nnz] = row
+            vals[nnz] = diag
+            nnz += 1
+
+            rhs[row] = mass_flow[n, i] - mass_flow[n + 1, i] - dzn * net_lat
+
+    return rows[:nnz], cols[:nnz], vals[:nnz], rhs
+
+
+@njit(cache=True)
+def _solve_pressure_correction_pcg_kernel(
+    dz: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    ch_gap_ptr: np.ndarray,
+    ch_gap_indices: np.ndarray,
+    ch_gap_sign: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    d_ax: np.ndarray,
+    d_lat: np.ndarray,
+    tol_rel: float = 1e-12,
+    max_iter: int = 600,
+    omega: float = 1.45,
+) -> tuple[np.ndarray, bool]:
+    """Resolve o sistema SPD de correção de pressão P' via PCG matrix-free em Numba.
+
+    Usa pré-condicionador 3D SSOR (simétrico, estritamente SPD para 0 < omega < 2),
+    capturando simultaneamente o forte acoplamento lateral e o acoplamento axial em
+    elementos PWR completos 16x16 e 17x17.
+    """
+    n_z = dz.shape[0]
+    n_ch = ch_gap_ptr.shape[0] - 1
+    n_gap = gap_from.shape[0]
+
+    # 1. Monta RHS b[n, i] e diagonal completa diag[n, i]
+    b = np.empty((n_z, n_ch), dtype=np.float64)
+    diag = np.zeros((n_z, n_ch), dtype=np.float64)
+
+    for n in range(n_z):
+        dzn = dz[n]
+        for i in range(n_ch):
+            d_val = d_ax[n, i] + (d_ax[n - 1, i] if n > 0 else 0.0)
+            net_lat = 0.0
+            for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                g = ch_gap_indices[idx]
+                s = ch_gap_sign[idx]
+                net_lat += s * cross_flow[n + 1, g]
+                d_val += dzn * d_lat[n, g]
+            b[n, i] = mass_flow[n, i] - mass_flow[n + 1, i] - dzn * net_lat
+            diag[n, i] = d_val
+
+    b_norm2 = 0.0
+    for n in range(n_z):
+        for i in range(n_ch):
+            b_norm2 += b[n, i] * b[n, i]
+
+    x = np.zeros((n_z, n_ch), dtype=np.float64)
+    if b_norm2 <= 1e-60:
+        return x.ravel(), True
+
+    inv_diag = 1.0 / diag
+
+    # 2. Inicialização do PCG com pré-condicionador SSOR: z = M^{-1} r
+    r = b.copy()
+    z = np.empty((n_z, n_ch), dtype=np.float64)
+    p = np.empty((n_z, n_ch), dtype=np.float64)
+    ap = np.empty((n_z, n_ch), dtype=np.float64)
+
+    # Passo SSOR inicial: forward (D + w L) y = r, depois backward (D + w L^T) z = D y
+    for n in range(n_z):
+        dzn = dz[n]
+        for i in range(n_ch):
+            s_lo = d_ax[n - 1, i] * z[n - 1, i] if n > 0 else 0.0
+            for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                g = ch_gap_indices[idx]
+                if ch_gap_sign[idx] < 0:  # vizinho ii < i (triangular inferior)
+                    s_lo += dzn * d_lat[n, g] * z[n, gap_from[g]]
+            z[n, i] = (r[n, i] + omega * s_lo) * inv_diag[n, i]
+
+    rz = 0.0
+    for n in range(n_z - 1, -1, -1):
+        dzn = dz[n]
+        for i in range(n_ch - 1, -1, -1):
+            s_hi = d_ax[n, i] * z[n + 1, i] if n + 1 < n_z else 0.0
+            for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                g = ch_gap_indices[idx]
+                if ch_gap_sign[idx] > 0:  # vizinho jj > i (triangular superior)
+                    s_hi += dzn * d_lat[n, g] * z[n, gap_to[g]]
+            z[n, i] = z[n, i] + omega * s_hi * inv_diag[n, i]
+            p[n, i] = z[n, i]
+            rz += r[n, i] * z[n, i]
+
+    tol2 = tol_rel * tol_rel * b_norm2
+
+    for _ in range(max_iter):
+        # Produto matriz-vetor simétrico Ap = A @ p
+        for n in range(n_z):
+            dzn = dz[n]
+            for i in range(n_ch):
+                val = d_ax[n, i] * p[n, i]
+                if n + 1 < n_z:
+                    val -= d_ax[n, i] * p[n + 1, i]
+                if n > 0:
+                    val += d_ax[n - 1, i] * (p[n, i] - p[n - 1, i])
+                ap[n, i] = val
+            for g in range(n_gap):
+                ii = gap_from[g]
+                jj = gap_to[g]
+                flux = dzn * d_lat[n, g] * (p[n, ii] - p[n, jj])
+                ap[n, ii] += flux
+                ap[n, jj] -= flux
+
+        p_ap = 0.0
+        for n in range(n_z):
+            for i in range(n_ch):
+                p_ap += p[n, i] * ap[n, i]
+        if p_ap <= 1e-60:
+            break
+
+        alpha = rz / p_ap
+        r_norm2 = 0.0
+        for n in range(n_z):
+            for i in range(n_ch):
+                x[n, i] += alpha * p[n, i]
+                rn = r[n, i] - alpha * ap[n, i]
+                r[n, i] = rn
+                r_norm2 += rn * rn
+
+        if r_norm2 <= tol2:
+            return x.ravel(), True
+
+        # Pré-condicionamento 3D SSOR: z = (D + w L^T)^{-1} D (D + w L)^{-1} r
+        for n in range(n_z):
+            dzn = dz[n]
+            for i in range(n_ch):
+                s_lo = d_ax[n - 1, i] * z[n - 1, i] if n > 0 else 0.0
+                for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                    g = ch_gap_indices[idx]
+                    if ch_gap_sign[idx] < 0:
+                        s_lo += dzn * d_lat[n, g] * z[n, gap_from[g]]
+                z[n, i] = (r[n, i] + omega * s_lo) * inv_diag[n, i]
+
+        rz_new = 0.0
+        for n in range(n_z - 1, -1, -1):
+            dzn = dz[n]
+            for i in range(n_ch - 1, -1, -1):
+                s_hi = d_ax[n, i] * z[n + 1, i] if n + 1 < n_z else 0.0
+                for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                    g = ch_gap_indices[idx]
+                    if ch_gap_sign[idx] > 0:
+                        s_hi += dzn * d_lat[n, g] * z[n, gap_to[g]]
+                z[n, i] = z[n, i] + omega * s_hi * inv_diag[n, i]
+                rz_new += r[n, i] * z[n, i]
+
+        if rz <= 1e-60:
+            break
+        beta = rz_new / rz
+        for n in range(n_z):
+            for i in range(n_ch):
+                p[n, i] = z[n, i] + beta * p[n, i]
+        rz = rz_new
+
+    return x.ravel(), False
+
+
+@njit(cache=True)
+def _apply_pressure_correction_kernel(
+    dz: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    pressure: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    d_ax: np.ndarray,
+    d_lat: np.ndarray,
+    p_prime_flat: np.ndarray,
+    relax_p: float,
+) -> float:
+    """Aplica P' a P, m_dot e w'_g satisfazendo continuidade exata em todos os volumes."""
+    n_z = dz.shape[0]
+    n_ch = pressure.shape[1]
+    n_gap = gap_from.shape[0]
+
+    p_prime = np.zeros((n_z + 1, n_ch), dtype=np.float64)
+    max_dp = 0.0
+    for n in range(n_z):
+        for i in range(n_ch):
+            dp_val = p_prime_flat[n * n_ch + i]
+            p_prime[n, i] = dp_val
+            pressure[n, i] += relax_p * dp_val
+            adp = abs(dp_val)
+            if adp > max_dp:
+                max_dp = adp
+
+    for n in range(n_z):
+        for g in range(n_gap):
+            ii = gap_from[g]
+            jj = gap_to[g]
+            cross_flow[n + 1, g] += d_lat[n, g] * (p_prime[n, ii] - p_prime[n, jj])
+        for i in range(n_ch):
+            mass_flow[n + 1, i] += d_ax[n, i] * (p_prime[n, i] - p_prime[n + 1, i])
+
+    return max_dp
+
+
+@njit(cache=True)
+def _solve_energy_implicit_kernel(
+    dz: np.ndarray,
+    area: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    gap_width: np.ndarray,
+    ch_gap_ptr: np.ndarray,
+    ch_gap_indices: np.ndarray,
+    ch_gap_sign: np.ndarray,
+    beta_grid_add: np.ndarray,
+    vane_force_coeff: np.ndarray,
+    vane_swirl_divfree: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    linear_power: np.ndarray,
+    enthalpy: np.ndarray,
+    beta_mixing: float,
+    use_vane_thermal: bool,
+    max_gs_iter: int = 80,
+    tol_gs: float = 1e-13,
+) -> float:
+    """Resolve a equação de energia implícita plano-a-plano via Gauss-Seidel (diagonal dominante)."""
+    n_z = dz.shape[0]
+    n_ch = area.shape[0]
+    max_dh_rel = 0.0
+
+    total_area = 0.0
+    for i in range(n_ch):
+        total_area += area[i]
+
+    for n in range(n_z):
+        dzn = dz[n]
+        h_old_plane = enthalpy[n + 1, :].copy()
+
+        m_plane_abs = 0.0
+        for i in range(n_ch):
+            m_plane_abs += abs(mass_flow[n + 1, i])
+            if enthalpy[n + 1, i] <= 0.0:
+                enthalpy[n + 1, i] = enthalpy[n, i]
+        g_plane = m_plane_abs / max(total_area, 1e-12)
+
+        for _ in range(max_gs_iter):
+            max_step = 0.0
+            for i in range(n_ch):
+                diag = mass_flow[n + 1, i]
+                rhs = mass_flow[n, i] * enthalpy[n, i] + linear_power[n, i] * dzn
+
+                for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                    g = ch_gap_indices[idx]
+                    s = ch_gap_sign[idx]
+                    ii = gap_from[g]
+                    jj = gap_to[g]
+                    nb = jj if i == ii else ii
+
+                    w = cross_flow[n + 1, g]
+                    g_bar = 0.5 * (
+                        abs(mass_flow[n + 1, ii]) / area[ii]
+                        + abs(mass_flow[n + 1, jj]) / area[jj]
+                    )
+                    beta_eff = beta_mixing + beta_grid_add[n, g]
+                    w_turb = beta_eff * g_bar * gap_width[g]
+
+                    if use_vane_thermal:
+                        c_swirl_s = vane_swirl_divfree[n, g]
+                        w += c_swirl_s * g_plane
+                        c_disp_s = abs(vane_force_coeff[n, g] * gap_width[g] - c_swirl_s)
+                        w_turb += 0.5 * c_disp_s * g_bar
+
+                    w_out = s * w
+
+                    diag += dzn * w_turb
+                    rhs += dzn * w_turb * enthalpy[n + 1, nb]
+
+                    if w_out >= 0.0:
+                        diag += dzn * w_out
+                    else:
+                        rhs += dzn * (-w_out) * enthalpy[n + 1, nb]
+
+                h_new = rhs / max(diag, 1e-12)
+                diff = abs(h_new - enthalpy[n + 1, i]) / max(abs(h_new), 1.0)
+                if diff > max_step:
+                    max_step = diff
+                enthalpy[n + 1, i] = h_new
+
+            if max_step < tol_gs:
+                break
+
+        for i in range(n_ch):
+            rel = abs(enthalpy[n + 1, i] - h_old_plane[i]) / max(abs(enthalpy[n + 1, i]), 1.0)
+            if rel > max_dh_rel:
+                max_dh_rel = rel
+
+    return max_dh_rel
+
+
+class NumbaCPUBackend:
+    """Backend acessível em Python/Numba usando esquema SIMPLE em malha deslocada."""
+
+    def solve_steady_state(
+        self,
+        geom: SubchannelGeometry,
+        state: SubchannelState,
+        fluid: FluidTable2D,
+        config: SolverConfig,
+    ) -> dict[str, float]:
+        n_z = geom.n_z
+        n_ch = geom.n_ch
+        n_unknowns = n_z * n_ch
+
+        p_out = state.pressure[-1, :].copy()
+        for n in range(n_z):
+            if np.all(state.pressure[n, :] == 0.0):
+                state.pressure[n, :] = p_out
+        for n in range(1, n_z + 1):
+            if np.all(state.mass_flow[n, :] == 0.0):
+                state.mass_flow[n, :] = state.mass_flow[0, :]
+            if np.all(state.enthalpy[n, :] == 0.0):
+                state.enthalpy[n, :] = state.enthalpy[0, :]
+
+        viscosity = np.empty((n_z + 1, n_ch), dtype=np.float64)
+        phi2_wall = np.ones((n_z, n_ch), dtype=np.float64)
+        phi2_grid = np.ones((n_z, n_ch), dtype=np.float64)
+
+        use_drift_flux = config.void_model.lower() != "hem"
+        vane_mode = config.vane_crossflow_mode.strip().lower()
+        if vane_mode not in ("momentum", "thermal"):
+            raise ValueError(
+                f"vane_crossflow_mode inválido: '{config.vane_crossflow_mode}'. "
+                "Use 'momentum' ou 'thermal'."
+            )
+        use_vane_momentum = vane_mode == "momentum"
+        use_vane_thermal = vane_mode == "thermal"
+        p_scale = max(float(np.mean(p_out)), 1.0)
+
+        res_p = 1.0
+        res_h = 1.0
+        res_m = 1.0
+        n_iter = 0
+
+        for it in range(1, config.max_outer_iter + 1):
+            n_iter = it
+
+            if config.two_phase:
+                _update_two_phase_properties_kernel(
+                    geom.area,
+                    geom.dh,
+                    geom.heated_perim,
+                    state.pressure,
+                    state.enthalpy,
+                    state.mass_flow,
+                    state.linear_power,
+                    state.density,
+                    state.temperature,
+                    viscosity,
+                    state.quality_eq,
+                    state.quality_flow,
+                    state.void_fraction,
+                    phi2_wall,
+                    phi2_grid,
+                    fluid.rho,
+                    fluid.temp,
+                    fluid.mu,
+                    fluid.k,
+                    fluid.cp,
+                    fluid.t_sat,
+                    fluid.h_f,
+                    fluid.h_g,
+                    fluid.rho_f,
+                    fluid.rho_g,
+                    fluid.mu_f,
+                    fluid.mu_g,
+                    fluid.sigma,
+                    fluid.p_min,
+                    fluid.dp,
+                    fluid.h_min,
+                    fluid.dh,
+                    config.gravity,
+                    use_drift_flux,
+                    config.subcooled_boiling,
+                )
+            else:
+                _update_properties_kernel(
+                    state.pressure,
+                    state.enthalpy,
+                    state.density,
+                    state.temperature,
+                    viscosity,
+                    fluid.rho,
+                    fluid.temp,
+                    fluid.mu,
+                    fluid.p_min,
+                    fluid.dp,
+                    fluid.h_min,
+                    fluid.dh,
+                )
+
+            d_ax, d_lat, res_m = _momentum_predictor_kernel(
+                geom.dz,
+                geom.area,
+                geom.dh,
+                geom.k_grid,
+                geom.grid_rehme_eps2,
+                geom.beta_grid_add,
+                geom.vane_force_coeff,
+                geom.gap_from,
+                geom.gap_to,
+                geom.gap_width,
+                geom.gap_length,
+                geom.ch_gap_ptr,
+                geom.ch_gap_indices,
+                geom.ch_gap_sign,
+                state.pressure,
+                state.mass_flow,
+                state.cross_flow,
+                state.density,
+                viscosity,
+                phi2_wall,
+                phi2_grid,
+                config.beta_mixing,
+                config.k_lateral,
+                config.f_turb_momentum,
+                config.gravity,
+                config.relax_axial_flow,
+                config.relax_crossflow,
+                use_vane_momentum,
+            )
+
+            if n_unknowns > 1024:
+                p_prime, pcg_ok = _solve_pressure_correction_pcg_kernel(
+                    geom.dz,
+                    geom.gap_from,
+                    geom.gap_to,
+                    geom.ch_gap_ptr,
+                    geom.ch_gap_indices,
+                    geom.ch_gap_sign,
+                    state.mass_flow,
+                    state.cross_flow,
+                    d_ax,
+                    d_lat,
+                )
+            else:
+                pcg_ok = False
+
+            if not pcg_ok:
+                rows, cols, vals, rhs = _assemble_pressure_correction_coo(
+                    geom.dz,
+                    geom.gap_from,
+                    geom.gap_to,
+                    geom.ch_gap_ptr,
+                    geom.ch_gap_indices,
+                    geom.ch_gap_sign,
+                    state.mass_flow,
+                    state.cross_flow,
+                    d_ax,
+                    d_lat,
+                )
+                mat = coo_matrix((vals, (rows, cols)), shape=(n_unknowns, n_unknowns)).tocsr()
+                p_prime = spsolve(mat, rhs)
+
+            max_dp = _apply_pressure_correction_kernel(
+                geom.dz,
+                geom.gap_from,
+                geom.gap_to,
+                state.pressure,
+                state.mass_flow,
+                state.cross_flow,
+                d_ax,
+                d_lat,
+                p_prime,
+                config.relax_pressure,
+            )
+            res_p = max_dp / p_scale
+
+            res_h = _solve_energy_implicit_kernel(
+                geom.dz,
+                geom.area,
+                geom.gap_from,
+                geom.gap_to,
+                geom.gap_width,
+                geom.ch_gap_ptr,
+                geom.ch_gap_indices,
+                geom.ch_gap_sign,
+                geom.beta_grid_add,
+                geom.vane_force_coeff,
+                geom.vane_swirl_divfree,
+                state.mass_flow,
+                state.cross_flow,
+                state.linear_power,
+                state.enthalpy,
+                config.beta_mixing,
+                use_vane_thermal,
+            )
+
+            if it >= 3 and res_p < config.tol_pressure and res_h < config.tol_enthalpy:
+                break
+
+        if config.two_phase:
+            _update_two_phase_properties_kernel(
+                geom.area,
+                geom.dh,
+                geom.heated_perim,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.linear_power,
+                state.density,
+                state.temperature,
+                viscosity,
+                state.quality_eq,
+                state.quality_flow,
+                state.void_fraction,
+                phi2_wall,
+                phi2_grid,
+                fluid.rho,
+                fluid.temp,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.h_f,
+                fluid.h_g,
+                fluid.rho_f,
+                fluid.rho_g,
+                fluid.mu_f,
+                fluid.mu_g,
+                fluid.sigma,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                config.gravity,
+                use_drift_flux,
+                config.subcooled_boiling,
+            )
+            _compute_dnbr_kernel(
+                geom.area,
+                geom.dh,
+                geom.heated_perim,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.quality_eq,
+                state.linear_power,
+                geom.grid_tdc_eff,
+                geom.f_chf_grid_override,
+                fluid.h_f,
+                fluid.p_min,
+                fluid.dp,
+                state.chf,
+                state.dnbr,
+                state.f_chf_grid,
+            )
+            _compute_hydraulic_diagnostics_kernel(
+                geom.dz,
+                geom.area,
+                geom.dh,
+                geom.k_grid,
+                geom.grid_rehme_eps2,
+                state.pressure,
+                state.mass_flow,
+                state.density,
+                viscosity,
+                phi2_wall,
+                phi2_grid,
+                state.axial_velocity,
+                state.pressure_drop_total,
+                state.pressure_drop_local,
+                state.pressure_drop_friction,
+                state.loss_coeff_local,
+                state.loss_coeff_cum,
+                state.k_grid_eff,
+            )
+            hcf = compute_hot_channel_factors(geom, state)
+            return {
+                "iterations": float(n_iter),
+                "res_pressure": float(res_p),
+                "res_enthalpy": float(res_h),
+                "res_momentum": float(res_m),
+                "max_void": float(np.max(state.void_fraction)),
+                "min_dnbr": float(np.min(state.dnbr)),
+                "f_delta_h": hcf["f_delta_h"],
+                "f_q": hcf["f_q"],
+                "f_radial_max": hcf["f_radial_max"],
+                "max_velocity": float(np.max(state.axial_velocity)),
+                "delta_p_core": float(np.mean(state.pressure_drop_total[-1, :])),
+                "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
+            }
+
+        _update_properties_kernel(
+            state.pressure,
+            state.enthalpy,
+            state.density,
+            state.temperature,
+            viscosity,
+            fluid.rho,
+            fluid.temp,
+            fluid.mu,
+            fluid.p_min,
+            fluid.dp,
+            fluid.h_min,
+            fluid.dh,
+        )
+        _compute_f_chf_grid_kernel(
+            geom.area,
+            state.mass_flow,
+            geom.grid_tdc_eff,
+            geom.f_chf_grid_override,
+            state.f_chf_grid,
+        )
+        _compute_hydraulic_diagnostics_kernel(
+            geom.dz,
+            geom.area,
+            geom.dh,
+            geom.k_grid,
+            geom.grid_rehme_eps2,
+            state.pressure,
+            state.mass_flow,
+            state.density,
+            viscosity,
+            phi2_wall,
+            phi2_grid,
+            state.axial_velocity,
+            state.pressure_drop_total,
+            state.pressure_drop_local,
+            state.pressure_drop_friction,
+            state.loss_coeff_local,
+            state.loss_coeff_cum,
+            state.k_grid_eff,
+        )
+        hcf = compute_hot_channel_factors(geom, state)
+        return {
+            "iterations": float(n_iter),
+            "res_pressure": float(res_p),
+            "res_enthalpy": float(res_h),
+            "res_momentum": float(res_m),
+            "f_delta_h": hcf["f_delta_h"],
+            "f_q": hcf["f_q"],
+            "f_radial_max": hcf["f_radial_max"],
+            "max_velocity": float(np.max(state.axial_velocity)),
+            "delta_p_core": float(np.mean(state.pressure_drop_total[-1, :])),
+            "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
+        }

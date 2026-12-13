@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PySubchannel — Interface de Análise por Subcanal PWR</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- PAINEL ESQUERDO: CONFIGURAÇÕES -->
+    <aside class="sidebar">
+      <header class="brand-header">
+        <div class="brand-title-row">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1>PySubchannel</h1>
+          <span id="app-version" class="version-badge">v0.2.0</span>
+        </div>
+        <p class="brand-subtitle">Termohidráulica por Subcanal PWR (SIMPLE · Numba)</p>
+      </header>
+
+      <form id="sim-form" class="config-scroll" autocomplete="off">
+        <!-- Cenário / Preset -->
+        <section class="cfg-group">
+          <h2>Cenário / Preset</h2>
+          <div class="field">
+            <label for="preset">Caso de simulação</label>
+            <select id="preset" name="preset"></select>
+          </div>
+          <p id="preset-desc" class="hint-text"></p>
+        </section>
+
+        <!-- Geometria e Malha -->
+        <section class="cfg-group">
+          <h2>Geometria e Malha</h2>
+          <div class="field-grid">
+            <div class="field" data-bundle-only>
+              <label for="n_rods">Varetas por lado (até 20)</label>
+              <input id="n_rods" name="n_rods" type="number" min="1" max="20" step="1" value="3" />
+            </div>
+            <div class="field">
+              <label for="n_z">Volumes axiais (N<sub>z</sub>)</label>
+              <input id="n_z" name="n_z" type="number" min="4" max="120" step="1" value="24" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="pitch_mm">Pitch [mm]</label>
+              <input id="pitch_mm" name="pitch_mm" type="number" min="5" max="30" step="any" value="12.6" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="rod_diameter_mm">Diâmetro vareta [mm]</label>
+              <input id="rod_diameter_mm" name="rod_diameter_mm" type="number" min="3" max="20" step="any" value="9.5" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="wall_distance_mm">Dist. fronteira [mm]</label>
+              <input id="wall_distance_mm" name="wall_distance_mm" type="number" min="2" max="20" step="any" value="6.3" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="height_m">Altura ativa [m]</label>
+              <input id="height_m" name="height_m" type="number" min="0.2" max="6.0" step="any" value="3.66" />
+            </div>
+            <div class="field field-full" data-bundle-only>
+              <label for="boundary_condition">Condição de contorno lateral</label>
+              <select id="boundary_condition" name="boundary_condition">
+                <option value="wall">Parede / Duto (seção de testes)</option>
+                <option value="symmetry">Simetria (rede infinita — sem atrito)</option>
+              </select>
+            </div>
+            <div class="field field-full" data-bundle-only>
+              <label for="spacer_grid_preset">Banco de grades espaçadoras</label>
+              <select id="spacer_grid_preset" name="spacer_grid_preset"></select>
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="k_grid_mid">K grade central (legado)</label>
+              <input id="k_grid_mid" name="k_grid_mid" type="number" min="0" max="5" step="any" value="0.8" />
+            </div>
+            <div class="field">
+              <label for="grid_loss_model">Modelo perda de grade</label>
+              <select id="grid_loss_model" name="grid_loss_model">
+                <option value="direct">Direto (K_loss)</option>
+                <option value="rehme">Rehme (1973) C_v(Re)·ε²</option>
+                <option value="detailed_geometric">Geométrico (In 2001)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="vane_pattern">Padrão de aletas (MV)</label>
+              <select id="vane_pattern" name="vane_pattern">
+                <option value="checkerboard_swirl">Split-Vane (Swirl)</option>
+                <option value="none">Sem aletas</option>
+                <option value="uniform_x">Uniforme X</option>
+                <option value="uniform_y">Uniforme Y</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="vane_crossflow_mode">Acoplamento aletas</label>
+              <select id="vane_crossflow_mode" name="vane_crossflow_mode">
+                <option value="momentum">Momento SIMPLE</option>
+                <option value="thermal">Térmico (Didático)</option>
+              </select>
+            </div>
+            <div class="field field-full">
+              <label for="decay_superposition">Superposição decaimento axial</label>
+              <select id="decay_superposition" name="decay_superposition">
+                <option value="max">Envelope Máximo (max)</option>
+                <option value="nearest">Grade mais próxima (nearest)</option>
+                <option value="sum">Aditiva (sum)</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tubos Guias e Arranjo do Elemento -->
+        <section class="cfg-group" data-bundle-only>
+          <h2>Tubos Guias &amp; Arranjo</h2>
+          <div class="field-grid">
+            <div class="field field-full">
+              <label for="guide_tube_arrangement">Arranjo de tubos guias</label>
+              <select id="guide_tube_arrangement" name="guide_tube_arrangement"></select>
+            </div>
+            <div class="field">
+              <label for="guide_tube_diameter_mm">Diâm. tubo guia [mm]</label>
+              <input
+                id="guide_tube_diameter_mm"
+                name="guide_tube_diameter_mm"
+                type="number"
+                min="3"
+                max="28"
+                step="any"
+                placeholder="= vareta"
+              />
+            </div>
+            <div class="field">
+              <label for="pin-map-symmetry">Simetria ao clicar</label>
+              <select id="pin-map-symmetry">
+                <option value="1x">Individual (1×)</option>
+                <option value="4x">Quadrantes (4×)</option>
+                <option value="8x">Octante (8×)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="pin-map-toolbar">
+            <span id="pin-map-summary" class="mono-badge">9 varetas · 0 tubos</span>
+            <button type="button" id="pin-map-clear-btn" class="btn-mini" title="Remover todos os tubos guias">
+              Limpar
+            </button>
+          </div>
+          <div class="pin-map-wrap">
+            <canvas id="pin-map-canvas" width="280" height="280"></canvas>
+          </div>
+          <div class="pin-map-footer">
+            <div class="pin-map-legend">
+              <span><i class="swatch swatch-fuel"></i>Vareta</span>
+              <span><i class="swatch swatch-gt"></i>Tubo Guia</span>
+            </div>
+            <span id="pin-map-hover" class="pin-map-hover">Clique para alternar</span>
+          </div>
+        </section>
+
+        <!-- Condições de Contorno e Potência -->
+        <section class="cfg-group">
+          <h2>Condições de Contorno &amp; Potência</h2>
+          <div class="field-grid">
+            <div class="field">
+              <label for="pressure_mpa">Pressão saída [MPa]</label>
+              <input id="pressure_mpa" name="pressure_mpa" type="number" min="12.1" max="17.4" step="any" value="15.5" />
+            </div>
+            <div class="field">
+              <label for="mass_flux">Fluxo G [kg/(m²·s)]</label>
+              <input id="mass_flux" name="mass_flux" type="number" min="100" max="8000" step="any" value="3200" />
+            </div>
+            <div class="field">
+              <label for="t_inlet_c">T entrada [°C]</label>
+              <input id="t_inlet_c" name="t_inlet_c" type="number" min="180" max="352" step="any" value="296" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="q_rod_kw_m">Potência q' [kW/m]</label>
+              <input id="q_rod_kw_m" name="q_rod_kw_m" type="number" min="0" max="80" step="any" value="24" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="radial_profile">Perfil radial</label>
+              <select id="radial_profile" name="radial_profile">
+                <option value="uniform">Uniforme (+ vareta central)</option>
+                <option value="cosine">Cossenoidal 2D</option>
+                <option value="custom">Personalizado (por vareta)</option>
+              </select>
+            </div>
+            <div class="field" id="hot-rod-factor-field" data-bundle-only>
+              <label for="hot_rod_factor">Fator vareta central</label>
+              <input id="hot_rod_factor" name="hot_rod_factor" type="number" min="0.5" max="2.5" step="any" value="1.5" />
+            </div>
+            <div class="field hidden" id="radial-peaking-field" data-bundle-only>
+              <label for="radial_peaking_factor">Pico radial (cosseno)</label>
+              <input id="radial_peaking_factor" name="radial_peaking_factor" type="number" min="1.0" max="2.4" step="any" value="1.30" />
+            </div>
+            <div class="field" data-bundle-only>
+              <label for="axial_profile">Perfil axial</label>
+              <select id="axial_profile" name="axial_profile">
+                <option value="sine">Senoidal (PWR)</option>
+                <option value="uniform">Uniforme</option>
+              </select>
+            </div>
+            <div class="field field-full hidden" id="custom-power-editor" data-bundle-only>
+              <div class="pin-map-toolbar">
+                <label for="radial_power_matrix">Matriz radial por vareta (<span id="custom-power-shape">3×3</span>)</label>
+                <div class="custom-power-btns">
+                  <button type="button" id="custom-power-uniform-btn" class="btn-mini">1.0</button>
+                  <button type="button" id="custom-power-cosine-btn" class="btn-mini">Cosseno</button>
+                  <button type="button" id="custom-power-norm-btn" class="btn-mini">Norm.</button>
+                </div>
+              </div>
+              <textarea id="radial_power_matrix" class="power-matrix-input" rows="4" spellcheck="false"></textarea>
+              <p class="hint-text">Uma linha por fileira de varetas (valores separados por espaço ou vírgula; tubos guias são zerados automaticamente).</p>
+            </div>
+            <div class="field field-full hidden" data-psbt-power>
+              <label for="total_power_kw">Potência total PSBT [kW]</label>
+              <input id="total_power_kw" name="total_power_kw" type="number" min="0" max="10000" step="any" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Física e Modelos -->
+        <section class="cfg-group">
+          <h2>Modelagem Física</h2>
+          <div class="field-grid">
+            <div class="field field-full">
+              <label for="fluid_source">Tabela termodinâmica</label>
+              <select id="fluid_source" name="fluid_source">
+                <option value="iapws">IAPWS-IF97 (CoolProp)</option>
+                <option value="analytic">Analítica PWR calibrada</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="two_phase">Regime</label>
+              <select id="two_phase" name="two_phase">
+                <option value="true">Bifásico (Fase 2)</option>
+                <option value="false">Monofásico (Fase 1)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="void_model">Modelo de vazio</label>
+              <select id="void_model" name="void_model">
+                <option value="drift_flux">Drift-Flux (Z-F)</option>
+                <option value="hem">HEM (Homogêneo)</option>
+              </select>
+            </div>
+          </div>
+          <label class="check-row">
+            <input id="subcooled_boiling" name="subcooled_boiling" type="checkbox" checked />
+            <span>Ebulição sub-resfriada (Saha-Zuber + Levy)</span>
+          </label>
+          <label class="check-row" id="solve-fuel-row">
+            <input id="solve_fuel" name="solve_fuel" type="checkbox" checked />
+            <span>Condução radial 1D na vareta (UO₂ + Zry-4)</span>
+          </label>
+        </section>
+
+        <!-- Opções Avançadas -->
+        <details class="cfg-group cfg-details">
+          <summary>Opções Avançadas (Solver &amp; Vareta)</summary>
+          <div class="field-grid advanced-grid">
+            <div class="field">
+              <label for="beta_mixing">Mistura β<sub>T</sub> [-]</label>
+              <input id="beta_mixing" name="beta_mixing" type="number" min="0" max="0.2" step="any" value="0.01" />
+            </div>
+            <div class="field">
+              <label for="max_outer_iter">Máx. iterações</label>
+              <input id="max_outer_iter" name="max_outer_iter" type="number" min="20" max="1500" step="1" value="250" />
+            </div>
+            <div class="field">
+              <label for="relax_axial_flow">Relax. ṁ</label>
+              <input id="relax_axial_flow" name="relax_axial_flow" type="number" min="0.1" max="1.0" step="any" value="0.6" />
+            </div>
+            <div class="field">
+              <label for="relax_crossflow">Relax. w'</label>
+              <input id="relax_crossflow" name="relax_crossflow" type="number" min="0.1" max="1.0" step="any" value="0.4" />
+            </div>
+            <div class="field">
+              <label for="relax_pressure">Relax. P'</label>
+              <input id="relax_pressure" name="relax_pressure" type="number" min="0.1" max="1.0" step="any" value="0.4" />
+            </div>
+            <div class="field">
+              <label for="h_gap">h<sub>gap</sub> [W/(m²·K)]</label>
+              <input id="h_gap" name="h_gap" type="number" min="1000" max="50000" step="any" value="10000" />
+            </div>
+            <div class="field">
+              <label for="n_fuel_rings">Anéis UO₂</label>
+              <input id="n_fuel_rings" name="n_fuel_rings" type="number" min="4" max="30" step="1" value="10" />
+            </div>
+            <div class="field">
+              <label for="n_clad_rings">Anéis Zry-4</label>
+              <input id="n_clad_rings" name="n_clad_rings" type="number" min="1" max="10" step="1" value="3" />
+            </div>
+          </div>
+        </details>
+      </form>
+
+      <footer class="sidebar-footer">
+        <button id="run-btn" type="submit" form="sim-form" class="btn-primary">
+          <span class="spinner hidden" id="run-spinner"></span>
+          <span id="run-btn-label">Executar Simulação</span>
+        </button>
+        <div id="status-line" class="status-line">Pronto para simular.</div>
+      </footer>
+    </aside>
+
+    <!-- PAINEL DIREITO: VISUALIZAÇÃO DOS RESULTADOS -->
+    <main class="workspace">
+      <!-- KPI Strip -->
+      <section class="kpi-strip" id="kpi-strip">
+        <div class="kpi-card">
+          <span class="kpi-label">Convergência</span>
+          <strong class="kpi-value" id="kpi-conv">—</strong>
+          <span class="kpi-sub" id="kpi-conv-sub">Aguardando execução</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">T<sub>saída</sub> Máx.</span>
+          <strong class="kpi-value" id="kpi-tout">—</strong>
+          <span class="kpi-sub" id="kpi-tout-sub">Refrigerante</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Fração de Vazio Máx.</span>
+          <strong class="kpi-value" id="kpi-void">—</strong>
+          <span class="kpi-sub" id="kpi-void-sub">α ∈ [0, 1]</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">DNBR Mínimo (W-3)</span>
+          <strong class="kpi-value" id="kpi-dnbr">—</strong>
+          <span class="kpi-sub" id="kpi-dnbr-sub">Margem CHF</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Fator Canal Quente (F<sub>ΔH</sub>)</span>
+          <strong class="kpi-value" id="kpi-fdh">—</strong>
+          <span class="kpi-sub" id="kpi-fdh-sub">F<sub>Q</sub> &amp; subcanal</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label" id="kpi-fuel-label">T<sub>centro</sub> UO₂ Máx.</span>
+          <strong class="kpi-value" id="kpi-fuel">—</strong>
+          <span class="kpi-sub" id="kpi-fuel-sub">Condução 1D</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Conservação Global</span>
+          <strong class="kpi-value" id="kpi-cons">—</strong>
+          <span class="kpi-sub" id="kpi-cons-sub">Massa &amp; Energia</span>
+        </div>
+      </section>
+
+      <!-- Faixa de validação PSBT (exibida somente em casos PSBT) -->
+      <section id="benchmark-banner" class="benchmark-banner hidden"></section>
+
+      <!-- Faixa de erro -->
+      <section id="error-banner" class="error-banner hidden"></section>
+
+      <!-- Barra de seleção de visualização + Exportação VTK -->
+      <section class="viz-toolbar">
+        <div class="view-selector-group">
+          <label for="view-select" class="toolbar-label">Visualização:</label>
+          <select id="view-select" class="view-select">
+            <option value="map2d">Mapa 2D Transversal (Subcanais)</option>
+            <option value="axial">Perfis Axiais 1D</option>
+            <option value="radial">Perfil Radial 1D da Vareta</option>
+            <option value="data">Dados &amp; Conservação</option>
+            <option value="opt">Otimização &amp; Dakota</option>
+          </select>
+          <nav class="view-pills" role="tablist" aria-label="Modos de visualização">
+            <button type="button" class="pill active" data-view="map2d">Mapa 2D</button>
+            <button type="button" class="pill" data-view="axial">Perfis Axiais</button>
+            <button type="button" class="pill" data-view="radial">Perfil Radial</button>
+            <button type="button" class="pill" data-view="data">Dados &amp; Tabela</button>
+            <button type="button" class="pill" data-view="opt">Otimização &amp; Dakota</button>
+          </nav>
+        </div>
+
+        <div class="toolbar-actions">
+          <button type="button" id="export-vtk-btn" class="btn-secondary" disabled>
+            Exportar VTK (.vtu)
+          </button>
+          <div id="vtk-links" class="vtk-links hidden"></div>
+        </div>
+      </section>
+
+      <!-- Área Principal de Conteúdo das Visualizações -->
+      <section class="viz-stage">
+        <!-- Estado vazio inicial -->
+        <div id="empty-state" class="empty-state">
+          <div class="empty-card">
+            <h3>Nenhuma simulação executada</h3>
+            <p>Ajuste as configurações no painel esquerdo e clique em <strong>Executar Simulação</strong> para visualizar os resultados.</p>
+          </div>
+        </div>
+
+        <!-- VIEW 1: MAPA 2D TRANSVERSAL -->
+        <div id="view-map2d" class="viz-panel hidden">
+          <div class="panel-controls">
+            <div class="ctrl-item">
+              <label for="map-field">Variável:</label>
+              <select id="map-field"></select>
+            </div>
+            <div class="ctrl-item">
+              <label for="map-cmap">Paleta:</label>
+              <select id="map-cmap">
+                <option value="turbo">Turbo</option>
+                <option value="viridis">Viridis</option>
+                <option value="inferno">Inferno</option>
+                <option value="coolwarm">Cool–Warm</option>
+              </select>
+            </div>
+            <div class="ctrl-item ctrl-slider">
+              <label for="z-slider">Elevação axial z:</label>
+              <input id="z-slider" type="range" min="0" max="23" value="23" />
+              <span id="z-readout" class="mono-badge">z = 0.000 m</span>
+              <button type="button" id="z-play-btn" class="btn-icon" title="Animar varredura axial">▶</button>
+            </div>
+            <label class="ctrl-check">
+              <input id="map-global-scale" type="checkbox" checked />
+              <span>Escala global (todo z)</span>
+            </label>
+          </div>
+
+          <div class="map2d-layout">
+            <div class="canvas-wrap">
+              <canvas id="map2d-canvas"></canvas>
+              <div id="map2d-tooltip" class="tooltip hidden"></div>
+            </div>
+            <aside class="inspector-card" id="map2d-inspector">
+              <h3>Inspeção do Elemento</h3>
+              <p class="hint-text">Clique em um subcanal ou vareta no mapa para inspecionar e sincronizar com os gráficos 1D.</p>
+              <div id="inspector-body" class="inspector-body"></div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- VIEW 2: PERFIS AXIAIS 1D -->
+        <div id="view-axial" class="viz-panel hidden">
+          <div class="panel-controls">
+            <div class="ctrl-item">
+              <label for="axial-field">Variável axial:</label>
+              <select id="axial-field"></select>
+            </div>
+            <div class="ctrl-item">
+              <label for="axial-channel">Subcanal selecionado:</label>
+              <select id="axial-channel"></select>
+            </div>
+            <label class="ctrl-check">
+              <input id="axial-show-extrema" type="checkbox" checked />
+              <span>Comparar Quente / Frio / Média</span>
+            </label>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="axial-canvas"></canvas>
+            <div id="axial-tooltip" class="tooltip hidden"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 3: PERFIL RADIAL 1D DA VARETA -->
+        <div id="view-radial" class="viz-panel hidden">
+          <div class="panel-controls">
+            <div class="ctrl-item">
+              <label for="radial-rod">Vareta combustível:</label>
+              <select id="radial-rod"></select>
+            </div>
+            <div class="ctrl-item ctrl-slider">
+              <label for="radial-z-slider">Elevação axial z:</label>
+              <input id="radial-z-slider" type="range" min="0" max="23" value="12" />
+              <span id="radial-z-readout" class="mono-badge">z = 0.000 m</span>
+            </div>
+          </div>
+          <div id="radial-unavailable" class="empty-inline hidden">
+            <p>A condução radial 1D na vareta não foi calculada para este cenário (habilite <em>Condução radial 1D na vareta</em> no painel esquerdo para feixes com varetas).</p>
+          </div>
+          <div id="radial-content" class="radial-layout">
+            <div class="chart-wrap">
+              <canvas id="radial-canvas"></canvas>
+              <div id="radial-tooltip" class="tooltip hidden"></div>
+            </div>
+            <aside class="inspector-card">
+              <h3>Resumo da Fatia Radial</h3>
+              <div id="radial-metrics" class="inspector-body"></div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- VIEW 4: DADOS E CONSERVAÇÃO -->
+        <div id="view-data" class="viz-panel hidden">
+          <div class="data-grid">
+            <div class="data-card">
+              <h3>Métricas Numéricas e Conservação</h3>
+              <div id="conservation-summary" class="kv-grid"></div>
+            </div>
+            <div class="data-card">
+              <h3>Desempenho, Margens de Projeto &amp; PEC</h3>
+              <div id="performance-summary" class="kv-grid"></div>
+            </div>
+            <div class="data-card data-table-card">
+              <div class="table-header-row">
+                <h3>Estado na Saída por Subcanal (z = L)</h3>
+                <span id="table-count" class="mono-badge"></span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Canal</th>
+                      <th>Tipo</th>
+                      <th>ṁ [kg/s]</th>
+                      <th>G [kg/m²s]</th>
+                      <th>u [m/s]</th>
+                      <th>ΔP [kPa]</th>
+                      <th>K<sub>tot</sub> [-]</th>
+                      <th>T [K]</th>
+                      <th>h [kJ/kg]</th>
+                      <th>α [-]</th>
+                      <th>x [-]</th>
+                      <th>F<sub>ΔH</sub> [-]</th>
+                      <th>F<sub>R</sub> [-]</th>
+                      <th>F<sub>Q</sub> máx.</th>
+                      <th>DNBR mín.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="outlet-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 5: OTIMIZAÇÃO & DAKOTA -->
+        <div id="view-opt" class="viz-panel hidden">
+          <div class="opt-toolbar">
+            <div class="opt-ctrl-grid">
+              <div class="field">
+                <label for="opt-method">Método de Execução</label>
+                <select id="opt-method">
+                  <option value="sweep_1d">Varredura 1D</option>
+                  <option value="grid_2d">Grade 2D</option>
+                  <option value="lhs" selected>Amostragem LHS</option>
+                  <option value="scipy_opt">Otimização (SciPy)</option>
+                  <option value="dakota_external">Dakota (binário externo)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-dakota-method">Deck Dakota (.in)</label>
+                <select id="opt-dakota-method">
+                  <option value="lhs">sampling (LHS)</option>
+                  <option value="pattern_search">coliny_pattern_search</option>
+                  <option value="moga">moga (Multi-Objetivo)</option>
+                  <option value="multidim">multidim_parameter_study</option>
+                  <option value="optpp">optpp_q_newton</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-samples">Amostras / Máx. Aval.</label>
+                <input id="opt-samples" type="number" min="2" max="200" step="1" value="10" />
+              </div>
+              <div class="field">
+                <label for="opt-workers">Workers</label>
+                <input id="opt-workers" type="number" min="1" max="8" step="1" value="1" />
+              </div>
+              <div class="field">
+                <label for="opt-objective">Objetivo Primário</label>
+                <select id="opt-objective">
+                  <option value="min_dnbr">DNBR Mínimo</option>
+                  <option value="pec_index">Índice PEC (Webb)</option>
+                  <option value="delta_p_core_pa">Queda de Pressão ΔP [Pa]</option>
+                  <option value="pumping_power_w">Potência Bombeamento [W]</option>
+                  <option value="max_t_clad_outer_k">T_clad Máxima [K]</option>
+                  <option value="max_t_fuel_centerline_k">T_centro UO₂ Máx. [K]</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-sense">Sentido</label>
+                <select id="opt-sense">
+                  <option value="maximize">Maximizar</option>
+                  <option value="minimize">Minimizar</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="opt-lim-dnbr">Limite DNBR mín.</label>
+                <input id="opt-lim-dnbr" type="number" min="0.5" max="5.0" step="any" value="1.30" />
+              </div>
+              <div class="field">
+                <label for="opt-lim-dp">Limite ΔP máx. [kPa]</label>
+                <input id="opt-lim-dp" type="number" min="10" max="2000" step="any" value="300" />
+              </div>
+              <div class="field">
+                <label for="opt-lim-tclad">Limite T_clad [K]</label>
+                <input id="opt-lim-tclad" type="number" min="500" max="1200" step="any" value="650" />
+              </div>
+            </div>
+
+            <div class="opt-vars-header">
+              <strong>Variáveis Parametrizadas (1–3)</strong>
+              <div class="opt-actions-inline">
+                <button type="button" id="opt-add-var-btn" class="btn-mini">+ Variável</button>
+                <button type="button" id="opt-run-btn" class="btn-secondary btn-run-opt">Executar Estudo</button>
+                <button type="button" id="opt-cancel-btn" class="btn-secondary hidden">Cancelar</button>
+                <button type="button" id="opt-export-btn" class="btn-secondary">Exportar Deck Dakota (.yaml + .in)</button>
+              </div>
+            </div>
+            <div id="opt-vars-list" class="opt-vars-list"></div>
+
+            <div class="opt-progress-row">
+              <div class="opt-progress-bar-wrap">
+                <div id="opt-progress-fill" class="opt-progress-fill" style="width: 0%"></div>
+              </div>
+              <span id="opt-status-badge" class="mono-badge">Pronto (0/0)</span>
+              <div id="opt-export-links" class="vtk-links hidden"></div>
+            </div>
+          </div>
+
+          <div class="opt-results-layout">
+            <div class="chart-wrap opt-chart-wrap">
+              <canvas id="opt-canvas"></canvas>
+              <div id="opt-tooltip" class="tooltip hidden"></div>
+            </div>
+            <div class="data-card opt-table-card">
+              <div class="table-header-row">
+                <h3>Avaliações (Tempo Real)</h3>
+                <span id="opt-best-badge" class="mono-badge">—</span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Status</th>
+                      <th>Viável</th>
+                      <th>Variáveis</th>
+                      <th>DNBR</th>
+                      <th>ΔP [kPa]</th>
+                      <th>T_clad [K]</th>
+                      <th>PEC</th>
+                      <th>W_pump [kW]</th>
+                    </tr>
+                  </thead>
+                  <tbody id="opt-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

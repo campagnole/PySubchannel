@@ -1,0 +1,2709 @@
+(() => {
+  "use strict";
+
+  // ==================== METADADOS DE VARIÁVEIS ====================
+  const MAP_FIELDS = [
+    { key: "temperature_K", label: "Temperatura do Refrigerante", unit: "K", digits: 2 },
+    { key: "void_fraction", label: "Fração de Vazio (α)", unit: "-", digits: 4 },
+    { key: "quality_flow", label: "Título Real (x)", unit: "-", digits: 4 },
+    { key: "quality_eq", label: "Título de Equilíbrio (x_eq)", unit: "-", digits: 4 },
+    { key: "mass_flux_kg_m2s", label: "Fluxo Mássico (G)", unit: "kg/(m²·s)", digits: 1 },
+    { key: "axial_velocity_m_s", label: "Velocidade Axial (u)", unit: "m/s", digits: 3 },
+    { key: "pressure_MPa", label: "Pressão", unit: "MPa", digits: 4 },
+    { key: "pressure_drop_kPa", label: "Perda de Carga Total (ΔP acum.)", unit: "kPa", digits: 3 },
+    { key: "pressure_drop_local_kPa", label: "Queda de Pressão Local (ΔP_n)", unit: "kPa", digits: 3 },
+    { key: "loss_coeff_cum", label: "Coef. Perda de Carga Acum. (K_cum)", unit: "-", digits: 3 },
+    { key: "loss_coeff_local", label: "Coef. Perda de Carga Local (K_n)", unit: "-", digits: 3 },
+    { key: "k_grid_eff", label: "Coef. Perda de Grade Efetivo (K_grid)", unit: "-", digits: 3 },
+    { key: "enthalpy_kJ_kg", label: "Entalpia (h)", unit: "kJ/kg", digits: 2 },
+    { key: "density_kg_m3", label: "Densidade (ρ)", unit: "kg/m³", digits: 2 },
+    { key: "linear_power_kW_m", label: "Potência Linear", unit: "kW/m", digits: 2 },
+    { key: "f_delta_h", label: "Fator de Canal Quente (F_ΔH)", unit: "-", digits: 3 },
+    { key: "f_q", label: "Fator de Pico de Fluxo (F_Q)", unit: "-", digits: 3 },
+    { key: "htc_grid_mult", label: "Fator HTC de Grade (YHL Nu/Nu₀)", unit: "-", digits: 3 },
+    { key: "f_chf_grid", label: "Fator CHF de Grade (Tong F_s)", unit: "-", digits: 3 },
+    { key: "dnbr", label: "DNBR (W-3)", unit: "-", digits: 3 },
+    { key: "t_clad_outer_K", label: "T Revestimento Externo", unit: "K", digits: 2, fuelOnly: true },
+    { key: "t_fuel_doppler_K", label: "T Doppler UO₂ (Rowlands)", unit: "K", digits: 1, fuelOnly: true },
+  ];
+
+  const AXIAL_FIELDS = [
+    { key: "temperature_K", label: "Temperatura do Refrigerante [K]", unit: "K", source: "node", digits: 2 },
+    { key: "void_fraction", label: "Fração de Vazio α [-]", unit: "-", source: "node", digits: 4 },
+    { key: "quality_flow", label: "Título Real x [-]", unit: "-", source: "node", digits: 4 },
+    { key: "quality_eq", label: "Título de Equilíbrio x_eq [-]", unit: "-", source: "node", digits: 4 },
+    { key: "pressure_MPa", label: "Pressão [MPa]", unit: "MPa", source: "node", digits: 4 },
+    { key: "pressure_drop_kPa", label: "Perda de Carga Total ΔP(z) [kPa]", unit: "kPa", source: "node", digits: 3 },
+    { key: "pressure_drop_friction_kPa", label: "Perda de Carga Irreversível (Atrito + Grades) [kPa]", unit: "kPa", source: "node", digits: 3 },
+    { key: "pressure_drop_local_kPa", label: "Queda de Pressão Local por Volume ΔP_n [kPa]", unit: "kPa", source: "cell", digits: 3 },
+    { key: "loss_coeff_cum", label: "Coef. Perda de Carga Acumulado K_cum(z) [-]", unit: "-", source: "node", digits: 3 },
+    { key: "loss_coeff_local", label: "Coef. Perda de Carga Local K_n (Atrito + Grade) [-]", unit: "-", source: "cell", digits: 3 },
+    { key: "k_grid_eff", label: "Coef. Perda Localizada de Grade K_grid,eff [-]", unit: "-", source: "cell", digits: 3 },
+    { key: "enthalpy_kJ_kg", label: "Entalpia [kJ/kg]", unit: "kJ/kg", source: "node", digits: 1 },
+    { key: "mass_flux_kg_m2s", label: "Fluxo Mássico G [kg/(m²·s)]", unit: "kg/(m²·s)", source: "node", digits: 1 },
+    { key: "axial_velocity_m_s", label: "Velocidade Axial u(z) [m/s]", unit: "m/s", source: "node", digits: 3 },
+    { key: "density_kg_m3", label: "Densidade ρ [kg/m³]", unit: "kg/m³", source: "node", digits: 2 },
+    { key: "f_delta_h", label: "Fator de Canal Quente F_ΔH(z) [-]", unit: "-", source: "node", digits: 3 },
+    { key: "f_q", label: "Fator de Pico de Fluxo F_Q(z) [-]", unit: "-", source: "cell", digits: 3 },
+    { key: "htc_grid_mult", label: "Fator HTC de Grade (YHL) [-]", unit: "-", source: "cell", digits: 3 },
+    { key: "f_chf_grid", label: "Fator CHF de Grade (Tong F_s) [-]", unit: "-", source: "cell", digits: 3 },
+    { key: "dnbr", label: "DNBR (Westinghouse W-3) [-]", unit: "-", source: "cell", digits: 3 },
+    { key: "fuel_rod_axial", label: "Vareta Quente (Centro / Doppler / Sup. / Clad) [K]", unit: "K", source: "fuel", digits: 1, fuelOnly: true },
+  ];
+
+  // ==================== PALETAS CIENTÍFICAS ====================
+  const COLORMAPS = {
+    turbo: [
+      [48, 18, 59], [70, 107, 227], [40, 188, 235], [50, 242, 152],
+      [164, 252, 60], [238, 207, 58], [251, 126, 33], [208, 47, 5], [122, 4, 3],
+    ],
+    viridis: [
+      [68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142],
+      [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89],
+      [180, 222, 44], [253, 231, 37],
+    ],
+    inferno: [
+      [0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99],
+      [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164],
+    ],
+    coolwarm: [
+      [59, 76, 192], [112, 146, 243], [170, 199, 253], [221, 221, 221],
+      [246, 184, 155], [229, 112, 87], [180, 4, 38],
+    ],
+  };
+
+  function sampleColormap(name, t) {
+    const stops = COLORMAPS[name] || COLORMAPS.turbo;
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+    const pos = clamped * (stops.length - 1);
+    const idx = Math.min(stops.length - 2, Math.floor(pos));
+    const frac = pos - idx;
+    const a = stops[idx];
+    const b = stops[idx + 1];
+    const r = Math.round(a[0] + frac * (b[0] - a[0]));
+    const g = Math.round(a[1] + frac * (b[1] - a[1]));
+    const bl = Math.round(a[2] + frac * (b[2] - a[2]));
+    return { r, g, b: bl, css: `rgb(${r},${g},${bl})` };
+  }
+
+  function luminance(r, g, b) {
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  // ==================== ESTADO DA APLICAÇÃO ====================
+  const appState = {
+    presets: [],
+    guideTubeArrangements: [],
+    spacerGridPresets: [],
+    optimizationVariables: [],
+    dakotaAvailable: false,
+    optJobId: null,
+    optEventSource: null,
+    optRecords: [],
+    optBest: null,
+    optMethod: "lhs",
+    optObjective: "min_dnbr",
+    optHitGeometry: null,
+    guideTubeSet: new Set(),
+    pinMapHover: null,
+    coolpropAvailable: false,
+    result: null,
+    activeView: "map2d",
+    zIndex: 0,
+    selectedChannel: 0,
+    selectedRod: 0,
+    mapField: "temperature_K",
+    mapCmap: "turbo",
+    mapGlobalScale: true,
+    axialField: "temperature_K",
+    axialShowExtrema: true,
+    playTimer: null,
+    mapHitGeometry: null,
+    axialHitGeometry: null,
+    radialHitGeometry: null,
+  };
+
+  // ==================== REFERÊNCIAS DOM ====================
+  const $ = (id) => document.getElementById(id);
+
+  const form = $("sim-form");
+  const presetSelect = $("preset");
+  const presetDesc = $("preset-desc");
+  const runBtn = $("run-btn");
+  const runSpinner = $("run-spinner");
+  const runBtnLabel = $("run-btn-label");
+  const statusLine = $("status-line");
+  const errorBanner = $("error-banner");
+  const benchmarkBanner = $("benchmark-banner");
+  const viewSelect = $("view-select");
+  const pills = Array.from(document.querySelectorAll(".view-pills .pill"));
+  const exportVtkBtn = $("export-vtk-btn");
+  const vtkLinks = $("vtk-links");
+  const emptyState = $("empty-state");
+
+  const mapFieldSel = $("map-field");
+  const mapCmapSel = $("map-cmap");
+  const zSlider = $("z-slider");
+  const zReadout = $("z-readout");
+  const zPlayBtn = $("z-play-btn");
+  const mapGlobalScaleChk = $("map-global-scale");
+  const mapCanvas = $("map2d-canvas");
+  const mapTooltip = $("map2d-tooltip");
+  const inspectorBody = $("inspector-body");
+
+  const axialFieldSel = $("axial-field");
+  const axialChannelSel = $("axial-channel");
+  const axialExtremaChk = $("axial-show-extrema");
+  const axialCanvas = $("axial-canvas");
+  const axialTooltip = $("axial-tooltip");
+
+  const radialRodSel = $("radial-rod");
+  const radialZSlider = $("radial-z-slider");
+  const radialZReadout = $("radial-z-readout");
+  const radialUnavailable = $("radial-unavailable");
+  const radialContent = $("radial-content");
+  const radialCanvas = $("radial-canvas");
+  const radialTooltip = $("radial-tooltip");
+  const radialMetrics = $("radial-metrics");
+
+  const conservationSummary = $("conservation-summary");
+  const performanceSummary = $("performance-summary");
+  const outletTbody = $("outlet-tbody");
+  const tableCount = $("table-count");
+
+  const optMethodSel = $("opt-method");
+  const optDakotaMethodSel = $("opt-dakota-method");
+  const optSamplesInp = $("opt-samples");
+  const optWorkersInp = $("opt-workers");
+  const optObjectiveSel = $("opt-objective");
+  const optSenseSel = $("opt-sense");
+  const optVarsList = $("opt-vars-list");
+  const optAddVarBtn = $("opt-add-var-btn");
+  const optRunBtn = $("opt-run-btn");
+  const optCancelBtn = $("opt-cancel-btn");
+  const optExportBtn = $("opt-export-btn");
+  const optExportLinks = $("opt-export-links");
+  const optProgressFill = $("opt-progress-fill");
+  const optStatusBadge = $("opt-status-badge");
+  const optBestBadge = $("opt-best-badge");
+  const optCanvas = $("opt-canvas");
+  const optTooltip = $("opt-tooltip");
+  const optTbody = $("opt-tbody");
+
+  const gtArrangementSel = $("guide_tube_arrangement");
+  const gtDiameterInput = $("guide_tube_diameter_mm");
+  const pinMapSymmetrySel = $("pin-map-symmetry");
+  const pinMapSummary = $("pin-map-summary");
+  const pinMapClearBtn = $("pin-map-clear-btn");
+  const pinMapCanvas = $("pin-map-canvas");
+  const pinMapHoverEl = $("pin-map-hover");
+
+  // ==================== INICIALIZAÇÃO ====================
+  async function init() {
+    try {
+      const resp = await fetch("/api/presets");
+      const data = await resp.json();
+      appState.presets = data.presets || [];
+      appState.guideTubeArrangements = data.guide_tube_arrangements || [];
+      appState.spacerGridPresets = data.spacer_grid_presets || [];
+      appState.optimizationVariables = data.optimization_variables || [];
+      appState.dakotaAvailable = Boolean(data.dakota_available);
+      appState.coolpropAvailable = Boolean(data.coolprop_available);
+      $("app-version").textContent = `v${data.version || "0.2.0"}`;
+
+      if (optMethodSel) {
+        const dakOpt = optMethodSel.querySelector('option[value="dakota_external"]');
+        if (dakOpt && !appState.dakotaAvailable) {
+          dakOpt.textContent = "Dakota (binário externo — não encontrado no PATH)";
+          dakOpt.disabled = true;
+        }
+      }
+      initOptimizationVariablesUI();
+
+      const iapwsOpt = $("fluid_source").querySelector('option[value="iapws"]');
+      if (!appState.coolpropAvailable && iapwsOpt) {
+        iapwsOpt.textContent = "IAPWS-IF97 (CoolProp indisponível)";
+        iapwsOpt.disabled = true;
+      }
+
+      presetSelect.innerHTML = "";
+      for (const p of appState.presets) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        presetSelect.appendChild(opt);
+      }
+
+      gtArrangementSel.innerHTML = "";
+      for (const arr of appState.guideTubeArrangements) {
+        const opt = document.createElement("option");
+        opt.value = arr.id;
+        opt.textContent = arr.name;
+        gtArrangementSel.appendChild(opt);
+      }
+
+      const gridPresetSel = $("spacer_grid_preset");
+      if (gridPresetSel) {
+        gridPresetSel.innerHTML = "";
+        for (const gp of appState.spacerGridPresets) {
+          const opt = document.createElement("option");
+          opt.value = gp.id;
+          opt.textContent = gp.name;
+          gridPresetSel.appendChild(opt);
+        }
+      }
+
+      if (appState.presets.length > 0) {
+        applyPreset(appState.presets[0].id);
+      }
+
+      bindEvents();
+      // Executa simulação inicial automática para o usuário ver resultados imediatamente
+      await runSimulation();
+    } catch (err) {
+      showError(`Erro ao inicializar a interface: ${err.message}`);
+    }
+  }
+
+  function applyPreset(presetId) {
+    const preset = appState.presets.find((p) => p.id === presetId);
+    if (!preset) return;
+    presetSelect.value = preset.id;
+    presetDesc.textContent = preset.description;
+
+    const d = preset.defaults;
+    const numericIds = [
+      "n_rods", "n_z", "pitch_mm", "rod_diameter_mm", "wall_distance_mm", "height_m",
+      "k_grid_mid", "pressure_mpa", "mass_flux", "t_inlet_c", "q_rod_kw_m",
+      "hot_rod_factor", "radial_peaking_factor", "total_power_kw", "beta_mixing", "max_outer_iter",
+      "relax_axial_flow", "relax_crossflow", "relax_pressure", "h_gap",
+      "n_fuel_rings", "n_clad_rings",
+    ];
+    for (const id of numericIds) {
+      const el = $(id);
+      if (el && d[id] !== undefined && d[id] !== null) {
+        el.value = String(d[id]);
+      }
+    }
+
+    $("axial_profile").value = d.axial_profile || "sine";
+    if ($("boundary_condition")) $("boundary_condition").value = d.boundary_condition || "wall";
+    if ($("radial_profile")) $("radial_profile").value = d.radial_profile || "uniform";
+    if ($("spacer_grid_preset")) $("spacer_grid_preset").value = d.spacer_grid_preset || "legacy_mid";
+    if ($("grid_loss_model")) $("grid_loss_model").value = d.grid_loss_model || "direct";
+    if ($("vane_pattern")) $("vane_pattern").value = d.vane_pattern || "checkerboard_swirl";
+    if ($("vane_crossflow_mode")) $("vane_crossflow_mode").value = d.vane_crossflow_mode || "momentum";
+    if ($("decay_superposition")) $("decay_superposition").value = d.decay_superposition || "max";
+    $("fluid_source").value = appState.coolpropAvailable ? (d.fluid_source || "iapws") : "analytic";
+    $("two_phase").value = d.two_phase ? "true" : "false";
+    $("void_model").value = d.void_model || "drift_flux";
+    $("subcooled_boiling").checked = Boolean(d.subcooled_boiling);
+    $("solve_fuel").checked = Boolean(d.solve_fuel);
+
+    gtArrangementSel.value = d.guide_tube_arrangement || "none";
+    gtDiameterInput.value =
+      d.guide_tube_diameter_mm !== undefined && d.guide_tube_diameter_mm !== null
+        ? String(d.guide_tube_diameter_mm)
+        : "";
+    setGuideTubeSetFromList(d.guide_tube_positions || [], parseInt($("n_rods").value, 10) || 3);
+
+    updateFormVisibility(preset.mode);
+    updateBoundaryConditionControls();
+    updateRadialProfileControls(true);
+    renderPinMapEditor();
+  }
+
+  // ==================== CONTORNO LATERAL E PERFIL RADIAL ====================
+  function updateBoundaryConditionControls() {
+    const bcSel = $("boundary_condition");
+    const wdInp = $("wall_distance_mm");
+    if (!bcSel || !wdInp) return;
+    const isSym = bcSel.value === "symmetry";
+    const preset = appState.presets.find((p) => p.id === presetSelect.value);
+    const isBundle = !preset || preset.mode === "bundle";
+    if (isSym) {
+      const p = parseFloat($("pitch_mm").value);
+      if (Number.isFinite(p) && p > 0) {
+        wdInp.value = (0.5 * p).toFixed(2);
+      }
+      wdInp.disabled = true;
+    } else {
+      wdInp.disabled = !isBundle;
+    }
+  }
+
+  function formatPowerMatrix(mat) {
+    return mat.map((row) => row.map((v) => Number(v).toFixed(3)).join(", ")).join("\n");
+  }
+
+  function generateCosineMatrix(nRods, peakTarget) {
+    const c = 0.5 * (nRods - 1);
+    const rMax = 0.5 * nRods;
+    const evalMat = (gamma) => {
+      const mat = [];
+      let sum = 0;
+      let count = 0;
+      for (let ry = 0; ry < nRods; ry++) {
+        const row = [];
+        const uy = (ry - c) / rMax;
+        for (let rx = 0; rx < nRods; rx++) {
+          const ux = (rx - c) / rMax;
+          const isGt = appState.guideTubeSet.has(gtKey(ry, rx));
+          const val = isGt ? 0.0 : Math.cos(gamma * ux) * Math.cos(gamma * uy);
+          row.push(val);
+          if (!isGt) {
+            sum += val;
+            count += 1;
+          }
+        }
+        mat.push(row);
+      }
+      const mean = count > 0 ? sum / count : 1.0;
+      let peak = 0;
+      for (let ry = 0; ry < nRods; ry++) {
+        for (let rx = 0; rx < nRods; rx++) {
+          if (mean > 0) mat[ry][rx] /= mean;
+          if (mat[ry][rx] > peak) peak = mat[ry][rx];
+        }
+      }
+      return { mat, peak };
+    };
+    if (nRods <= 1 || peakTarget <= 1.0) return evalMat(0).mat;
+    const gHi = 0.99 * 0.5 * Math.PI;
+    const hiRes = evalMat(gHi);
+    if (peakTarget >= hiRes.peak) return hiRes.mat;
+    let lo = 0;
+    let hi = gHi;
+    for (let it = 0; it < 40; it++) {
+      const mid = 0.5 * (lo + hi);
+      if (evalMat(mid).peak < peakTarget) lo = mid;
+      else hi = mid;
+    }
+    return evalMat(0.5 * (lo + hi)).mat;
+  }
+
+  function fillCustomPowerMatrix(mode) {
+    const ta = $("radial_power_matrix");
+    if (!ta) return;
+    const nRods = getEditorNRods();
+    const shapeEl = $("custom-power-shape");
+    if (shapeEl) shapeEl.textContent = `${nRods}×${nRods}`;
+    let mat;
+    if (mode === "cosine") {
+      const pk = parseFloat($("radial_peaking_factor").value) || 1.3;
+      mat = generateCosineMatrix(nRods, pk);
+    } else {
+      mat = Array.from({ length: nRods }, (_, ry) =>
+        Array.from({ length: nRods }, (_, rx) =>
+          appState.guideTubeSet.has(gtKey(ry, rx)) ? 0.0 : 1.0
+        )
+      );
+    }
+    ta.value = formatPowerMatrix(mat);
+  }
+
+  function parseCustomPowerMatrix(nRods) {
+    const ta = $("radial_power_matrix");
+    if (!ta) return null;
+    const lines = ta.value
+      .split(/\r?\n/)
+      .map((ln) => ln.trim())
+      .filter((ln) => ln.length > 0);
+    if (lines.length !== nRods) {
+      throw new Error(
+        `Matriz radial personalizada deve ter ${nRods} linhas (recebido ${lines.length}).`
+      );
+    }
+    const mat = [];
+    for (let ry = 0; ry < nRods; ry++) {
+      const tokens = lines[ry].split(/[\s,;]+/).filter((t) => t.length > 0);
+      if (tokens.length !== nRods) {
+        throw new Error(
+          `Linha ${ry + 1} da matriz radial deve ter ${nRods} valores (recebido ${tokens.length}).`
+        );
+      }
+      const row = tokens.map((tok) => {
+        const v = parseFloat(tok);
+        if (!Number.isFinite(v) || v < 0) {
+          throw new Error(`Valor inválido na matriz radial (linha ${ry + 1}): '${tok}'.`);
+        }
+        return v;
+      });
+      mat.push(row);
+    }
+    return mat;
+  }
+
+  function updateRadialProfileControls(resetMatrixIfMismatch = false) {
+    const rpSel = $("radial_profile");
+    if (!rpSel) return;
+    const preset = appState.presets.find((p) => p.id === presetSelect.value);
+    const isBundle = !preset || preset.mode === "bundle";
+    const rp = rpSel.value;
+
+    const hotField = $("hot-rod-factor-field");
+    const cosField = $("radial-peaking-field");
+    const custEditor = $("custom-power-editor");
+    if (hotField) hotField.classList.toggle("hidden", !isBundle || rp !== "uniform");
+    if (cosField) cosField.classList.toggle("hidden", !isBundle || rp !== "cosine");
+    if (custEditor) custEditor.classList.toggle("hidden", !isBundle || rp !== "custom");
+
+    const nRods = getEditorNRods();
+    const shapeEl = $("custom-power-shape");
+    if (shapeEl) shapeEl.textContent = `${nRods}×${nRods}`;
+    if (rp === "custom" && resetMatrixIfMismatch) {
+      try {
+        parseCustomPowerMatrix(nRods);
+      } catch (_) {
+        fillCustomPowerMatrix("uniform");
+      }
+    }
+  }
+
+  // ==================== EDITOR INTERATIVO DE TUBOS GUIAS ====================
+  function gtKey(ry, rx) {
+    return `${ry},${rx}`;
+  }
+
+  function getEditorNRods() {
+    const raw = parseInt($("n_rods").value, 10);
+    if (!Number.isFinite(raw)) return 3;
+    return Math.max(1, Math.min(20, raw));
+  }
+
+  function setGuideTubeSetFromList(positions, nRods) {
+    appState.guideTubeSet.clear();
+    if (!Array.isArray(positions)) return;
+    for (const pair of positions) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const ry = parseInt(pair[0], 10);
+      const rx = parseInt(pair[1], 10);
+      if (ry >= 0 && ry < nRods && rx >= 0 && rx < nRods) {
+        appState.guideTubeSet.add(gtKey(ry, rx));
+      }
+    }
+  }
+
+  function getGuideTubeListSorted() {
+    const nRods = getEditorNRods();
+    const out = [];
+    for (const k of appState.guideTubeSet) {
+      const [ryStr, rxStr] = k.split(",");
+      const ry = parseInt(ryStr, 10);
+      const rx = parseInt(rxStr, 10);
+      if (ry >= 0 && ry < nRods && rx >= 0 && rx < nRods) {
+        out.push([ry, rx]);
+      }
+    }
+    out.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+    return out;
+  }
+
+  function computeStandardGuideTubes(arrId, nRods) {
+    if (arrId === "none") return [];
+    if (arrId === "center") {
+      if (nRods % 2 === 1) {
+        const c = Math.floor(nRods / 2);
+        return [[c, c]];
+      }
+      const c = Math.floor(nRods / 2);
+      return [
+        [c - 1, c - 1],
+        [c - 1, c],
+        [c, c - 1],
+        [c, c],
+      ];
+    }
+    const found = appState.guideTubeArrangements.find((a) => a.id === arrId);
+    if (found && Array.isArray(found.positions)) {
+      return found.positions;
+    }
+    return [];
+  }
+
+  function applyGuideTubeArrangementChange() {
+    const arrId = gtArrangementSel.value;
+    if (arrId === "custom") {
+      renderPinMapEditor();
+      return;
+    }
+    const meta = appState.guideTubeArrangements.find((a) => a.id === arrId);
+    if (meta && meta.n_rods) {
+      $("n_rods").value = String(meta.n_rods);
+    }
+    if (meta && meta.default_diameter_mm) {
+      gtDiameterInput.value = String(meta.default_diameter_mm);
+    } else if (arrId === "none") {
+      gtDiameterInput.value = "";
+    }
+    // Ajusta pitch/diâmetro de vareta se necessário para manter folga física ao escolher 16x16 KWU
+    if (arrId === "kwu_16x16" && parseFloat($("pitch_mm").value) <= 13.7) {
+      $("pitch_mm").value = "14.3";
+      $("rod_diameter_mm").value = "10.75";
+      $("wall_distance_mm").value = "7.15";
+    } else if (arrId === "westinghouse_17x17" && parseFloat($("pitch_mm").value) <= 12.24) {
+      $("pitch_mm").value = "12.6";
+      $("rod_diameter_mm").value = "9.5";
+      $("wall_distance_mm").value = "6.3";
+    } else if (arrId === "westinghouse_16x16" && parseFloat($("pitch_mm").value) <= 12.01) {
+      $("pitch_mm").value = "12.32";
+      $("rod_diameter_mm").value = "9.5";
+      $("wall_distance_mm").value = "6.16";
+    }
+
+    const nRods = getEditorNRods();
+    const pos = computeStandardGuideTubes(arrId, nRods);
+    setGuideTubeSetFromList(pos, nRods);
+    renderPinMapEditor();
+  }
+
+  function handleNRodsChange() {
+    const nRods = getEditorNRods();
+    const arrId = gtArrangementSel.value;
+    const meta = appState.guideTubeArrangements.find((a) => a.id === arrId);
+
+    if (arrId === "center") {
+      setGuideTubeSetFromList(computeStandardGuideTubes("center", nRods), nRods);
+    } else if (meta && meta.n_rods && meta.n_rods !== nRods) {
+      gtArrangementSel.value = "custom";
+      setGuideTubeSetFromList(getGuideTubeListSorted(), nRods);
+    } else {
+      setGuideTubeSetFromList(getGuideTubeListSorted(), nRods);
+    }
+    renderPinMapEditor();
+  }
+
+  function symmetricCoords(ry, rx, nRods, mode) {
+    const pts = [[ry, rx]];
+    if (mode === "4x" || mode === "8x") {
+      const mry = nRods - 1 - ry;
+      const mrx = nRods - 1 - rx;
+      pts.push([ry, mrx], [mry, rx], [mry, mrx]);
+    }
+    if (mode === "8x") {
+      const mry = nRods - 1 - ry;
+      const mrx = nRods - 1 - rx;
+      pts.push([rx, ry], [rx, mry], [mrx, ry], [mrx, mry]);
+    }
+    const seen = new Set();
+    const uniq = [];
+    for (const [y, x] of pts) {
+      const k = gtKey(y, x);
+      if (!seen.has(k)) {
+        seen.add(k);
+        uniq.push([y, x]);
+      }
+    }
+    return uniq;
+  }
+
+  function pinCellFromEvent(ev) {
+    const rect = pinMapCanvas.getBoundingClientRect();
+    const nRods = getEditorNRods();
+    const pad = 6;
+    const size = Math.max(10, Math.min(rect.width, rect.height) - 2 * pad);
+    const ox = (rect.width - size) * 0.5;
+    const oy = (rect.height - size) * 0.5;
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    if (mx < ox || mx > ox + size || my < oy || my > oy + size) return null;
+
+    const rx = Math.min(nRods - 1, Math.max(0, Math.floor(((mx - ox) / size) * nRods)));
+    // y=0 na base (mesma convenção do mapa 2D)
+    const rowFromTop = Math.min(nRods - 1, Math.max(0, Math.floor(((my - oy) / size) * nRods)));
+    const ry = nRods - 1 - rowFromTop;
+    return { ry, rx };
+  }
+
+  function renderPinMapEditor() {
+    if (!pinMapCanvas) return;
+    const nRods = getEditorNRods();
+    const nTot = nRods * nRods;
+    const nGt = getGuideTubeListSorted().length;
+    const nFuel = nTot - nGt;
+    pinMapSummary.textContent = `${nFuel} varetas · ${nGt} tubos (${nRods}×${nRods})`;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssSize = Math.max(160, Math.min(288, Math.floor(pinMapCanvas.clientWidth || 276)));
+    if (pinMapCanvas.width !== Math.floor(cssSize * dpr) || pinMapCanvas.height !== Math.floor(cssSize * dpr)) {
+      pinMapCanvas.width = Math.floor(cssSize * dpr);
+      pinMapCanvas.height = Math.floor(cssSize * dpr);
+    }
+    const ctx = pinMapCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssSize, cssSize);
+
+    const pad = 6;
+    const size = cssSize - 2 * pad;
+    const cell = size / nRods;
+
+    // Fundo da grade
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(pad, pad, size, size);
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pad, pad, size, size);
+
+    const rFuel = Math.max(2.2, cell * 0.34);
+    const rGt = Math.max(2.6, cell * 0.41);
+
+    for (let ry = 0; ry < nRods; ry++) {
+      for (let rx = 0; rx < nRods; rx++) {
+        const cx = pad + (rx + 0.5) * cell;
+        const cy = pad + (nRods - 1 - ry + 0.5) * cell;
+        const isGt = appState.guideTubeSet.has(gtKey(ry, rx));
+        const isHover =
+          appState.pinMapHover &&
+          appState.pinMapHover.ry === ry &&
+          appState.pinMapHover.rx === rx;
+
+        if (isHover) {
+          ctx.fillStyle = "rgba(29, 78, 216, 0.14)";
+          ctx.fillRect(pad + rx * cell, pad + (nRods - 1 - ry) * cell, cell, cell);
+        }
+
+        if (isGt) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, rGt, 0, Math.PI * 2);
+          ctx.fillStyle = "#e0f2fe";
+          ctx.fill();
+          ctx.strokeStyle = "#0284c7";
+          ctx.lineWidth = Math.max(1.2, cell * 0.11);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(cx, cy, rFuel, 0, Math.PI * 2);
+          ctx.fillStyle = "#475569";
+          ctx.fill();
+          ctx.strokeStyle = "#1e293b";
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  function updateFormVisibility(mode) {
+    const isBundle = mode === "bundle";
+    const isS1 = mode === "psbt_s1";
+    const isB5 = mode === "psbt_b5";
+
+    document.querySelectorAll("[data-bundle-only]").forEach((el) => {
+      el.classList.toggle("hidden", !isBundle);
+      el.querySelectorAll("input, select").forEach((inp) => {
+        inp.disabled = !isBundle;
+      });
+    });
+
+    document.querySelectorAll("[data-psbt-power]").forEach((el) => {
+      el.classList.toggle("hidden", !(isS1 || isB5));
+      el.querySelectorAll("input").forEach((inp) => {
+        inp.disabled = !(isS1 || isB5);
+      });
+    });
+
+    const fuelRow = $("solve-fuel-row");
+    const fuelChk = $("solve_fuel");
+    fuelRow.classList.toggle("hidden", isS1);
+    fuelChk.disabled = isS1;
+    if (isS1) fuelChk.checked = false;
+
+    updateTwoPhaseControls();
+    updateBoundaryConditionControls();
+    updateRadialProfileControls(true);
+  }
+
+  function updateTwoPhaseControls() {
+    const isTwoPhase = $("two_phase").value === "true";
+    $("void_model").disabled = !isTwoPhase;
+    $("subcooled_boiling").disabled = !isTwoPhase;
+  }
+
+  function bindEvents() {
+    presetSelect.addEventListener("change", () => applyPreset(presetSelect.value));
+    $("two_phase").addEventListener("change", updateTwoPhaseControls);
+    if ($("boundary_condition")) {
+      $("boundary_condition").addEventListener("change", updateBoundaryConditionControls);
+    }
+    if ($("radial_profile")) {
+      $("radial_profile").addEventListener("change", () => updateRadialProfileControls(true));
+    }
+    if ($("custom-power-uniform-btn")) {
+      $("custom-power-uniform-btn").addEventListener("click", () => fillCustomPowerMatrix("uniform"));
+    }
+    if ($("custom-power-cosine-btn")) {
+      $("custom-power-cosine-btn").addEventListener("click", () => fillCustomPowerMatrix("cosine"));
+    }
+    if ($("custom-power-norm-btn")) {
+      $("custom-power-norm-btn").addEventListener("click", () => {
+        try {
+          const nRods = getEditorNRods();
+          const mat = parseCustomPowerMatrix(nRods);
+          let sum = 0;
+          let count = 0;
+          for (let ry = 0; ry < nRods; ry++) {
+            for (let rx = 0; rx < nRods; rx++) {
+              if (appState.guideTubeSet.has(gtKey(ry, rx))) {
+                mat[ry][rx] = 0.0;
+              } else {
+                sum += mat[ry][rx];
+                count += 1;
+              }
+            }
+          }
+          const mean = count > 0 ? sum / count : 1.0;
+          if (mean > 0) {
+            for (let ry = 0; ry < nRods; ry++) {
+              for (let rx = 0; rx < nRods; rx++) mat[ry][rx] /= mean;
+            }
+          }
+          $("radial_power_matrix").value = formatPowerMatrix(mat);
+          showError("");
+        } catch (err) {
+          showError(err.message);
+        }
+      });
+    }
+    gtArrangementSel.addEventListener("change", applyGuideTubeArrangementChange);
+    $("n_rods").addEventListener("change", () => {
+      handleNRodsChange();
+      updateRadialProfileControls(true);
+    });
+    $("n_rods").addEventListener("input", () => {
+      handleNRodsChange();
+      updateRadialProfileControls(true);
+    });
+
+    pinMapClearBtn.addEventListener("click", () => {
+      appState.guideTubeSet.clear();
+      gtArrangementSel.value = "none";
+      renderPinMapEditor();
+    });
+
+    pinMapCanvas.addEventListener("mousemove", (ev) => {
+      const cell = pinCellFromEvent(ev);
+      appState.pinMapHover = cell;
+      if (cell) {
+        const isGt = appState.guideTubeSet.has(gtKey(cell.ry, cell.rx));
+        pinMapHoverEl.textContent = `(${cell.ry}, ${cell.rx}) · ${isGt ? "Tubo Guia" : "Vareta"}`;
+      } else {
+        pinMapHoverEl.textContent = "Clique para alternar";
+      }
+      renderPinMapEditor();
+    });
+
+    pinMapCanvas.addEventListener("mouseleave", () => {
+      appState.pinMapHover = null;
+      pinMapHoverEl.textContent = "Clique para alternar";
+      renderPinMapEditor();
+    });
+
+    pinMapCanvas.addEventListener("click", (ev) => {
+      const cell = pinCellFromEvent(ev);
+      if (!cell) return;
+      const nRods = getEditorNRods();
+      const sym = pinMapSymmetrySel.value || "1x";
+      const currentlyGt = appState.guideTubeSet.has(gtKey(cell.ry, cell.rx));
+      const targets = symmetricCoords(cell.ry, cell.rx, nRods, sym);
+      for (const [ry, rx] of targets) {
+        const k = gtKey(ry, rx);
+        if (currentlyGt) appState.guideTubeSet.delete(k);
+        else appState.guideTubeSet.add(k);
+      }
+      gtArrangementSel.value = appState.guideTubeSet.size > 0 ? "custom" : "none";
+      renderPinMapEditor();
+    });
+
+    // Sincroniza wall_distance quando usuário altera pitch em modo livre (ou simetria P/2)
+    $("pitch_mm").addEventListener("change", () => {
+      const p = parseFloat($("pitch_mm").value);
+      const wd = parseFloat($("wall_distance_mm").value);
+      const rd = parseFloat($("rod_diameter_mm").value);
+      if ($("boundary_condition") && $("boundary_condition").value === "symmetry") {
+        if (Number.isFinite(p) && p > 0) $("wall_distance_mm").value = (0.5 * p).toFixed(2);
+        return;
+      }
+      if (Number.isFinite(p) && Number.isFinite(rd) && wd <= 0.5 * rd) {
+        $("wall_distance_mm").value = (0.5 * p).toFixed(2);
+      }
+    });
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      await runSimulation();
+    });
+
+    // Menu de seleção de visualização (select + pills sincronizados)
+    viewSelect.addEventListener("change", () => setActiveView(viewSelect.value));
+    pills.forEach((btn) => {
+      btn.addEventListener("click", () => setActiveView(btn.dataset.view));
+    });
+
+    // Controles do Mapa 2D
+    mapFieldSel.addEventListener("change", () => {
+      appState.mapField = mapFieldSel.value;
+      renderActiveView();
+    });
+    mapCmapSel.addEventListener("change", () => {
+      appState.mapCmap = mapCmapSel.value;
+      renderActiveView();
+    });
+    mapGlobalScaleChk.addEventListener("change", () => {
+      appState.mapGlobalScale = mapGlobalScaleChk.checked;
+      renderActiveView();
+    });
+    zSlider.addEventListener("input", () => {
+      setAxialIndex(parseInt(zSlider.value, 10));
+    });
+    zPlayBtn.addEventListener("click", toggleAxialPlay);
+
+    // Controles dos Perfis Axiais
+    axialFieldSel.addEventListener("change", () => {
+      appState.axialField = axialFieldSel.value;
+      renderActiveView();
+    });
+    axialChannelSel.addEventListener("change", () => {
+      appState.selectedChannel = parseInt(axialChannelSel.value, 10);
+      renderActiveView();
+    });
+    axialExtremaChk.addEventListener("change", () => {
+      appState.axialShowExtrema = axialExtremaChk.checked;
+      renderActiveView();
+    });
+
+    // Controles do Perfil Radial
+    radialRodSel.addEventListener("change", () => {
+      appState.selectedRod = parseInt(radialRodSel.value, 10);
+      renderActiveView();
+    });
+    radialZSlider.addEventListener("input", () => {
+      setAxialIndex(parseInt(radialZSlider.value, 10));
+    });
+
+    // Exportação VTK
+    exportVtkBtn.addEventListener("click", exportVtk);
+
+    // Aba Otimização & Dakota
+    if (optAddVarBtn) optAddVarBtn.addEventListener("click", () => addOptimizationVarRow());
+    if (optRunBtn) optRunBtn.addEventListener("click", startOptimizationStudy);
+    if (optCancelBtn) optCancelBtn.addEventListener("click", cancelOptimizationStudy);
+    if (optExportBtn) optExportBtn.addEventListener("click", exportDakotaDeckFromGui);
+    if (optCanvas) {
+      optCanvas.addEventListener("mousemove", handleOptMouseMove);
+      optCanvas.addEventListener("mouseleave", () => optTooltip && optTooltip.classList.add("hidden"));
+    }
+    if (optObjectiveSel && optSenseSel) {
+      optObjectiveSel.addEventListener("change", () => {
+        const v = optObjectiveSel.value;
+        optSenseSel.value = v === "min_dnbr" || v === "pec_index" ? "maximize" : "minimize";
+      });
+    }
+
+    // Interações nos canvases
+    mapCanvas.addEventListener("mousemove", handleMapMouseMove);
+    mapCanvas.addEventListener("mouseleave", () => mapTooltip.classList.add("hidden"));
+    mapCanvas.addEventListener("click", handleMapClick);
+
+    axialCanvas.addEventListener("mousemove", handleAxialMouseMove);
+    axialCanvas.addEventListener("mouseleave", () => axialTooltip.classList.add("hidden"));
+
+    radialCanvas.addEventListener("mousemove", handleRadialMouseMove);
+    radialCanvas.addEventListener("mouseleave", () => radialTooltip.classList.add("hidden"));
+
+    window.addEventListener("resize", () => {
+      if (appState.result) renderActiveView();
+    });
+  }
+
+  function setActiveView(viewId) {
+    stopAxialPlay();
+    appState.activeView = viewId;
+    viewSelect.value = viewId;
+    pills.forEach((p) => p.classList.toggle("active", p.dataset.view === viewId));
+
+    ["map2d", "axial", "radial", "data", "opt"].forEach((id) => {
+      const el = $(`view-${id}`);
+      if (!el) return;
+      if (id === "opt") {
+        el.classList.toggle("hidden", viewId !== "opt");
+      } else {
+        el.classList.toggle("hidden", !appState.result || id !== viewId);
+      }
+    });
+    if (viewId === "opt") {
+      emptyState.classList.add("hidden");
+      requestAnimationFrame(() => renderOptChart());
+      return;
+    }
+
+    if (appState.result) {
+      requestAnimationFrame(() => renderActiveView());
+    }
+  }
+
+  function setAxialIndex(idx) {
+    if (!appState.result) return;
+    const maxIdx = appState.result.meta.n_z - 1;
+    const clamped = Math.max(0, Math.min(maxIdx, idx));
+    appState.zIndex = clamped;
+    zSlider.value = String(clamped);
+    radialZSlider.value = String(clamped);
+    const zVal = appState.result.geometry.z_mid[clamped];
+    const txt = `z = ${zVal.toFixed(3)} m (#${clamped + 1}/${maxIdx + 1})`;
+    zReadout.textContent = txt;
+    radialZReadout.textContent = txt;
+    renderActiveView();
+  }
+
+  function toggleAxialPlay() {
+    if (appState.playTimer) {
+      stopAxialPlay();
+      return;
+    }
+    if (!appState.result) return;
+    zPlayBtn.textContent = "⏸";
+    appState.playTimer = window.setInterval(() => {
+      const next = (appState.zIndex + 1) % appState.result.meta.n_z;
+      setAxialIndex(next);
+    }, 180);
+  }
+
+  function stopAxialPlay() {
+    if (appState.playTimer) {
+      window.clearInterval(appState.playTimer);
+      appState.playTimer = null;
+      zPlayBtn.textContent = "▶";
+    }
+  }
+
+  function showError(msg) {
+    if (!msg) {
+      errorBanner.classList.add("hidden");
+      errorBanner.textContent = "";
+      return;
+    }
+    errorBanner.textContent = msg;
+    errorBanner.classList.remove("hidden");
+  }
+
+  // ==================== EXECUÇÃO DA SIMULAÇÃO ====================
+  function collectFormPayload() {
+    const preset = appState.presets.find((p) => p.id === presetSelect.value);
+    const mode = preset ? preset.mode : "bundle";
+    const payload = {
+      preset: presetSelect.value,
+      n_z: parseInt($("n_z").value, 10),
+      pressure_mpa: parseFloat($("pressure_mpa").value),
+      mass_flux: parseFloat($("mass_flux").value),
+      t_inlet_c: parseFloat($("t_inlet_c").value),
+      fluid_source: $("fluid_source").value,
+      two_phase: $("two_phase").value === "true",
+      void_model: $("void_model").value,
+      subcooled_boiling: $("subcooled_boiling").checked,
+      solve_fuel: $("solve_fuel").checked,
+      beta_mixing: parseFloat($("beta_mixing").value),
+      max_outer_iter: parseInt($("max_outer_iter").value, 10),
+      relax_axial_flow: parseFloat($("relax_axial_flow").value),
+      relax_crossflow: parseFloat($("relax_crossflow").value),
+      relax_pressure: parseFloat($("relax_pressure").value),
+      h_gap: parseFloat($("h_gap").value),
+      n_fuel_rings: parseInt($("n_fuel_rings").value, 10),
+      n_clad_rings: parseInt($("n_clad_rings").value, 10),
+      grid_loss_model: $("grid_loss_model") ? $("grid_loss_model").value : "direct",
+      vane_pattern: $("vane_pattern") ? $("vane_pattern").value : "checkerboard_swirl",
+      vane_crossflow_mode: $("vane_crossflow_mode") ? $("vane_crossflow_mode").value : "momentum",
+      decay_superposition: $("decay_superposition") ? $("decay_superposition").value : "max",
+    };
+
+    if (mode === "bundle") {
+      payload.n_rods = parseInt($("n_rods").value, 10);
+      payload.pitch_mm = parseFloat($("pitch_mm").value);
+      payload.rod_diameter_mm = parseFloat($("rod_diameter_mm").value);
+      const rawGtD = gtDiameterInput.value.trim();
+      payload.guide_tube_diameter_mm = rawGtD === "" ? null : parseFloat(rawGtD);
+      payload.guide_tube_arrangement = gtArrangementSel.value || "none";
+      payload.guide_tube_positions = getGuideTubeListSorted();
+      payload.wall_distance_mm = parseFloat($("wall_distance_mm").value);
+      payload.boundary_condition = $("boundary_condition") ? $("boundary_condition").value : "wall";
+      payload.height_m = parseFloat($("height_m").value);
+      payload.k_grid_mid = parseFloat($("k_grid_mid").value);
+      payload.spacer_grid_preset = $("spacer_grid_preset") ? $("spacer_grid_preset").value : "legacy_mid";
+      payload.q_rod_kw_m = parseFloat($("q_rod_kw_m").value);
+      payload.hot_rod_factor = parseFloat($("hot_rod_factor").value);
+      payload.radial_profile = $("radial_profile") ? $("radial_profile").value : "uniform";
+      payload.radial_peaking_factor = $("radial_peaking_factor")
+        ? parseFloat($("radial_peaking_factor").value)
+        : 1.3;
+      if (payload.radial_profile === "custom") {
+        payload.radial_power_map = parseCustomPowerMatrix(payload.n_rods);
+      } else {
+        payload.radial_power_map = null;
+      }
+      payload.axial_profile = $("axial_profile").value;
+    } else {
+      payload.total_power_kw = parseFloat($("total_power_kw").value);
+    }
+    return payload;
+  }
+
+  async function runSimulation() {
+    stopAxialPlay();
+    showError("");
+    vtkLinks.classList.add("hidden");
+    vtkLinks.innerHTML = "";
+
+    runBtn.disabled = true;
+    runSpinner.classList.remove("hidden");
+    runBtnLabel.textContent = "Calculando...";
+    statusLine.textContent = "Executando solver SIMPLE (Numba)...";
+
+    try {
+      const payload = collectFormPayload();
+      const resp = await fetch("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `Erro HTTP ${resp.status}`);
+      }
+
+      appState.result = data;
+      onSimulationComplete(data);
+      statusLine.textContent =
+        `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
+        `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+    } catch (err) {
+      showError(err.message);
+      statusLine.textContent = "Falha na simulação.";
+    } finally {
+      runBtn.disabled = false;
+      runSpinner.classList.add("hidden");
+      runBtnLabel.textContent = "Executar Simulação";
+    }
+  }
+
+  async function exportVtk() {
+    if (!appState.result) return;
+    exportVtkBtn.disabled = true;
+    exportVtkBtn.textContent = "Exportando...";
+    showError("");
+    try {
+      const resp = await fetch("/api/export-vtk", { method: "POST", body: "{}" });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Falha ao exportar VTK.");
+
+      vtkLinks.innerHTML = "";
+      for (const f of data.files || []) {
+        const a = document.createElement("a");
+        a.href = f.download_url;
+        a.download = f.filename;
+        a.textContent = `⬇ ${f.filename}`;
+        a.title = `Salvo em ${f.path}`;
+        vtkLinks.appendChild(a);
+      }
+      vtkLinks.classList.remove("hidden");
+      statusLine.textContent = `VTK exportado em ${data.output_dir}`;
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      exportVtkBtn.disabled = !appState.result.meta.can_export_vtk;
+      exportVtkBtn.textContent = "Exportar VTK (.vtu)";
+    }
+  }
+
+  function onSimulationComplete(data) {
+    emptyState.classList.add("hidden");
+    exportVtkBtn.disabled = !data.meta.can_export_vtk;
+
+    // Atualiza KPIs
+    const s = data.summary;
+    $("kpi-conv").textContent = `${s.iterations} iters`;
+    $("kpi-conv-sub").textContent = `res_P=${s.res_pressure.toExponential(1)} · res_H=${s.res_enthalpy.toExponential(1)}`;
+
+    $("kpi-tout").textContent = `${s.t_outlet_max_K.toFixed(2)} K`;
+    $("kpi-tout-sub").textContent = `${(s.t_outlet_max_K - 273.15).toFixed(1)} °C (T_sat=${(s.t_sat_K - 273.15).toFixed(1)} °C)`;
+
+    $("kpi-void").textContent = `${(s.max_void * 100).toFixed(2)} %`;
+    $("kpi-void-sub").textContent = data.meta.two_phase
+      ? `α = ${s.max_void.toFixed(4)} (${data.meta.void_model})`
+      : "Modo monofásico";
+
+    const dnbrEl = $("kpi-dnbr");
+    if (s.min_dnbr !== null && s.min_dnbr !== undefined) {
+      dnbrEl.textContent = s.min_dnbr.toFixed(3);
+      dnbrEl.className = `kpi-value ${s.min_dnbr < 1.3 ? "warn" : "ok"}`;
+      $("kpi-dnbr-sub").textContent = `Canal quente #${s.hot_channel}`;
+    } else {
+      dnbrEl.textContent = "—";
+      dnbrEl.className = "kpi-value";
+      $("kpi-dnbr-sub").textContent = "Habilite modo bifásico";
+    }
+
+    const fdhEl = $("kpi-fdh");
+    if (fdhEl && s.f_delta_h !== undefined && s.f_delta_h !== null) {
+      fdhEl.textContent = s.f_delta_h.toFixed(3);
+      fdhEl.className = `kpi-value ${s.f_delta_h > 1.65 ? "warn" : "ok"}`;
+      $("kpi-fdh-sub").textContent = `Ch #${s.f_delta_h_channel} · F_Q=${s.f_q.toFixed(3)}`;
+    }
+
+    if (s.max_t_fuel_centerline_K !== null) {
+      $("kpi-fuel-label").innerHTML = "T<sub>centro</sub> UO₂ Máx.";
+      $("kpi-fuel").textContent = `${s.max_t_fuel_centerline_K.toFixed(1)} K`;
+      $("kpi-fuel-sub").textContent = `T_clad=${s.max_t_clad_outer_K.toFixed(1)} K · T_Dop=${s.max_t_fuel_doppler_K.toFixed(0)} K`;
+    } else {
+      $("kpi-fuel-label").textContent = "Queda de Pressão ΔP";
+      $("kpi-fuel").textContent = `${s.delta_p_kPa.toFixed(2)} kPa`;
+      $("kpi-fuel-sub").textContent = `Potência total: ${s.total_power_kW.toFixed(1)} kW`;
+    }
+
+    const consOk = s.mass_conservation_rel_err < 1e-11 && s.energy_conservation_rel_err < 1e-10;
+    const consEl = $("kpi-cons");
+    consEl.textContent = consOk ? "EXATA ✓" : "ATENÇÃO";
+    consEl.className = `kpi-value ${consOk ? "ok" : "warn"}`;
+    $("kpi-cons-sub").textContent =
+      `Δm=${s.mass_conservation_rel_err.toExponential(1)} · ΔE=${s.energy_conservation_rel_err.toExponential(1)}`;
+
+    // Banner PSBT
+    if (data.benchmark) {
+      const b = data.benchmark;
+      const sign = b.abs_error >= 0 ? "+" : "";
+      benchmarkBanner.innerHTML =
+        `<strong>Validação ${b.label}:</strong> ` +
+        `<span>z<sub>meas</sub> = ${b.z_meas_m.toFixed(3)} m</span> · ` +
+        `<span>α<sub>sim</sub> = <strong>${b.alpha_sim.toFixed(4)}</strong></span> · ` +
+        `<span>α<sub>exp</sub> = <strong>${b.alpha_exp.toFixed(4)}</strong></span> · ` +
+        `<span>Erro = <strong>${sign}${b.abs_error.toFixed(4)}</strong></span>`;
+      benchmarkBanner.classList.remove("hidden");
+    } else {
+      benchmarkBanner.classList.add("hidden");
+    }
+
+    // Popula seletores de variáveis
+    populateFieldSelectors(data);
+
+    // Seletores de canal, vareta e elevação axial
+    appState.selectedChannel = s.hot_channel;
+    appState.selectedRod = s.hot_rod || 0;
+    zSlider.max = String(data.meta.n_z - 1);
+    radialZSlider.max = String(data.meta.n_z - 1);
+
+    // Escolhe elevação inicial interessante (topo para mapa 2D ou pico de potência)
+    appState.zIndex = data.meta.n_z - 1;
+    zSlider.value = String(appState.zIndex);
+    radialZSlider.value = String(Math.floor(data.meta.n_z / 2));
+
+    populateChannelAndRodSelectors(data);
+    populateDataView(data);
+    setAxialIndex(appState.zIndex);
+    setActiveView(appState.activeView);
+  }
+
+  function populateFieldSelectors(data) {
+    const hasFuel = Boolean(data.fuel);
+
+    const prevMap = appState.mapField;
+    mapFieldSel.innerHTML = "";
+    for (const f of MAP_FIELDS) {
+      if (f.fuelOnly && !hasFuel) continue;
+      if (!(f.key in data.fields_cell)) continue;
+      const opt = document.createElement("option");
+      opt.value = f.key;
+      opt.textContent = `${f.label} [${f.unit}]`;
+      mapFieldSel.appendChild(opt);
+    }
+    if ([...mapFieldSel.options].some((o) => o.value === prevMap)) {
+      mapFieldSel.value = prevMap;
+    } else {
+      appState.mapField = mapFieldSel.options[0]?.value || "temperature_K";
+      mapFieldSel.value = appState.mapField;
+    }
+
+    const prevAxial = appState.axialField;
+    axialFieldSel.innerHTML = "";
+    for (const f of AXIAL_FIELDS) {
+      if (f.fuelOnly && !hasFuel) continue;
+      const opt = document.createElement("option");
+      opt.value = f.key;
+      opt.textContent = f.label;
+      axialFieldSel.appendChild(opt);
+    }
+    if ([...axialFieldSel.options].some((o) => o.value === prevAxial)) {
+      axialFieldSel.value = prevAxial;
+    } else {
+      appState.axialField = axialFieldSel.options[0]?.value || "temperature_K";
+      axialFieldSel.value = appState.axialField;
+    }
+  }
+
+  function populateChannelAndRodSelectors(data) {
+    axialChannelSel.innerHTML = "";
+    const typesPt = { corner: "Canto", edge: "Borda", interior: "Interno", single: "Central S1" };
+    for (let ch = 0; ch < data.meta.n_ch; ch++) {
+      const opt = document.createElement("option");
+      opt.value = String(ch);
+      const tLabel = typesPt[data.geometry.channel_types[ch]] || "";
+      const tag = ch === data.summary.hot_channel ? " ★ Quente" : "";
+      opt.textContent = `Subcanal #${ch} (${tLabel})${tag}`;
+      axialChannelSel.appendChild(opt);
+    }
+    axialChannelSel.value = String(appState.selectedChannel);
+
+    radialRodSel.innerHTML = "";
+    if (data.fuel) {
+      const nSide = data.fuel.n_rods_side;
+      const pinTypes = data.fuel.pin_types || data.geometry.pin_types || [];
+      for (let r = 0; r < data.fuel.n_rods_tot; r++) {
+        const ry = Math.floor(r / nSide);
+        const rx = r % nSide;
+        const isGt = pinTypes[r] === "guide_tube";
+        const opt = document.createElement("option");
+        opt.value = String(r);
+        if (isGt) {
+          opt.textContent = `Tubo Guia #${r} (rx=${rx}, ry=${ry})`;
+        } else {
+          const tag = r === data.fuel.hot_rod ? " ★ Pico" : "";
+          opt.textContent = `Vareta #${r} (rx=${rx}, ry=${ry})${tag}`;
+        }
+        radialRodSel.appendChild(opt);
+      }
+      radialRodSel.value = String(appState.selectedRod);
+    }
+  }
+
+  // ==================== DISPATCHER DE RENDERIZAÇÃO ====================
+  function renderActiveView() {
+    if (!appState.result) return;
+    if (appState.activeView === "map2d") {
+      renderMap2D();
+      renderInspector();
+    } else if (appState.activeView === "axial") {
+      renderAxialChart();
+    } else if (appState.activeView === "radial") {
+      renderRadialChart();
+    } else if (appState.activeView === "data") {
+      highlightSelectedTableRow();
+    } else if (appState.activeView === "opt") {
+      renderOptChart();
+    }
+  }
+
+  // Utilitário de Canvas HiDPI
+  function prepCanvas(canvas) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const w = Math.max(200, Math.floor(rect.width - 20));
+    const h = Math.max(200, Math.floor(rect.height - 20));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  // ==================== VIEW 1: MAPA 2D TRANSVERSAL ====================
+  function renderMap2D() {
+    const data = appState.result;
+    const { ctx, w, h } = prepCanvas(mapCanvas);
+
+    const fieldKey = appState.mapField;
+    const fieldMeta = MAP_FIELDS.find((f) => f.key === fieldKey) || MAP_FIELDS[0];
+    const fieldArr = data.fields_cell[fieldKey];
+    const zIdx = appState.zIndex;
+    const sliceVals = fieldArr[zIdx];
+
+    // Calcula faixa min/max
+    let vmin = Infinity;
+    let vmax = -Infinity;
+    const scanArr = appState.mapGlobalScale ? fieldArr : [sliceVals];
+    for (const row of scanArr) {
+      for (const v of row) {
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          if (v < vmin) vmin = v;
+          if (v > vmax) vmax = v;
+        }
+      }
+    }
+    if (!Number.isFinite(vmin)) {
+      vmin = 0;
+      vmax = 1;
+    }
+    if (Math.abs(vmax - vmin) < 1e-12) {
+      vmax = vmin + 1e-6;
+    }
+
+    // Geometria em tela (deixa espaço à direita para barra de cores)
+    const padLeft = 48;
+    const padTop = 36;
+    const padBottom = 38;
+    const padRight = 96;
+    const plotW = Math.max(100, w - padLeft - padRight);
+    const plotH = Math.max(100, h - padTop - padBottom);
+    const squareSize = Math.min(plotW, plotH);
+    const ox = padLeft + (plotW - squareSize) * 0.5;
+    const oy = padTop + (plotH - squareSize) * 0.5;
+
+    const edges = data.geometry.edges_m;
+    const domainLen = edges[edges.length - 1];
+    const scale = squareSize / domainLen;
+
+    const toScreenX = (xm) => ox + xm * scale;
+    const toScreenY = (ym) => oy + squareSize - ym * scale;
+
+    // Título superior
+    ctx.fillStyle = "#152232";
+    ctx.font = "600 13px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `${fieldMeta.label} [${fieldMeta.unit}] — z = ${data.geometry.z_mid[zIdx].toFixed(3)} m`,
+      ox,
+      20
+    );
+
+    if (data.meta.n_guide_tubes > 0) {
+      ctx.font = "600 11px 'Segoe UI', sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#0369a1";
+      ctx.fillText(
+        `Varetas: ${data.meta.n_fuel_rods} · Tubos Guias (azul): ${data.meta.n_guide_tubes}`,
+        ox + squareSize,
+        20
+      );
+    }
+
+    const nSide = data.meta.n_side;
+    const cellsHit = [];
+    const labelQueue = [];
+    const baseGridLineW = nSide > 10 ? 0.55 : 1.0;
+
+    // Desenha subcanais
+    for (let iy = 0; iy < nSide; iy++) {
+      for (let ix = 0; ix < nSide; ix++) {
+        const ch = iy * nSide + ix;
+        const x0 = toScreenX(edges[ix]);
+        const x1 = toScreenX(edges[ix + 1]);
+        const yBottom = toScreenY(edges[iy]);
+        const yTop = toScreenY(edges[iy + 1]);
+        const cw = x1 - x0;
+        const chPx = yBottom - yTop;
+
+        const val = sliceVals[ch];
+        let fillCss = "#e2e8f0";
+        let textColor = "#0f172a";
+        if (val !== null && val !== undefined && Number.isFinite(val)) {
+          const t = (val - vmin) / (vmax - vmin);
+          const col = sampleColormap(appState.mapCmap, t);
+          fillCss = col.css;
+          textColor = luminance(col.r, col.g, col.b) < 140 ? "#ffffff" : "#0f172a";
+        }
+
+        ctx.fillStyle = fillCss;
+        ctx.fillRect(x0, yTop, cw, chPx);
+
+        ctx.strokeStyle = ch === appState.selectedChannel ? "#0f172a" : "rgba(15,23,42,0.32)";
+        ctx.lineWidth = ch === appState.selectedChannel ? 2.4 : baseGridLineW;
+        ctx.strokeRect(x0, yTop, cw, chPx);
+
+        labelQueue.push({
+          ch,
+          ix,
+          iy,
+          type: data.geometry.channel_types[ch],
+          x0,
+          yTop,
+          yBottom,
+          cw,
+          chPx,
+          val,
+          textColor,
+        });
+
+        cellsHit.push({ ch, x0, y0: yTop, x1, y1: yBottom, val });
+      }
+    }
+
+    // Desenha varetas combustíveis e tubos guias (ou quartos de vareta no caso PSBT S1)
+    const rPxDefault = data.geometry.rod_radius_m * scale;
+    const pinTypes = data.geometry.pin_types || [];
+    const pinRadii = data.geometry.pin_radii_m || [];
+    const rodsHit = [];
+
+    if (data.meta.mode === "psbt_s1") {
+      // Recorte visual dos 4 quartos de vareta nos cantos do subcanal S1
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox, oy, squareSize, squareSize);
+      ctx.clip();
+      const corners = [
+        [ox, oy],
+        [ox + squareSize, oy],
+        [ox, oy + squareSize],
+        [ox + squareSize, oy + squareSize],
+      ];
+      for (const [cx, cy] of corners) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, rPxDefault, 0, Math.PI * 2);
+        ctx.fillStyle = "#334155";
+        ctx.fill();
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      const centers = data.geometry.rod_centers_m;
+      const pinStrokeW = nSide > 10 ? 0.9 : 1.5;
+      for (let r = 0; r < centers.length; r++) {
+        const cx = toScreenX(centers[r][0]);
+        const cy = toScreenY(centers[r][1]);
+        const isGt = pinTypes[r] === "guide_tube";
+        const rPx = pinRadii[r] ? pinRadii[r] * scale : rPxDefault;
+        const isSelRod = data.fuel && r === appState.selectedRod;
+
+        if (isGt) {
+          // Tubo guia: anel metálico azul/ciano com núcleo de água (não aquecido)
+          ctx.beginPath();
+          ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+          ctx.fillStyle = isSelRod ? "#0369a1" : "#0284c7";
+          ctx.fill();
+          ctx.strokeStyle = isSelRod ? "#fde047" : "#f8fafc";
+          ctx.lineWidth = isSelRod ? 2.2 : pinStrokeW;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, rPx * 0.68, 0, Math.PI * 2);
+          ctx.fillStyle = "#e0f2fe";
+          ctx.fill();
+
+          if (rPx >= 10) {
+            ctx.fillStyle = "#0369a1";
+            ctx.font = "700 8.5px 'Cascadia Code', monospace";
+            ctx.textAlign = "center";
+            ctx.fillText("GT", cx, cy + 3);
+          }
+        } else {
+          ctx.beginPath();
+          ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+          ctx.fillStyle = isSelRod ? "#1e293b" : "#334155";
+          ctx.fill();
+          ctx.strokeStyle = isSelRod ? "#38bdf8" : "#f8fafc";
+          ctx.lineWidth = isSelRod ? 2.2 : pinStrokeW;
+          ctx.stroke();
+
+          // Núcleo de UO2 interno
+          ctx.beginPath();
+          ctx.arc(cx, cy, rPx * 0.72, 0, Math.PI * 2);
+          ctx.fillStyle = isSelRod ? "#fb923c" : "#64748b";
+          ctx.fill();
+
+          if (rPx >= 11) {
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "700 9.5px 'Cascadia Code', monospace";
+            ctx.textAlign = "center";
+            ctx.fillText(`R${r}`, cx, cy + 3);
+          }
+        }
+
+        rodsHit.push({ rod: r, cx, cy, rPx, isGt });
+      }
+    }
+
+    // Desenha rótulos dos subcanais posicionados nas áreas livres (sem sobrepor varetas)
+    for (const lbl of labelQueue) {
+      const { ch, ix, iy, type, x0, yTop, yBottom, cw, chPx, val, textColor } = lbl;
+      const valStr = val === null ? "∞" : val.toFixed(fieldMeta.digits);
+
+      if (type === "corner") {
+        // Canto: coloca apenas #ch no vértice externo livre (valores completos no tooltip/inspetor)
+        if (cw >= 28 && chPx >= 28) {
+          const isLeft = ix === 0;
+          const isTop = iy === nSide - 1;
+          ctx.fillStyle = textColor;
+          ctx.font = "700 9.5px 'Cascadia Code', monospace";
+          ctx.textAlign = isLeft ? "left" : "right";
+          const tx = isLeft ? x0 + 4 : x0 + cw - 4;
+          const ty = isTop ? yTop + 12 : yBottom - 5;
+          ctx.fillText(`#${ch}`, tx, ty);
+        }
+      } else if (cw >= 42 && chPx >= 32) {
+        let tx = x0 + cw * 0.5;
+        let ty = yTop + chPx * 0.5;
+        if (type === "edge") {
+          if (ix === 0) tx = x0 + cw * 0.36;
+          else if (ix === nSide - 1) tx = x0 + cw * 0.64;
+          if (iy === 0) ty = yBottom - chPx * 0.36;
+          else if (iy === nSide - 1) ty = yTop + chPx * 0.36;
+        }
+        ctx.fillStyle = textColor;
+        ctx.textAlign = "center";
+        ctx.font = "700 10.5px 'Cascadia Code', monospace";
+        ctx.fillText(valStr, tx, ty + 4);
+        if (cw >= 52 && chPx >= 46) {
+          ctx.font = "600 9px 'Segoe UI', sans-serif";
+          ctx.globalAlpha = 0.82;
+          ctx.fillText(`#${ch}`, tx, ty - 8);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
+    // Borda externa do duto
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ox, oy, squareSize, squareSize);
+
+    // Dimensões em mm nos eixos
+    ctx.fillStyle = "#475569";
+    ctx.font = "11px 'Cascadia Code', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(`x [mm] (0 → ${(domainLen * 1e3).toFixed(1)} mm)`, ox + squareSize * 0.5, oy + squareSize + 24);
+    ctx.save();
+    ctx.translate(ox - 24, oy + squareSize * 0.5);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`y [mm]`, 0, 0);
+    ctx.restore();
+
+    // Barra de cores (Colorbar)
+    const cbX = ox + squareSize + 22;
+    const cbW = 16;
+    const cbH = squareSize;
+    const steps = 80;
+    for (let s = 0; s < steps; s++) {
+      const t = 1 - s / (steps - 1);
+      ctx.fillStyle = sampleColormap(appState.mapCmap, t).css;
+      ctx.fillRect(cbX, oy + (s / steps) * cbH, cbW, cbH / steps + 1);
+    }
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cbX, oy, cbW, cbH);
+
+    ctx.fillStyle = "#334155";
+    ctx.font = "11px 'Cascadia Code', monospace";
+    ctx.textAlign = "left";
+    const nTicks = 5;
+    for (let k = 0; k < nTicks; k++) {
+      const frac = k / (nTicks - 1);
+      const val = vmax - frac * (vmax - vmin);
+      const ty = oy + frac * cbH;
+      ctx.fillText(val.toFixed(fieldMeta.digits), cbX + cbW + 6, ty + 4);
+    }
+
+    appState.mapHitGeometry = { cellsHit, rodsHit, fieldMeta };
+  }
+
+  function handleMapMouseMove(ev) {
+    const hit = appState.mapHitGeometry;
+    if (!hit || !appState.result) return;
+    const rect = mapCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const zIdx = appState.zIndex;
+
+    // Prioriza hit em vareta / tubo guia
+    for (const r of hit.rodsHit) {
+      const dx = mx - r.cx;
+      const dy = my - r.cy;
+      if (dx * dx + dy * dy <= r.rPx * r.rPx) {
+        const fuel = appState.result.fuel;
+        const nRodsSide = appState.result.meta.n_rods;
+        const ry = Math.floor(r.rod / nRodsSide);
+        const rx = r.rod % nRodsSide;
+        let html;
+        if (r.isGt) {
+          html =
+            `<strong>Tubo Guia #${r.rod}</strong> (ry=${ry}, rx=${rx})` +
+            `<br>Não aquecido (q' = 0 kW/m)` +
+            `<br>D<sub>ext</sub>: ${(appState.result.meta.guide_tube_diameter_m * 1e3).toFixed(2)} mm`;
+          if (fuel) {
+            html += `<br>T<sub>parede</sub> ≈ T<sub>bulk</sub>: ${fuel.t_bulk_K[zIdx][r.rod].toFixed(1)} K`;
+          }
+        } else {
+          html = `<strong>Vareta R${r.rod}</strong> (ry=${ry}, rx=${rx})`;
+          if (fuel) {
+            html +=
+              `<br>q': ${fuel.linear_power_kW_m[zIdx][r.rod].toFixed(2)} kW/m` +
+              `<br>T<sub>centro</sub>: ${fuel.t_fuel_centerline_K[zIdx][r.rod].toFixed(1)} K` +
+              `<br>T<sub>Doppler</sub>: ${fuel.t_fuel_doppler_K[zIdx][r.rod].toFixed(1)} K` +
+              `<br>T<sub>clad,out</sub>: ${fuel.t_clad_outer_K[zIdx][r.rod].toFixed(1)} K`;
+          } else {
+            html += `<br>Condução 1D desabilitada`;
+          }
+        }
+        placeTooltip(mapTooltip, mx, my, rect.width, rect.height, html);
+        mapCanvas.style.cursor = "pointer";
+        return;
+      }
+    }
+
+    // Hit em subcanal
+    for (const c of hit.cellsHit) {
+      if (mx >= c.x0 && mx <= c.x1 && my >= c.y0 && my <= c.y1) {
+        const fc = appState.result.fields_cell;
+        const valStr = c.val === null ? "∞" : c.val.toFixed(hit.fieldMeta.digits);
+        const html =
+          `<strong>Subcanal #${c.ch}</strong> (${appState.result.geometry.channel_types[c.ch]})` +
+          `<br>${hit.fieldMeta.label}: <strong>${valStr} ${hit.fieldMeta.unit}</strong>` +
+          `<br>T: ${fc.temperature_K[zIdx][c.ch].toFixed(2)} K · α: ${fc.void_fraction[zIdx][c.ch].toFixed(4)}` +
+          `<br>F<sub>ΔH</sub>: ${fc.f_delta_h[zIdx][c.ch].toFixed(3)} · F<sub>Q</sub>: ${fc.f_q[zIdx][c.ch].toFixed(3)}` +
+          `<br>G: ${fc.mass_flux_kg_m2s[zIdx][c.ch].toFixed(1)} kg/(m²·s)`;
+        placeTooltip(mapTooltip, mx, my, rect.width, rect.height, html);
+        mapCanvas.style.cursor = "pointer";
+        return;
+      }
+    }
+
+    mapTooltip.classList.add("hidden");
+    mapCanvas.style.cursor = "default";
+  }
+
+  function handleMapClick(ev) {
+    const hit = appState.mapHitGeometry;
+    if (!hit || !appState.result) return;
+    const rect = mapCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+
+    for (const r of hit.rodsHit) {
+      const dx = mx - r.cx;
+      const dy = my - r.cy;
+      if (dx * dx + dy * dy <= r.rPx * r.rPx) {
+        appState.selectedRod = r.rod;
+        radialRodSel.value = String(r.rod);
+        renderMap2D();
+        renderInspector();
+        return;
+      }
+    }
+
+    for (const c of hit.cellsHit) {
+      if (mx >= c.x0 && mx <= c.x1 && my >= c.y0 && my <= c.y1) {
+        appState.selectedChannel = c.ch;
+        axialChannelSel.value = String(c.ch);
+        renderMap2D();
+        renderInspector();
+        return;
+      }
+    }
+  }
+
+  function renderInspector() {
+    const data = appState.result;
+    if (!data) return;
+    const zIdx = appState.zIndex;
+    const ch = appState.selectedChannel;
+    const fc = data.fields_cell;
+    const typesPt = { corner: "Canto", edge: "Borda", interior: "Interno", single: "Central S1" };
+
+    const dnbrVal = fc.dnbr[zIdx][ch];
+    const rows = [
+      ["Subcanal", `#${ch} (${typesPt[data.geometry.channel_types[ch]] || ""})`],
+      ["Elevação z", `${data.geometry.z_mid[zIdx].toFixed(3)} m`],
+      ["Área / D_h", `${data.geometry.area_mm2[ch].toFixed(1)} mm² / ${data.geometry.dh_mm[ch].toFixed(2)} mm`],
+      ["Temperatura", `${fc.temperature_K[zIdx][ch].toFixed(2)} K (${(fc.temperature_K[zIdx][ch] - 273.15).toFixed(1)} °C)`],
+      ["Pressão", `${fc.pressure_MPa[zIdx][ch].toFixed(4)} MPa`],
+      ["Perda ΔP acum. / local", `${fc.pressure_drop_kPa[zIdx][ch].toFixed(3)} / ${fc.pressure_drop_local_kPa[zIdx][ch].toFixed(3)} kPa`],
+      ["Coef. K acum. / local", `${fc.loss_coeff_cum[zIdx][ch].toFixed(3)} / ${fc.loss_coeff_local[zIdx][ch].toFixed(3)}`],
+      ["Entalpia", `${fc.enthalpy_kJ_kg[zIdx][ch].toFixed(2)} kJ/kg`],
+      ["Fluxo mássico G", `${fc.mass_flux_kg_m2s[zIdx][ch].toFixed(1)} kg/(m²·s)`],
+      ["Velocidade axial u", `${fc.axial_velocity_m_s[zIdx][ch].toFixed(3)} m/s`],
+      ["Densidade ρ", `${fc.density_kg_m3[zIdx][ch].toFixed(2)} kg/m³`],
+      ["Fração de vazio α", `${fc.void_fraction[zIdx][ch].toFixed(4)}`],
+      ["Título real x / x_eq", `${fc.quality_flow[zIdx][ch].toFixed(4)} / ${fc.quality_eq[zIdx][ch].toFixed(4)}`],
+      ["Potência linear", `${fc.linear_power_kW_m[zIdx][ch].toFixed(2)} kW/m`],
+      ["Fator F_ΔH(z) / F_R", `${fc.f_delta_h[zIdx][ch].toFixed(3)} / ${(data.geometry.f_radial ? data.geometry.f_radial[ch] : 0).toFixed(3)}`],
+      ["Fator F_Q(z)", `${fc.f_q[zIdx][ch].toFixed(3)}`],
+      ["DNBR (W-3)", dnbrVal === null ? "∞" : dnbrVal.toFixed(3)],
+    ];
+
+    if (data.fuel) {
+      const r = appState.selectedRod;
+      const isGt = (data.fuel.pin_types || [])[r] === "guide_tube";
+      if (isGt) {
+        rows.push(["Pino selecionado", `Tubo Guia #${r} (q'=0 kW/m)`]);
+        rows.push(["D tubo guia", `${(data.meta.guide_tube_diameter_m * 1e3).toFixed(2)} mm`]);
+        rows.push(["T parede (isotérm.)", `${data.fuel.t_bulk_K[zIdx][r].toFixed(1)} K`]);
+      } else {
+        rows.push(["Vareta selecionada", `R${r} (q'=${data.fuel.linear_power_kW_m[zIdx][r].toFixed(1)} kW/m)`]);
+        rows.push(["T centro UO₂", `${data.fuel.t_fuel_centerline_K[zIdx][r].toFixed(1)} K`]);
+        rows.push(["T Doppler", `${data.fuel.t_fuel_doppler_K[zIdx][r].toFixed(1)} K`]);
+        rows.push(["T clad externo", `${data.fuel.t_clad_outer_K[zIdx][r].toFixed(1)} K`]);
+      }
+    }
+
+    inspectorBody.innerHTML = rows
+      .map(([k, v]) => `<div class="kv-row"><span>${k}</span><strong>${v}</strong></div>`)
+      .join("");
+  }
+
+  // ==================== VIEW 2: PERFIS AXIAIS 1D ====================
+  function renderAxialChart() {
+    const data = appState.result;
+    const { ctx, w, h } = prepCanvas(axialCanvas);
+
+    const fKey = appState.axialField;
+    const fMeta = AXIAL_FIELDS.find((f) => f.key === fKey) || AXIAL_FIELDS[0];
+    const ch = appState.selectedChannel;
+
+    let zAxis = fMeta.source === "node" ? data.geometry.z_nodes : data.geometry.z_mid;
+    const series = [];
+
+    if (fMeta.source === "fuel" && data.fuel) {
+      const r = appState.selectedRod;
+      zAxis = data.geometry.z_mid;
+      series.push({
+        label: `Centro UO₂ (R${r})`,
+        color: "#dc2626",
+        width: 2.4,
+        y: data.fuel.t_fuel_centerline_K.map((row) => row[r]),
+      });
+      series.push({
+        label: `Doppler Rowlands (R${r})`,
+        color: "#ea580c",
+        width: 2.0,
+        dashed: true,
+        y: data.fuel.t_fuel_doppler_K.map((row) => row[r]),
+      });
+      series.push({
+        label: `Superfície Pastilha (R${r})`,
+        color: "#d97706",
+        width: 2.0,
+        y: data.fuel.t_fuel_surface_K.map((row) => row[r]),
+      });
+      series.push({
+        label: `Revestimento Ext. (R${r})`,
+        color: "#0284c7",
+        width: 2.0,
+        y: data.fuel.t_clad_outer_K.map((row) => row[r]),
+      });
+    } else {
+      const table = fMeta.source === "node" ? data.fields_node[fKey] : data.fields_cell[fKey];
+      const getCol = (cIdx) => table.map((row) => row[cIdx]);
+
+      series.push({
+        label: `Subcanal #${ch}`,
+        color: "#1d4ed8",
+        width: 2.6,
+        y: getCol(ch),
+      });
+
+      if (appState.axialShowExtrema && data.meta.n_ch > 1) {
+        const hot = data.summary.hot_channel;
+        const cold = data.summary.cold_channel;
+        if (hot !== ch) {
+          series.push({ label: `Canal Quente (#${hot})`, color: "#dc2626", width: 2.0, y: getCol(hot) });
+        }
+        if (cold !== ch) {
+          series.push({ label: `Canal Frio (#${cold})`, color: "#0f766e", width: 1.8, dashed: true, y: getCol(cold) });
+        }
+        const meanY = table.map((row) => {
+          const valid = row.filter((v) => v !== null && Number.isFinite(v));
+          if (valid.length === 0) return null;
+          return valid.reduce((a, b) => a + b, 0) / valid.length;
+        });
+        series.push({ label: "Média do Feixe", color: "#475569", width: 1.7, dashed: true, y: meanY });
+      }
+    }
+
+    const pad = { left: 74, right: 26, top: 44, bottom: 48 };
+    const pw = Math.max(120, w - pad.left - pad.right);
+    const ph = Math.max(120, h - pad.top - pad.bottom);
+
+    let ymin = Infinity;
+    let ymax = -Infinity;
+    for (const s of series) {
+      for (const v of s.y) {
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          if (v < ymin) ymin = v;
+          if (v > ymax) ymax = v;
+        }
+      }
+    }
+    if (fKey === "void_fraction" && data.benchmark) {
+      ymin = Math.min(ymin, data.benchmark.alpha_exp);
+      ymax = Math.max(ymax, data.benchmark.alpha_exp);
+    }
+    if (!Number.isFinite(ymin)) {
+      ymin = 0;
+      ymax = 1;
+    }
+    const span = ymax - ymin;
+    if (span < 1e-9) {
+      ymin -= 0.5;
+      ymax += 0.5;
+    } else {
+      ymin -= span * 0.06;
+      ymax += span * 0.08;
+    }
+    if (fKey === "void_fraction") ymin = Math.max(0, ymin);
+
+    const xmin = 0;
+    const xmax = data.meta.height_m;
+    const x2px = (x) => pad.left + ((x - xmin) / (xmax - xmin)) * pw;
+    const y2px = (y) => pad.top + ph - ((y - ymin) / (ymax - ymin)) * ph;
+
+    drawCartesianAxes(ctx, {
+      pad, pw, ph, xmin, xmax, ymin, ymax,
+      xLabel: "Elevação axial z [m]",
+      yLabel: fMeta.label,
+      yDigits: fMeta.digits,
+    });
+
+    // Linhas verticais das grades espaçadoras
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(100, 116, 139, 0.45)";
+    ctx.lineWidth = 1;
+    for (const zg of data.geometry.grid_elevations_m) {
+      const gx = x2px(zg);
+      ctx.beginPath();
+      ctx.moveTo(gx, pad.top);
+      ctx.lineTo(gx, pad.top + ph);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Curvas
+    for (const s of series) {
+      ctx.save();
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      if (s.dashed) ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < zAxis.length; i++) {
+        const yv = s.y[i];
+        if (yv === null || yv === undefined || !Number.isFinite(yv)) {
+          started = false;
+          continue;
+        }
+        const px = x2px(zAxis[i]);
+        const py = y2px(yv);
+        if (!started) {
+          ctx.moveTo(px, py);
+          started = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Ponto experimental PSBT quando visualizando fração de vazio
+    if (fKey === "void_fraction" && data.benchmark) {
+      const bx = x2px(data.benchmark.z_meas_m);
+      const by = y2px(data.benchmark.alpha_exp);
+      ctx.fillStyle = "#0f766e";
+      ctx.beginPath();
+      ctx.arc(bx, by, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = "#0f766e";
+      ctx.font = "700 11px 'Segoe UI', sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(`Exp PSBT (${data.benchmark.alpha_exp.toFixed(3)})`, bx - 10, by - 8);
+    }
+
+    drawLegend(ctx, series, pad.left, 18);
+    appState.axialHitGeometry = { pad, pw, ph, zAxis, series, fMeta, x2px };
+  }
+
+  function handleAxialMouseMove(ev) {
+    const hit = appState.axialHitGeometry;
+    if (!hit) return;
+    const rect = axialCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const { pad, pw, ph, zAxis, series, fMeta } = hit;
+
+    if (mx < pad.left || mx > pad.left + pw || my < pad.top || my > pad.top + ph) {
+      axialTooltip.classList.add("hidden");
+      return;
+    }
+
+    const zHover = ((mx - pad.left) / pw) * appState.result.meta.height_m;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < zAxis.length; i++) {
+      const d = Math.abs(zAxis[i] - zHover);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+
+    const lines = [`<strong>z = ${zAxis[bestIdx].toFixed(3)} m</strong>`];
+    for (const s of series) {
+      const v = s.y[bestIdx];
+      const str = v === null || v === undefined ? "∞" : v.toFixed(fMeta.digits);
+      lines.push(`<span style="color:${s.color}">●</span> ${s.label}: <strong>${str} ${fMeta.unit}</strong>`);
+    }
+    placeTooltip(axialTooltip, mx, my, rect.width, rect.height, lines.join("<br>"));
+  }
+
+  // ==================== VIEW 3: PERFIL RADIAL DA VARETA ====================
+  function renderRadialChart() {
+    const data = appState.result;
+    if (!data.fuel) {
+      radialUnavailable.innerHTML =
+        "<p>A condução radial 1D na vareta não foi calculada para este cenário " +
+        "(habilite <em>Condução radial 1D na vareta</em> no painel esquerdo para feixes com varetas).</p>";
+      radialUnavailable.classList.remove("hidden");
+      radialContent.classList.add("hidden");
+      return;
+    }
+    const fuel = data.fuel;
+    const rId = appState.selectedRod;
+    if ((fuel.pin_types || [])[rId] === "guide_tube") {
+      radialUnavailable.innerHTML =
+        `<p>O pino <strong>#${rId}</strong> é um <strong>Tubo Guia</strong> não aquecido (q' = 0 kW/m, sem pastilha de UO₂). ` +
+        `Selecione uma vareta combustível no seletor acima ou no Mapa 2D para visualizar o perfil radial de temperatura.</p>`;
+      radialUnavailable.classList.remove("hidden");
+      radialContent.classList.add("hidden");
+      return;
+    }
+    radialUnavailable.classList.add("hidden");
+    radialContent.classList.remove("hidden");
+
+    const { ctx, w, h } = prepCanvas(radialCanvas);
+    const zIdx = appState.zIndex;
+
+    const rFuel = fuel.r_fuel_mm;
+    const rCi = fuel.r_clad_inner_mm;
+    const rCo = fuel.r_clad_outer_mm;
+    const rBulk = rCo * 1.14;
+
+    const tRad = fuel.t_radial_K[zIdx][rId];
+    const tCenter = fuel.t_fuel_centerline_K[zIdx][rId];
+    const tSurf = fuel.t_fuel_surface_K[zIdx][rId];
+    const tDop = fuel.t_fuel_doppler_K[zIdx][rId];
+    const tCi = fuel.t_clad_inner_K[zIdx][rId];
+    const tCo = fuel.t_clad_outer_K[zIdx][rId];
+    const tBulk = fuel.t_bulk_K[zIdx][rId];
+
+    // Pontos contínuos (r_mm, T_K) para plotar pastilha + salto no gap + revestimento + camada limite
+    const pts = [{ r: 0, t: tCenter, tag: "Centro UO₂ (r = 0)" }];
+    for (let k = 0; k < fuel.n_fuel_rings; k++) {
+      pts.push({ r: fuel.r_nodes_mm[k], t: tRad[k], tag: `Anel UO₂ #${k + 1}` });
+    }
+    pts.push({ r: rFuel, t: tSurf, tag: "Superfície da pastilha UO₂" });
+    pts.push({ r: rCi, t: tCi, tag: "Face interna Zircaloy-4" });
+    for (let k = 0; k < fuel.n_clad_rings; k++) {
+      pts.push({
+        r: fuel.r_nodes_mm[fuel.n_fuel_rings + k],
+        t: tRad[fuel.n_fuel_rings + k],
+        tag: `Anel Zircaloy #${k + 1}`,
+      });
+    }
+    pts.push({ r: rCo, t: tCo, tag: "Face externa Zircaloy-4" });
+    pts.push({ r: rBulk, t: tBulk, tag: "Refrigerante (T_bulk)" });
+
+    const pad = { left: 74, right: 26, top: 42, bottom: 48 };
+    const pw = Math.max(120, w - pad.left - pad.right);
+    const ph = Math.max(120, h - pad.top - pad.bottom);
+
+    const ymin = Math.floor((Math.min(tBulk, tCo) - 30) / 20) * 20;
+    const ymax = Math.ceil((tCenter + 40) / 50) * 50;
+    const x2px = (r) => pad.left + (r / rBulk) * pw;
+    const y2px = (t) => pad.top + ph - ((t - ymin) / (ymax - ymin)) * ph;
+
+    // Zonas materiais sombreadas
+    const zones = [
+      { x0: 0, x1: rFuel, fill: "rgba(251, 146, 60, 0.13)", label: "Pastilha UO₂" },
+      { x0: rFuel, x1: rCi, fill: "rgba(148, 163, 184, 0.25)", label: "Gap" },
+      { x0: rCi, x1: rCo, fill: "rgba(56, 189, 248, 0.18)", label: "Zry-4" },
+      { x0: rCo, x1: rBulk, fill: "rgba(16, 185, 129, 0.12)", label: "H₂O" },
+    ];
+    for (const z of zones) {
+      const px0 = x2px(z.x0);
+      const px1 = x2px(z.x1);
+      ctx.fillStyle = z.fill;
+      ctx.fillRect(px0, pad.top, px1 - px0, ph);
+      if (px1 - px0 > 26) {
+        ctx.fillStyle = "#475569";
+        ctx.font = "600 10.5px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(z.label, (px0 + px1) * 0.5, pad.top + 15);
+      }
+    }
+
+    drawCartesianAxes(ctx, {
+      pad, pw, ph,
+      xmin: 0, xmax: rBulk, ymin, ymax,
+      xLabel: "Raio radial r [mm]",
+      yLabel: "Temperatura T [K]",
+      yDigits: 0,
+    });
+
+    // Linha horizontal T_Doppler (Rowlands)
+    const yDop = y2px(tDop);
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = "#b45309";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x2px(0), yDop);
+    ctx.lineTo(x2px(rFuel), yDop);
+    ctx.stroke();
+    ctx.fillStyle = "#b45309";
+    ctx.font = "600 11px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`T_Doppler = ${tDop.toFixed(1)} K`, x2px(0.15), yDop - 6);
+    ctx.restore();
+
+    // Curva T(r)
+    ctx.strokeStyle = "#b91c1c";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      const px = x2px(p.r);
+      const py = y2px(p.t);
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+
+    // Pontos nodais
+    for (const p of pts) {
+      ctx.beginPath();
+      ctx.arc(x2px(p.r), y2px(p.t), 3.3, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.strokeStyle = "#b91c1c";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = "#152232";
+    ctx.font = "600 13px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `Perfil Radial — Vareta R${rId} em z = ${data.geometry.z_mid[zIdx].toFixed(3)} m`,
+      pad.left,
+      22
+    );
+
+    // Painel lateral da fatia radial
+    const metricsRows = [
+      ["Vareta", `R${rId}`],
+      ["Elevação z", `${data.geometry.z_mid[zIdx].toFixed(3)} m`],
+      ["Potência linear q'", `${fuel.linear_power_kW_m[zIdx][rId].toFixed(2)} kW/m`],
+      ["HTC convectivo", `${fuel.htc_W_m2K[zIdx][rId].toFixed(0)} W/(m²·K)`],
+      ["T centro UO₂", `${tCenter.toFixed(1)} K (${(tCenter - 273.15).toFixed(0)} °C)`],
+      ["T média UO₂", `${fuel.t_fuel_avg_K[zIdx][rId].toFixed(1)} K`],
+      ["T Doppler (Rowlands)", `${tDop.toFixed(1)} K`],
+      ["T superfície pastilha", `${tSurf.toFixed(1)} K`],
+      ["Salto no gap He", `${(tSurf - tCi).toFixed(1)} K`],
+      ["T revest. interno", `${tCi.toFixed(1)} K`],
+      ["T revest. externo", `${tCo.toFixed(1)} K`],
+      ["T refrigerante bulk", `${tBulk.toFixed(2)} K`],
+    ];
+    radialMetrics.innerHTML = metricsRows
+      .map(([k, v]) => `<div class="kv-row"><span>${k}</span><strong>${v}</strong></div>`)
+      .join("");
+
+    appState.radialHitGeometry = { pts, x2px, y2px };
+  }
+
+  function handleRadialMouseMove(ev) {
+    const hit = appState.radialHitGeometry;
+    if (!hit) return;
+    const rect = radialCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+
+    let best = null;
+    let bestD2 = 22 * 22;
+    for (const p of hit.pts) {
+      const dx = mx - hit.x2px(p.r);
+      const dy = my - hit.y2px(p.t);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = p;
+      }
+    }
+    if (!best) {
+      radialTooltip.classList.add("hidden");
+      return;
+    }
+    const html =
+      `<strong>${best.tag}</strong><br>` +
+      `r = ${best.r.toFixed(3)} mm<br>` +
+      `T = <strong>${best.t.toFixed(2)} K</strong> (${(best.t - 273.15).toFixed(1)} °C)`;
+    placeTooltip(radialTooltip, mx, my, rect.width, rect.height, html);
+  }
+
+  // ==================== VIEW 4: DADOS E CONSERVAÇÃO ====================
+  function populateDataView(data) {
+    const s = data.summary;
+    const m = data.meta;
+    const kvs = [
+      ["Cenário", m.preset],
+      ["Arranjo", m.n_rods >= 1 ? `${m.n_rods}×${m.n_rods} (${m.n_fuel_rods} varetas · ${m.n_guide_tubes} tubos guias)` : "Subcanal único S1"],
+      ["Malha", `${m.n_ch} subcanais · ${m.n_gap} gaps · ${m.n_z} planos`],
+      ["Contorno / Perfil Radial", `${m.boundary_condition === "symmetry" ? "Simetria" : "Parede / Duto"} · ${m.radial_profile || "uniform"}`],
+      ["Propriedades", m.fluid_source.toUpperCase()],
+      ["Regime / Vazio", m.two_phase ? `Bifásico (${m.void_model})` : "Monofásico"],
+      ["Iterações SIMPLE", `${s.iterations}`],
+      ["Resíduo P / H / Mom", `${s.res_pressure.toExponential(2)} / ${s.res_enthalpy.toExponential(2)} / ${s.res_momentum.toExponential(2)}`],
+      ["Erro Conserv. Massa", s.mass_conservation_rel_err.toExponential(3)],
+      ["Erro Conserv. Energia", s.energy_conservation_rel_err.toExponential(3)],
+      ["Entalpia Entrada", `${s.h_inlet_kJ_kg.toFixed(2)} kJ/kg`],
+      ["Potência Total", `${s.total_power_kW.toFixed(2)} kW`],
+      ["F_ΔH (Canal Quente)", `${s.f_delta_h.toFixed(4)} (subcanal #${s.f_delta_h_channel})`],
+      ["F_Q (Pico Fluxo Calor)", `${s.f_q.toFixed(4)} (#${s.f_q_channel} em z=${s.f_q_z_m.toFixed(2)} m)`],
+      ["F_R Máx. (Radial)", `${s.f_radial_max.toFixed(4)}`],
+      ["Queda de Pressão Total ΔP", `${s.delta_p_kPa.toFixed(3)} kPa`],
+      ["Perda Irreversível (Atrito+Grades)", `${s.delta_p_friction_kPa.toFixed(3)} kPa`],
+      ["Coef. Perda de Carga Total K_tot", `${s.k_loss_total_avg.toFixed(3)} (quente: ${s.k_loss_total_hot.toFixed(3)})`],
+      ["Velocidade Axial Máx. / Saída", `${s.max_velocity_m_s.toFixed(3)} / ${s.avg_velocity_out_m_s.toFixed(3)} m/s`],
+      ["Cross-flow Máx. |w'|", `${s.max_crossflow_kg_ms.toFixed(5)} kg/(m·s)`],
+    ];
+    conservationSummary.innerHTML = kvs
+      .map(([k, v]) => `<div class="kv-row"><span>${k}</span><strong>${v}</strong></div>`)
+      .join("");
+
+    if (performanceSummary && data.performance) {
+      const p = data.performance;
+      const chip = (val, unit) => {
+        const cls = val >= 0 ? "badge-ok" : "badge-fail";
+        const sign = val >= 0 ? "+" : "";
+        return `<span class="${cls}">${sign}${val.toFixed(2)} ${unit}</span>`;
+      };
+      const perfRows = [
+        ["Potência Bombeamento W_pump", `${(p.pumping_power_w * 1e-3).toFixed(3)} kW`],
+        ["Razão Térmica Q / W_pump", `${p.thermal_to_pumping_ratio.toFixed(1)}`],
+        ["Índice PEC (Webb)", `${p.pec_index.toFixed(4)}`],
+        ["DNBR / ΔP", `${p.dnbr_per_delta_p_kpa.toFixed(4)} kPa⁻¹`],
+        ["HTC Médio na Vareta", p.htc_mean_w_m2k > 0 ? `${p.htc_mean_w_m2k.toFixed(0)} W/(m²·K)` : "—"],
+        ["Margem DNBR (≥ 1.30)", chip(p.margin_dnbr, "")],
+        ["Margem T_clad (≤ 650 K)", chip(p.margin_t_clad_k, "K")],
+        ["Margem T_UO₂ (≤ 2800 K)", chip(p.margin_t_fuel_k, "K")],
+        ["Margem ΔP (≤ 300 kPa)", chip(p.margin_delta_p_pa * 1e-3, "kPa")],
+        [
+          "Restrições de Projeto",
+          p.all_constraints_satisfied > 0.5
+            ? '<span class="badge-ok">VIÁVEL ✓</span>'
+            : '<span class="badge-fail">VIOLADA ✗</span>',
+        ],
+      ];
+      performanceSummary.innerHTML = perfRows
+        .map(([k, v]) => `<div class="kv-row"><span>${k}</span><strong>${v}</strong></div>`)
+        .join("");
+    }
+
+    const typesPt = { corner: "Canto", edge: "Borda", interior: "Interno", single: "Central S1" };
+    tableCount.textContent = `${data.outlet_table.length} subcanais`;
+    outletTbody.innerHTML = data.outlet_table
+      .map(
+        (r) => `
+        <tr data-ch="${r.ch}">
+          <td>#${r.ch}${r.ch === s.hot_channel ? " ★" : ""}</td>
+          <td>${typesPt[r.type] || r.type}</td>
+          <td>${r.m_out_kg_s.toFixed(5)}</td>
+          <td>${r.g_out_kg_m2s.toFixed(1)}</td>
+          <td>${r.v_out_m_s.toFixed(3)}</td>
+          <td>${r.delta_p_kPa.toFixed(3)}</td>
+          <td>${r.k_loss_total.toFixed(3)}</td>
+          <td>${r.t_out_K.toFixed(2)}</td>
+          <td>${r.h_out_kJ_kg.toFixed(2)}</td>
+          <td>${r.void_out.toFixed(4)}</td>
+          <td>${r.x_flow_out.toFixed(4)}</td>
+          <td>${r.f_delta_h.toFixed(3)}</td>
+          <td>${r.f_radial.toFixed(3)}</td>
+          <td>${r.f_q_max.toFixed(3)}</td>
+          <td>${r.min_dnbr === null ? "∞" : r.min_dnbr.toFixed(3)}</td>
+        </tr>`
+      )
+      .join("");
+
+    outletTbody.querySelectorAll("tr").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        appState.selectedChannel = parseInt(tr.dataset.ch, 10);
+        axialChannelSel.value = String(appState.selectedChannel);
+        highlightSelectedTableRow();
+      });
+    });
+    highlightSelectedTableRow();
+  }
+
+  function highlightSelectedTableRow() {
+    outletTbody.querySelectorAll("tr").forEach((tr) => {
+      tr.classList.toggle("selected-row", parseInt(tr.dataset.ch, 10) === appState.selectedChannel);
+    });
+  }
+
+  // ==================== AUXILIARES DE DESENHO ====================
+  function drawCartesianAxes(ctx, opts) {
+    const { pad, pw, ph, xmin, xmax, ymin, ymax, xLabel, yLabel, yDigits } = opts;
+
+    // Grid
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    const nx = 6;
+    const ny = 5;
+    for (let i = 0; i <= nx; i++) {
+      const gx = pad.left + (i / nx) * pw;
+      ctx.beginPath();
+      ctx.moveTo(gx, pad.top);
+      ctx.lineTo(gx, pad.top + ph);
+      ctx.stroke();
+    }
+    for (let j = 0; j <= ny; j++) {
+      const gy = pad.top + (j / ny) * ph;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, gy);
+      ctx.lineTo(pad.left + pw, gy);
+      ctx.stroke();
+    }
+
+    // Eixos
+    ctx.strokeStyle = "#334155";
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(pad.left, pad.top, pw, ph);
+
+    // Ticks X
+    ctx.fillStyle = "#475569";
+    ctx.font = "11px 'Cascadia Code', monospace";
+    ctx.textAlign = "center";
+    for (let i = 0; i <= nx; i++) {
+      const xv = xmin + (i / nx) * (xmax - xmin);
+      const gx = pad.left + (i / nx) * pw;
+      ctx.fillText(xv.toFixed(2), gx, pad.top + ph + 17);
+    }
+
+    // Ticks Y
+    ctx.textAlign = "right";
+    for (let j = 0; j <= ny; j++) {
+      const yv = ymax - (j / ny) * (ymax - ymin);
+      const gy = pad.top + (j / ny) * ph;
+      ctx.fillText(yv.toFixed(Math.min(yDigits, 4)), pad.left - 8, gy + 4);
+    }
+
+    // Rótulos
+    ctx.fillStyle = "#152232";
+    ctx.font = "600 12px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(xLabel, pad.left + pw * 0.5, pad.top + ph + 38);
+
+    ctx.save();
+    ctx.translate(18, pad.top + ph * 0.5);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(yLabel, 0, 0);
+    ctx.restore();
+  }
+
+  function drawLegend(ctx, series, startX, y) {
+    let cx = startX;
+    ctx.font = "600 11.5px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left";
+    for (const s of series) {
+      ctx.save();
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 2.6;
+      if (s.dashed) ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx, y);
+      ctx.lineTo(cx + 18, y);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = "#1e293b";
+      ctx.fillText(s.label, cx + 23, y + 4);
+      cx += ctx.measureText(s.label).width + 40;
+    }
+  }
+
+  function placeTooltip(el, mx, my, maxW, maxH, html) {
+    el.innerHTML = html;
+    el.classList.remove("hidden");
+    const tw = el.offsetWidth || 180;
+    const th = el.offsetHeight || 70;
+    const left = mx + 16 + tw > maxW ? Math.max(8, mx - tw - 12) : mx + 16;
+    const top = my + 16 + th > maxH ? Math.max(8, my - th - 12) : my + 16;
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
+
+  // ==================== VIEW 5: OTIMIZAÇÃO & DAKOTA ====================
+  function initOptimizationVariablesUI() {
+    if (!optVarsList || appState.optimizationVariables.length === 0) return;
+    optVarsList.innerHTML = "";
+    addOptimizationVarRow("mass_flux");
+    addOptimizationVarRow("q_rod_kw_m");
+  }
+
+  function addOptimizationVarRow(defaultName = null) {
+    if (!optVarsList) return;
+    if (optVarsList.children.length >= 3) return;
+    const cat = appState.optimizationVariables;
+    if (!cat.length) return;
+    const used = new Set(
+      Array.from(optVarsList.querySelectorAll("select")).map((s) => s.value)
+    );
+    const chosen =
+      cat.find((c) => c.name === defaultName) ||
+      cat.find((c) => !used.has(c.name)) ||
+      cat[0];
+
+    const row = document.createElement("div");
+    row.className = "opt-var-row";
+    const optsHtml = cat
+      .map(
+        (c) =>
+          `<option value="${c.name}" ${c.name === chosen.name ? "selected" : ""}>${c.label}</option>`
+      )
+      .join("");
+    row.innerHTML = `
+      <select class="opt-var-sel">${optsHtml}</select>
+      <input class="opt-var-lo" type="number" step="any" value="${chosen.default_lower}" title="Limite inferior" />
+      <input class="opt-var-hi" type="number" step="any" value="${chosen.default_upper}" title="Limite superior" />
+      <button type="button" class="btn-mini opt-var-rm" title="Remover variável">×</button>
+    `;
+    const sel = row.querySelector(".opt-var-sel");
+    const loInp = row.querySelector(".opt-var-lo");
+    const hiInp = row.querySelector(".opt-var-hi");
+    sel.addEventListener("change", () => {
+      const meta = cat.find((c) => c.name === sel.value);
+      if (meta) {
+        loInp.value = String(meta.default_lower);
+        hiInp.value = String(meta.default_upper);
+      }
+    });
+    row.querySelector(".opt-var-rm").addEventListener("click", () => {
+      if (optVarsList.children.length > 1) row.remove();
+    });
+    optVarsList.appendChild(row);
+  }
+
+  function collectStudyPayload() {
+    const vars = Array.from(optVarsList.querySelectorAll(".opt-var-row")).map((row) => ({
+      name: row.querySelector(".opt-var-sel").value,
+      lower: parseFloat(row.querySelector(".opt-var-lo").value),
+      upper: parseFloat(row.querySelector(".opt-var-hi").value),
+    }));
+    return {
+      name: `gui_${presetSelect.value}_study`,
+      base_request: collectFormPayload(),
+      method: optMethodSel.value,
+      dakota_method: optDakotaMethodSel.value,
+      n_samples: parseInt(optSamplesInp.value, 10) || 10,
+      n_workers: parseInt(optWorkersInp.value, 10) || 1,
+      objective: optObjectiveSel.value,
+      sense: optSenseSel.value,
+      limits: {
+        dnbr_min: parseFloat($("opt-lim-dnbr").value) || 1.3,
+        delta_p_max_kpa: parseFloat($("opt-lim-dp").value) || 300.0,
+        t_clad_outer_max_k: parseFloat($("opt-lim-tclad").value) || 650.0,
+      },
+      variables: vars,
+    };
+  }
+
+  function closeOptStream() {
+    if (appState.optEventSource) {
+      appState.optEventSource.close();
+      appState.optEventSource = null;
+    }
+  }
+
+  async function startOptimizationStudy() {
+    closeOptStream();
+    showError("");
+    optExportLinks.classList.add("hidden");
+    optExportLinks.innerHTML = "";
+    appState.optRecords = [];
+    appState.optBest = null;
+    renderOptTable();
+    renderOptChart();
+
+    let payload;
+    try {
+      payload = collectStudyPayload();
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+
+    appState.optMethod = payload.method;
+    appState.optObjective = payload.objective;
+    optRunBtn.disabled = true;
+    optCancelBtn.classList.remove("hidden");
+    optProgressFill.style.width = "0%";
+    optStatusBadge.textContent = "Iniciando...";
+
+    try {
+      const resp = await fetch("/api/study/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Falha ao iniciar estudo.");
+
+      appState.optJobId = data.job_id;
+      const es = new EventSource(`/api/study/stream/${encodeURIComponent(data.job_id)}`);
+      appState.optEventSource = es;
+
+      es.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "heartbeat") return;
+        if (msg.type === "evaluation") {
+          appState.optRecords.push(msg.record);
+          if (msg.best) appState.optBest = msg.best;
+          const pct = Math.min(100, Math.round((100 * msg.completed) / Math.max(msg.total, 1)));
+          optProgressFill.style.width = `${pct}%`;
+          optStatusBadge.textContent =
+            `${msg.completed}/${msg.total} · OK:${msg.n_ok} FAIL:${msg.n_fail} Viáveis:${msg.n_feasible}`;
+          renderOptTable();
+          renderOptChart();
+        } else if (msg.type === "done") {
+          if (msg.best) appState.optBest = msg.best;
+          optProgressFill.style.width = "100%";
+          optStatusBadge.textContent =
+            `Concluído (${msg.status}) · OK:${msg.n_ok} FAIL:${msg.n_fail} Viáveis:${msg.n_feasible} · ${msg.elapsed_s}s`;
+          optRunBtn.disabled = false;
+          optCancelBtn.classList.add("hidden");
+          closeOptStream();
+          renderOptTable();
+          renderOptChart();
+        } else if (msg.type === "error") {
+          showError(msg.error || "Erro durante o estudo.");
+          optRunBtn.disabled = false;
+          optCancelBtn.classList.add("hidden");
+          closeOptStream();
+        }
+      };
+
+      es.onerror = () => {
+        closeOptStream();
+        optRunBtn.disabled = false;
+        optCancelBtn.classList.add("hidden");
+      };
+    } catch (err) {
+      showError(err.message);
+      optRunBtn.disabled = false;
+      optCancelBtn.classList.add("hidden");
+    }
+  }
+
+  async function cancelOptimizationStudy() {
+    if (!appState.optJobId) return;
+    try {
+      await fetch(`/api/study/cancel/${encodeURIComponent(appState.optJobId)}`, { method: "POST" });
+      optStatusBadge.textContent = "Cancelando...";
+    } catch (_) {
+      // ignora erro de rede ao cancelar
+    }
+  }
+
+  async function exportDakotaDeckFromGui() {
+    showError("");
+    try {
+      const body = appState.optJobId
+        ? { job_id: appState.optJobId }
+        : { payload: collectStudyPayload() };
+      const resp = await fetch("/api/study/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Falha ao exportar deck Dakota.");
+
+      optExportLinks.innerHTML = "";
+      for (const f of data.files || []) {
+        const a = document.createElement("a");
+        a.href = f.download_url;
+        a.download = f.filename;
+        a.textContent = `⬇ ${f.filename}`;
+        a.title = f.path;
+        optExportLinks.appendChild(a);
+      }
+      optExportLinks.classList.remove("hidden");
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  function renderOptTable() {
+    if (!optTbody) return;
+    const bestId = appState.optBest ? appState.optBest.eval_id : null;
+    if (optBestBadge) {
+      if (appState.optBest && appState.optBest.metrics) {
+        const bm = appState.optBest.metrics;
+        optBestBadge.textContent =
+          `Melhor #${bestId}: DNBR=${(bm.min_dnbr || 0).toFixed(3)} · ΔP=${((bm.delta_p_core_pa || 0) * 1e-3).toFixed(1)} kPa · PEC=${(bm.pec_index || 0).toFixed(3)}`;
+      } else {
+        optBestBadge.textContent = "—";
+      }
+    }
+    optTbody.innerHTML = appState.optRecords
+      .map((r) => {
+        const m = r.metrics || {};
+        const vStr = Object.entries(r.variables || {})
+          .map(([k, v]) => `${k}=${Number(v).toPrecision(4)}`)
+          .join(", ");
+        const stCls = r.status === "OK" ? "badge-ok" : "badge-fail";
+        const feas =
+          r.status !== "OK"
+            ? '<span class="badge-fail">FAIL</span>'
+            : r.all_constraints_satisfied
+              ? '<span class="badge-ok">✓</span>'
+              : '<span class="badge-warn">✗</span>';
+        const rowCls = r.eval_id === bestId ? "selected-row" : "";
+        return `
+          <tr class="${rowCls}" title="${r.failure_reason || ""}">
+            <td>#${r.eval_id}${r.eval_id === bestId ? " ★" : ""}</td>
+            <td class="${stCls}">${r.status}</td>
+            <td>${feas}</td>
+            <td style="text-align:left;font-size:11px">${vStr}</td>
+            <td>${m.min_dnbr !== undefined ? Number(m.min_dnbr).toFixed(3) : "—"}</td>
+            <td>${m.delta_p_core_pa !== undefined ? (Number(m.delta_p_core_pa) * 1e-3).toFixed(2) : "—"}</td>
+            <td>${m.max_t_clad_outer_k !== undefined ? Number(m.max_t_clad_outer_k).toFixed(1) : "—"}</td>
+            <td>${m.pec_index !== undefined ? Number(m.pec_index).toFixed(3) : "—"}</td>
+            <td>${m.pumping_power_w !== undefined ? (Number(m.pumping_power_w) * 1e-3).toFixed(3) : "—"}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  function renderOptChart() {
+    if (!optCanvas || optCanvas.offsetParent === null) return;
+    const { ctx, w, h } = prepCanvas(optCanvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const okRecs = appState.optRecords.filter((r) => r.status === "OK" && r.metrics);
+    if (okRecs.length === 0) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "13px 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        "Configure as variáveis acima e clique em 'Executar Estudo' para visualizar os resultados em tempo real.",
+        w * 0.5,
+        h * 0.5
+      );
+      appState.optHitGeometry = null;
+      return;
+    }
+
+    const pad = { left: 68, right: 24, top: 34, bottom: 48 };
+    const pw = Math.max(80, w - pad.left - pad.right);
+    const ph = Math.max(80, h - pad.top - pad.bottom);
+
+    const varNames = Object.keys(okRecs[0].variables || {});
+    const is1D = appState.optMethod === "sweep_1d" || varNames.length === 1;
+    const objKey = appState.optObjective || "min_dnbr";
+
+    const pts = okRecs.map((r) => {
+      const m = r.metrics;
+      const x = is1D ? Number(r.variables[varNames[0]]) : Number(m.delta_p_core_pa || 0) * 1e-3;
+      const yRaw = Number(m[objKey] ?? m.min_dnbr ?? 0);
+      const y = objKey === "delta_p_core_pa" ? yRaw * 1e-3 : yRaw;
+      return { x, y, rec: r };
+    });
+    if (is1D) pts.sort((a, b) => a.x - b.x);
+
+    let xmin = Math.min(...pts.map((p) => p.x));
+    let xmax = Math.max(...pts.map((p) => p.x));
+    let ymin = Math.min(...pts.map((p) => p.y));
+    let ymax = Math.max(...pts.map((p) => p.y));
+    if (xmax - xmin < 1e-9) { xmin -= 0.5; xmax += 0.5; }
+    if (ymax - ymin < 1e-9) { ymin -= 0.5; ymax += 0.5; }
+    const xPad = 0.08 * (xmax - xmin);
+    const yPad = 0.10 * (ymax - ymin);
+    xmin -= xPad; xmax += xPad; ymin -= yPad; ymax += yPad;
+
+    const x2px = (v) => pad.left + ((v - xmin) / (xmax - xmin)) * pw;
+    const y2px = (v) => pad.top + ph - ((v - ymin) / (ymax - ymin)) * ph;
+
+    const xLabel = is1D ? varNames[0] : "Queda de Pressão ΔP [kPa]";
+    const yLabel = objKey === "delta_p_core_pa" ? "ΔP [kPa]" : objKey;
+    drawCartesianAxes(ctx, { pad, pw, ph, xmin, xmax, ymin, ymax, xLabel, yLabel, yDigits: 3 });
+
+    if (is1D && pts.length > 1) {
+      ctx.strokeStyle = "#1d4ed8";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        const px = x2px(p.x);
+        const py = y2px(p.y);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    }
+
+    const bestId = appState.optBest ? appState.optBest.eval_id : null;
+    for (const p of pts) {
+      const px = x2px(p.x);
+      const py = y2px(p.y);
+      const isBest = p.rec.eval_id === bestId;
+      ctx.fillStyle = p.rec.all_constraints_satisfied ? "#059669" : "#d97706";
+      ctx.beginPath();
+      ctx.arc(px, py, isBest ? 6.5 : 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (isBest) {
+        ctx.strokeStyle = "#1d4ed8";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+    }
+
+    ctx.fillStyle = "#1e293b";
+    ctx.font = "600 12px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      is1D ? `Varredura 1D: ${yLabel} × ${xLabel}` : `Trade-off: ${yLabel} × ΔP [kPa] (verde=viável, âmbar=violado, anel azul=melhor)`,
+      pad.left,
+      20
+    );
+
+    appState.optHitGeometry = { pts, x2px, y2px, xLabel, yLabel };
+  }
+
+  function handleOptMouseMove(ev) {
+    const hit = appState.optHitGeometry;
+    if (!hit || !optTooltip) return;
+    const rect = optCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    let best = null;
+    let bestD2 = 18 * 18;
+    for (const p of hit.pts) {
+      const dx = mx - hit.x2px(p.x);
+      const dy = my - hit.y2px(p.y);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = p;
+      }
+    }
+    if (!best) {
+      optTooltip.classList.add("hidden");
+      return;
+    }
+    const r = best.rec;
+    const varsHtml = Object.entries(r.variables)
+      .map(([k, v]) => `${k} = ${Number(v).toPrecision(4)}`)
+      .join("<br>");
+    const html =
+      `<strong>Avaliação #${r.eval_id}</strong> (${r.all_constraints_satisfied ? "Viável ✓" : "Restrição violada"})<br>` +
+      `${varsHtml}<br>` +
+      `${hit.xLabel}: <strong>${best.x.toFixed(3)}</strong><br>` +
+      `${hit.yLabel}: <strong>${best.y.toFixed(4)}</strong>`;
+    placeTooltip(optTooltip, mx, my, rect.width, rect.height, html);
+  }
+
+  // Inicia o aplicativo
+  init();
+})();

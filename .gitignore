@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Ambientes virtuais
+.venv/
+venv/
+env/
+
+# Numba / Pytest / Mypy / Ruff
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.nbc
+*.nbi
+
+# Saídas de simulação e visualização
+output_vtk/
+*.vtu
+*.vtk
+*.h5
+*.hdf5
+
+# IDEs e Sistema Operacional
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

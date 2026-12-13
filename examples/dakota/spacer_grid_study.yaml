@@ -1,0 +1,88 @@
+name: spacer_grid_mv_optimization
+warm_start: true
+log_csv: examples/dakota/spacer_study_history.csv
+log_jsonl: examples/dakota/spacer_study_history.jsonl
+
+base_config:
+  assembly:
+    n_rods: 3
+    pitch: 0.0126
+    rod_diameter: 0.0095
+    height: 3.66
+    n_z: 16
+    boundary_condition: symmetry
+    guide_tube_arrangement: none
+    decay_superposition: max
+  spacer_grids:
+    preset: uniform_mv
+    loss_model: rehme
+    vane_pattern: checkerboard_swirl
+  operating:
+    pressure_out: 15500000.0
+    mass_flux: 3200.0
+    t_inlet_k: 569.15
+    q_rod_avg: 24000.0
+    axial_profile: sine
+    radial_profile: uniform
+    hot_rod_factor: 1.40
+  fluid:
+    source: auto
+    cache_path: examples/dakota/pwr_fluid_cache.npz
+  solver:
+    max_outer_iter: 250
+    tol_pressure: 1.0e-7
+    tol_enthalpy: 1.0e-7
+    beta_mixing: 0.01
+    two_phase: true
+    void_model: drift_flux
+    subcooled_boiling: true
+    vane_crossflow_mode: momentum
+  fuel:
+    enabled: true
+    h_gap: 10000.0
+    n_fuel_rings: 8
+    n_clad_rings: 3
+  limits:
+    dnbr_min: 1.30
+    t_fuel_centerline_max_k: 2800.0
+    t_clad_outer_max_k: 645.0
+    delta_p_max_pa: 120000.0
+    max_void_limit: 0.65
+    max_velocity_m_s: 8.0
+
+variables:
+  - name: vane_angle_deg
+    target: spacer_grids.mv.vane_angle_deg
+    lower: 15.0
+    upper: 38.0
+    initial: 28.0
+    role: design
+  - name: blockage_ratio
+    target: spacer_grids.mv.blockage_ratio
+    lower: 0.16
+    upper: 0.32
+    initial: 0.24
+    role: design
+  - name: grid3_z_center
+    target: spacer_grids.3.z_center
+    lower: 2.15
+    upper: 2.65
+    initial: 2.44
+    role: design
+
+responses:
+  - name: min_dnbr
+    metric: min_dnbr
+    kind: objective
+    sense: maximize
+  - name: pec_index
+    metric: pec_index
+    kind: response
+  - name: delta_p_core_pa
+    metric: delta_p_core_pa
+    kind: constraint
+    upper_bound: 120000.0
+  - name: max_t_clad_outer_k
+    metric: max_t_clad_outer_k
+    kind: constraint
+    upper_bound: 645.0

@@ -1,0 +1,36 @@
+# Deck Dakota gerado automaticamente pelo PySubchannel — estudo: spacer_grid_mv_optimization
+environment
+  tabular_data
+    tabular_data_file = 'dakota_tabular.dat'
+
+method
+  coliny_pattern_search
+    max_function_evaluations = 40
+    initial_delta = 0.25
+    threshold_delta = 1.0e-3
+
+variables
+  continuous_design = 3
+    initial_point 28 0.24 2.44
+    lower_bounds  15 0.16 2.15
+    upper_bounds  38 0.32 2.65
+    descriptors   'vane_angle_deg' 'blockage_ratio' 'grid3_z_center'
+
+interface
+  fork
+    analysis_driver = 'pysubchannel-dakota --case examples/dakota/spacer_grid_study.yaml'
+    parameters_file = 'params.in'
+    results_file    = 'results.out'
+    file_tag
+    failure_capture recover
+    batch
+
+responses
+  objective_functions = 1
+  sense 'maximize'
+  nonlinear_inequality_constraints = 2
+  lower_bounds -1.0e30 -1.0e30
+  upper_bounds 120000 645
+  descriptors 'min_dnbr' 'delta_p_core_pa' 'max_t_clad_outer_k'
+  no_gradients
+  no_hessians

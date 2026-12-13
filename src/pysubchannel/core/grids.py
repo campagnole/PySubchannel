@@ -1,0 +1,866 @@
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.sparse import csc_matrix
+from scipy.sparse.linalg import splu
+
+from pysubchannel.closures.spacer_grids import in_detailed_grid_k, yhl_htc_multiplier
+from pysubchannel.core.geometry import SubchannelGeometry
+
+VALID_LOSS_MODELS = frozenset({"direct", "rehme", "detailed_geometric"})
+VALID_VANE_PATTERNS = frozenset({"none", "checkerboard_swirl", "uniform_x", "uniform_y", "custom"})
+VALID_DECAY_SUPERPOSITIONS = frozenset({"max", "nearest", "sum"})
+
+
+@dataclass(frozen=True)
+class SpacerGridSpec:
+    """Especificação de alto nível de uma grade espaçadora PWR (Anel 2 — pré-processamento).
+
+    Suporta três modelos de perda de carga (`direct`, `rehme`, `detailed_geometric`),
+    intensificação de mistura turbulenta com decaimento axial, padrão de aletas misturadoras
+    direcionadas (split-vane), intensificação de HTC (Yao-Hochreiter-Leech) e fator de
+    espaçador no CHF W-3 (Tong).
+    """
+
+    z_center: float
+    strap_height: float = 0.040
+    grid_type: str = "mv"  # "simple", "support", "nmv", "mv", "ifm"
+
+    # Perda de carga localizada
+    loss_model: str = "direct"  # "direct", "rehme", "detailed_geometric"
+    k_loss: float = 0.8
+    blockage_ratio: float = 0.22
+    eps_strap: float = 0.14
+    eps_spring: float = 0.05
+    eps_vane: float = 0.06
+    cd_strap: float = 2.75
+    cd_spring: float = 1.40
+    cd_vane: float = 1.00
+    f_strap: float = 0.02
+    # Fatores multiplicativos opcionais por tipo de subcanal: (("interior", 1.0), ...)
+    channel_type_factors: tuple[tuple[str, float], ...] = ()
+    # Vetor explícito por subcanal (sobrepõe k_loss ou blockage_ratio se informado)
+    per_channel_values: tuple[float, ...] | None = None
+
+    # Aletas misturadoras & mistura turbulenta
+    vane_pattern: str = "none"  # "none", "checkerboard_swirl", "uniform_x", "uniform_y", "custom"
+    vane_pattern_custom: tuple[float, ...] | None = None
+    vane_angle_deg: float = 0.0
+    delta_beta_mv: float = 0.0
+    decay_length_mix_dh: float = 12.0
+    vane_force_strength: float = 0.0
+    decay_length_vane_dh: float = 8.0
+
+    # Fator de espaçador no CHF (Westinghouse W-3 / Tong)
+    tdc: float = 0.0
+    f_chf_override: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.strap_height <= 0.0 or not math.isfinite(self.strap_height):
+            raise ValueError(f"strap_height deve ser > 0, recebido {self.strap_height}.")
+        if not math.isfinite(self.z_center):
+            raise ValueError(f"z_center deve ser finito, recebido {self.z_center}.")
+        lm = self.loss_model.strip().lower()
+        if lm not in VALID_LOSS_MODELS:
+            raise ValueError(
+                f"loss_model inválido: '{self.loss_model}'. "
+                f"Use um de {sorted(VALID_LOSS_MODELS)}."
+            )
+        vp = self.vane_pattern.strip().lower()
+        if vp not in VALID_VANE_PATTERNS:
+            raise ValueError(
+                f"vane_pattern inválido: '{self.vane_pattern}'. "
+                f"Use um de {sorted(VALID_VANE_PATTERNS)}."
+            )
+        if vp == "custom" and self.vane_pattern_custom is None:
+            raise ValueError("vane_pattern='custom' requer `vane_pattern_custom` preenchido.")
+        if self.blockage_ratio < 0.0 or self.blockage_ratio >= 0.9:
+            raise ValueError(
+                f"blockage_ratio deve estar em [0, 0.9), recebido {self.blockage_ratio}."
+            )
+        if self.k_loss < 0.0:
+            raise ValueError(f"k_loss deve ser >= 0, recebido {self.k_loss}.")
+        if self.vane_angle_deg < 0.0 or self.vane_angle_deg > 60.0:
+            raise ValueError(
+                f"vane_angle_deg deve estar em [0, 60] graus, recebido {self.vane_angle_deg}."
+            )
+        if self.decay_length_mix_dh <= 0.0 or self.decay_length_vane_dh <= 0.0:
+            raise ValueError("Comprimentos de decaimento em D_h devem ser estritamente positivos.")
+        if self.tdc < 0.0 or self.f_chf_override < 0.0:
+            raise ValueError("tdc e f_chf_override devem ser >= 0.")
+
+    @classmethod
+    def from_bottom(
+        cls,
+        z_bottom: float,
+        strap_height: float = 0.040,
+        **kwargs: object,
+    ) -> SpacerGridSpec:
+        """Constrói uma grade especificando a elevação da face inferior `z_bottom` [m]."""
+        return cls(
+            z_center=float(z_bottom) + 0.5 * float(strap_height),
+            strap_height=float(strap_height),
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    @property
+    def effective_blockage(self) -> float:
+        """Razão de bloqueio total efetiva usada em Rehme/YHL."""
+        if self.loss_model.lower() == "detailed_geometric":
+            return min(0.85, max(0.0, self.eps_strap + self.eps_spring + self.effective_vane_eps))
+        return self.blockage_ratio
+
+    @property
+    def effective_vane_eps(self) -> float:
+        """Bloqueio projetado das aletas misturadoras."""
+        if self.vane_angle_deg <= 0.0 and self.vane_pattern.lower() == "none":
+            return 0.0
+        return max(self.eps_vane, 0.0)
+
+    @property
+    def effective_vane_force_0(self) -> float:
+        """Razão adimensional de deflexão lateral alvo C_vane,0 = v_vane / u_ax na saída da grade."""
+        if self.vane_pattern.lower() == "none":
+            return 0.0
+        if self.vane_force_strength > 0.0:
+            return self.vane_force_strength
+        if self.vane_angle_deg <= 0.0:
+            return 0.0
+        theta = math.radians(self.vane_angle_deg)
+        return 2.0 * max(self.eps_vane, 0.06) * math.sin(theta) * math.cos(theta)
+
+
+@dataclass(frozen=True)
+class GridPlacement:
+    """Posicionamento axial resolvido de uma grade na malha não-uniforme."""
+
+    grid_index: int
+    cell_index: int
+    z_bottom: float
+    z_top: float
+
+
+def build_grid_aligned_z_nodes(
+    height: float,
+    n_z: int,
+    spacer_grids: Sequence[SpacerGridSpec],
+    *,
+    edge_snap_tol: float = 5.0e-3,
+) -> tuple[NDArray[np.float64], tuple[GridPlacement, ...]]:
+    """Constrói malha axial `z_nodes` alinhada às faces inferior e superior de cada grade.
+
+    Sem grades (`spacer_grids` vazio), retorna malha uniforme com exatamente `n_z` volumes.
+    Com grades, cada grade ocupa exatamente 1 volume axial `[z_bottom, z_top]`, e cada vão
+    livre é subdividido proporcionalmente a `dz_target = height / n_z`.
+    """
+    if height <= 0.0 or not math.isfinite(height):
+        raise ValueError(f"height deve ser positivo e finito, recebido {height}.")
+    if n_z < 1:
+        raise ValueError(f"n_z deve ser >= 1, recebido {n_z}.")
+
+    if not spacer_grids:
+        return np.linspace(0.0, height, n_z + 1, dtype=np.float64), ()
+
+    intervals: list[tuple[int, float, float]] = []
+    for orig_idx, grid in enumerate(spacer_grids):
+        if grid.z_center < 0.0 or grid.z_center > height:
+            raise ValueError(
+                f"Grade #{orig_idx} com z_center={grid.z_center:.4f} m fora da altura ativa "
+                f"[0, {height:.4f}] m."
+            )
+        z_bot = max(0.0, grid.z_center - 0.5 * grid.strap_height)
+        z_top = min(height, grid.z_center + 0.5 * grid.strap_height)
+
+        if 0.0 < z_bot < edge_snap_tol:
+            z_bot = 0.0
+            z_top = min(height, max(z_top, grid.strap_height))
+        if 0.0 < height - z_top < edge_snap_tol:
+            z_top = height
+            z_bot = max(0.0, min(z_bot, height - grid.strap_height))
+
+        if z_top - z_bot <= 1.0e-6:
+            raise ValueError(
+                f"Grade #{orig_idx} produziu intervalo axial degenerado [{z_bot}, {z_top}]."
+            )
+        intervals.append((orig_idx, z_bot, z_top))
+
+    intervals.sort(key=lambda item: (item[1], item[2]))
+
+    # Valida ausência de sobreposição entre grades consecutivas
+    cleaned: list[tuple[int, float, float]] = []
+    for k, (orig_idx, z_bot, z_top) in enumerate(intervals):
+        if k > 0:
+            prev_orig, _, prev_top = cleaned[-1]
+            if z_bot < prev_top - 1.0e-9:
+                raise ValueError(
+                    f"Sobreposição axial detectada entre grades #{prev_orig} "
+                    f"(z_top={prev_top:.4f} m) e #{orig_idx} (z_bottom={z_bot:.4f} m)."
+                )
+            if abs(z_bot - prev_top) <= 1.0e-9:
+                z_bot = prev_top
+        cleaned.append((orig_idx, z_bot, z_top))
+
+    dz_target = height / float(n_z)
+    nodes: list[float] = [0.0]
+    placements: list[GridPlacement] = []
+    cursor = 0.0
+
+    for orig_idx, z_bot, z_top in cleaned:
+        span_before = z_bot - cursor
+        if span_before > 1.0e-9:
+            n_span = max(1, int(round(span_before / dz_target)))
+            for s in range(1, n_span + 1):
+                nodes.append(cursor + span_before * (s / n_span))
+            cursor = z_bot
+
+        cell_idx = len(nodes) - 1
+        nodes.append(z_top)
+        placements.append(
+            GridPlacement(
+                grid_index=orig_idx,
+                cell_index=cell_idx,
+                z_bottom=z_bot,
+                z_top=z_top,
+            )
+        )
+        cursor = z_top
+
+    span_after = height - cursor
+    if span_after > 1.0e-9:
+        n_span = max(1, int(round(span_after / dz_target)))
+        for s in range(1, n_span + 1):
+            nodes.append(cursor + span_after * (s / n_span))
+    nodes[-1] = height
+
+    z_nodes = np.asarray(nodes, dtype=np.float64)
+    return z_nodes, tuple(placements)
+
+
+def _infer_square_side(n_ch: int, n_rods: int | None) -> int | None:
+    if n_rods is not None:
+        side = n_rods + 1
+        if side * side == n_ch:
+            return side
+        return None
+    side_est = int(round(math.sqrt(n_ch)))
+    if side_est * side_est == n_ch:
+        return side_est
+    return None
+
+
+def _channel_type_labels(n_ch: int, n_rods: int | None) -> list[str]:
+    side = _infer_square_side(n_ch, n_rods)
+    if side is None:
+        return ["interior"] * n_ch
+    labels: list[str] = []
+    for iy in range(side):
+        is_y = iy == 0 or iy == side - 1
+        for ix in range(side):
+            is_x = ix == 0 or ix == side - 1
+            if is_x and is_y:
+                labels.append("corner")
+            elif is_x or is_y:
+                labels.append("edge")
+            else:
+                labels.append("interior")
+    return labels
+
+
+def build_vane_pattern(
+    geom: SubchannelGeometry,
+    pattern: str,
+    *,
+    n_rods: int | None = None,
+    custom: Sequence[float] | None = None,
+) -> NDArray[np.float64]:
+    """Gera o vetor de sinais/pesos de orientação de aletas por gap `(n_gap,)`."""
+    n_gap = geom.n_gap
+    key = pattern.strip().lower()
+    if key == "none" or n_gap == 0:
+        return np.zeros(n_gap, dtype=np.float64)
+
+    if key == "custom":
+        if custom is None:
+            raise ValueError("pattern='custom' requer vetor `custom` de tamanho n_gap.")
+        arr = np.asarray(custom, dtype=np.float64).ravel()
+        if arr.shape != (n_gap,):
+            raise ValueError(
+                f"vane_pattern_custom deve ter tamanho {n_gap}, recebido {arr.shape[0]}."
+            )
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("vane_pattern_custom contém valores não finitos.")
+        return np.ascontiguousarray(arr, dtype=np.float64)
+
+    side = _infer_square_side(geom.n_ch, n_rods)
+    if side is None:
+        raise ValueError(
+            f"Padrão canônico '{pattern}' requer feixe quadrado; use 'custom' para grafos gerais."
+        )
+
+    out = np.zeros(n_gap, dtype=np.float64)
+    for g in range(n_gap):
+        i = int(geom.gap_from[g])
+        j = int(geom.gap_to[g])
+        iy_i, ix_i = divmod(i, side)
+        iy_j, ix_j = divmod(j, side)
+
+        if iy_i == iy_j and ix_j == ix_i + 1:
+            # Gap horizontal (ix -> ix + 1)
+            if key == "uniform_x":
+                out[g] = 1.0
+            elif key == "checkerboard_swirl" and 0 < iy_i < side - 1:
+                out[g] = 1.0 if ((ix_i + iy_i) % 2 == 0) else -1.0
+        elif ix_i == ix_j and iy_j == iy_i + 1:
+            # Gap vertical (iy -> iy + 1)
+            if key == "uniform_y":
+                out[g] = 1.0
+            elif key == "checkerboard_swirl" and 0 < ix_i < side - 1:
+                out[g] = -1.0 if ((ix_i + iy_i) % 2 == 0) else 1.0
+
+    return out
+
+
+def project_divergence_free_swirl(
+    geom: SubchannelGeometry,
+    vane_coeff: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Projeta `vane_coeff(n_z, n_gap) * gap_width` no subespaço de divergência nula `ker(B)`.
+
+    Retorna o campo em unidades de comprimento `[m]` satisfazendo exatamente
+    `sum_{g in G(i)} S_{i,g} C_swirl[n, g] == 0` em todos os subcanais (inclusive bordas e
+    cantos). Multiplicado pela vazão mássica específica média do plano `G_plane`, garante
+    advecção direcional de vórtice no modo térmico didático com preservação exata de entalpia
+    uniforme e dominância diagonal estrita.
+    """
+    n_z, n_gap = vane_coeff.shape
+    if n_gap == 0 or geom.n_ch <= 1 or not np.any(vane_coeff != 0.0):
+        return np.zeros((n_z, n_gap), dtype=np.float64)
+
+    flux_s = vane_coeff * geom.gap_width[None, :]
+    n_ch = geom.n_ch
+    rows = np.concatenate([geom.gap_from, geom.gap_to]).astype(np.int32)
+    cols = np.concatenate([np.arange(n_gap, dtype=np.int32), np.arange(n_gap, dtype=np.int32)])
+    vals = np.concatenate([np.ones(n_gap, dtype=np.float64), -np.ones(n_gap, dtype=np.float64)])
+    inc = csc_matrix((vals, (rows, cols)), shape=(n_ch, n_gap))
+
+    # Laplaciano do grafo com nó de referência 0 fixado (phi_0 = 0)
+    lap = (inc @ inc.T).tocsc()
+    lap_red = lap[1:, 1:].tocsc()
+    lu = splu(lap_red)
+
+    div = inc @ flux_s.T  # shape (n_ch, n_z)
+    phi = np.zeros((n_ch, n_z), dtype=np.float64)
+    phi[1:, :] = lu.solve(div[1:, :])
+
+    grad_phi = inc.T @ phi  # shape (n_gap, n_z)
+    swirl = flux_s - grad_phi.T
+    return np.ascontiguousarray(swirl, dtype=np.float64)
+
+
+def _resolve_channel_vector(
+    base_scalar: float,
+    n_ch: int,
+    ch_labels: Sequence[str],
+    factors_map: Mapping[str, float],
+    per_channel: Sequence[float] | None,
+) -> NDArray[np.float64]:
+    if per_channel is not None:
+        arr = np.asarray(per_channel, dtype=np.float64).ravel()
+        if arr.shape != (n_ch,):
+            raise ValueError(
+                f"per_channel_values deve ter tamanho {n_ch}, recebido {arr.shape[0]}."
+            )
+        return arr
+    out = np.full(n_ch, base_scalar, dtype=np.float64)
+    if factors_map:
+        for i, lbl in enumerate(ch_labels):
+            out[i] *= float(factors_map.get(lbl, 1.0))
+    return out
+
+
+def compile_spacer_grids_into_geometry(
+    geom: SubchannelGeometry,
+    spacer_grids: Sequence[SpacerGridSpec],
+    placements: Sequence[GridPlacement],
+    *,
+    n_rods: int | None = None,
+    decay_superposition: str = "max",
+) -> SubchannelGeometry:
+    """Compila `SpacerGridSpec` em arrays SoA contíguos dentro de uma nova `SubchannelGeometry`."""
+    sup = decay_superposition.strip().lower()
+    if sup not in VALID_DECAY_SUPERPOSITIONS:
+        raise ValueError(
+            f"decay_superposition inválido: '{decay_superposition}'. "
+            f"Use um de {sorted(VALID_DECAY_SUPERPOSITIONS)}."
+        )
+
+    if not spacer_grids:
+        return geom
+
+    n_z = geom.n_z
+    n_ch = geom.n_ch
+    n_gap = geom.n_gap
+    z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
+    ch_labels = _channel_type_labels(n_ch, n_rods)
+
+    k_grid = geom.k_grid.copy()
+    grid_rehme_eps2 = geom.grid_rehme_eps2.copy()
+    beta_grid_add = np.zeros((n_z, n_gap), dtype=np.float64)
+    vane_force_coeff = np.zeros((n_z, n_gap), dtype=np.float64)
+    htc_grid_mult = np.ones((n_z, n_ch), dtype=np.float64)
+    grid_tdc_eff = np.zeros((n_z, n_ch), dtype=np.float64)
+    f_chf_grid_override = np.zeros((n_z, n_ch), dtype=np.float64)
+
+    dh_gap = (
+        0.5 * (geom.dh[geom.gap_from] + geom.dh[geom.gap_to])
+        if n_gap > 0
+        else np.empty(0, dtype=np.float64)
+    )
+
+    # Ordena posicionamentos axialmente (de baixo para cima)
+    ordered = sorted(placements, key=lambda p: p.z_bottom)
+    n_grids = len(ordered)
+
+    # Espaçamento local entre grades consecutivas para ajuste do TDC de Tong
+    grid_spacings = np.full(n_grids, 0.6604, dtype=np.float64)
+    if n_grids >= 2:
+        centers = [0.5 * (p.z_bottom + p.z_top) for p in ordered]
+        for idx_g in range(n_grids):
+            if idx_g == 0:
+                grid_spacings[idx_g] = centers[1] - centers[0]
+            elif idx_g == n_grids - 1:
+                grid_spacings[idx_g] = centers[-1] - centers[-2]
+            else:
+                grid_spacings[idx_g] = 0.5 * (centers[idx_g + 1] - centers[idx_g - 1])
+
+    # Pré-computa padrões de aletas e bloqueios por grade
+    vane_patterns: list[NDArray[np.float64]] = []
+    blockage_per_grid: list[NDArray[np.float64]] = []
+    vane_eps_per_grid: list[NDArray[np.float64]] = []
+
+    for idx_g, plc in enumerate(ordered):
+        grid = spacer_grids[plc.grid_index]
+        factors_map = {k.strip().lower(): float(v) for k, v in grid.channel_type_factors}
+        lm = grid.loss_model.strip().lower()
+        cell = plc.cell_index
+
+        if lm == "direct":
+            k_vec = _resolve_channel_vector(
+                grid.k_loss, n_ch, ch_labels, factors_map, grid.per_channel_values
+            )
+            k_grid[cell, :] += np.maximum(k_vec, 0.0)
+            eps_vec = np.full(n_ch, grid.effective_blockage, dtype=np.float64)
+        elif lm == "rehme":
+            eps_vec = _resolve_channel_vector(
+                grid.blockage_ratio, n_ch, ch_labels, factors_map, grid.per_channel_values
+            )
+            eps_vec = np.clip(eps_vec, 0.0, 0.89)
+            grid_rehme_eps2[cell, :] += eps_vec * eps_vec
+        else:
+            # detailed_geometric (In 2001 / Chun & Oh 1998)
+            scale_vec = _resolve_channel_vector(
+                1.0, n_ch, ch_labels, factors_map, grid.per_channel_values
+            )
+            eps_vec = np.empty(n_ch, dtype=np.float64)
+            for i in range(n_ch):
+                sc = max(float(scale_vec[i]), 0.0)
+                es = min(grid.eps_strap * sc, 0.60)
+                esp = min(grid.eps_spring * sc, 0.30)
+                ev = min(grid.effective_vane_eps * sc, 0.30)
+                eps_vec[i] = min(0.85, es + esp + ev)
+                k_grid[cell, i] += in_detailed_grid_k(
+                    es,
+                    esp,
+                    ev,
+                    grid.strap_height,
+                    float(geom.dh[i]),
+                    grid.cd_strap,
+                    grid.cd_spring,
+                    grid.cd_vane,
+                    grid.f_strap,
+                )
+
+        blockage_per_grid.append(eps_vec)
+        vane_eps_per_grid.append(np.full(n_ch, grid.effective_vane_eps, dtype=np.float64))
+        vane_patterns.append(
+            build_vane_pattern(
+                geom,
+                grid.vane_pattern,
+                n_rods=n_rods,
+                custom=grid.vane_pattern_custom,
+            )
+        )
+
+        # Fator CHF / TDC aplicado no volume da grade e no vão a jusante até a próxima grade
+        if grid.tdc > 0.0 or grid.f_chf_override > 0.0:
+            z_next = ordered[idx_g + 1].z_bottom if idx_g + 1 < n_grids else float(geom.z_nodes[-1])
+            g_sp = max(0.10, min(float(grid_spacings[idx_g]), 1.50))
+            tdc_eff_val = grid.tdc * ((0.6604 / g_sp) ** 0.8) if grid.tdc > 0.0 else 0.0
+
+            for n in range(cell, n_z):
+                if z_mid[n] > z_next + 1.0e-9:
+                    break
+                if grid.f_chf_override > 0.0:
+                    f_chf_grid_override[n, :] = grid.f_chf_override
+                elif tdc_eff_val > 0.0:
+                    grid_tdc_eff[n, :] = max(float(grid_tdc_eff[n, 0]), tdc_eff_val)
+
+    # Decaimento axial a jusante para mistura turbulenta, força de aleta e HTC (YHL)
+    for n in range(n_z):
+        zn = float(z_mid[n])
+        upstream: list[int] = [
+            idx_g
+            for idx_g, plc in enumerate(ordered)
+            if n >= plc.cell_index and zn >= plc.z_bottom - 1.0e-9
+        ]
+        if not upstream:
+            continue
+
+        active_indices = [upstream[-1]] if sup == "nearest" else upstream
+
+        for idx_g in active_indices:
+            plc = ordered[idx_g]
+            grid = spacer_grids[plc.grid_index]
+            dz_down = max(0.0, zn - plc.z_top)
+
+            # 1. HTC (Yao-Hochreiter-Leech)
+            theta_rad = math.radians(grid.vane_angle_deg)
+            eps_ch = blockage_per_grid[idx_g]
+            ev_ch = vane_eps_per_grid[idx_g]
+            for i in range(n_ch):
+                mult_k = yhl_htc_multiplier(
+                    dz_down,
+                    float(geom.dh[i]),
+                    float(eps_ch[i]),
+                    float(ev_ch[i]),
+                    theta_rad,
+                )
+                if sup == "sum":
+                    htc_grid_mult[n, i] += mult_k - 1.0
+                else:
+                    htc_grid_mult[n, i] = max(float(htc_grid_mult[n, i]), mult_k)
+
+            # 2. Mistura turbulenta (beta_grid_add) e força direcionada de aleta (vane_force_coeff)
+            if n_gap > 0 and (grid.delta_beta_mv > 0.0 or grid.effective_vane_force_0 > 0.0):
+                pat = vane_patterns[idx_g]
+                c_vane_0 = grid.effective_vane_force_0
+                for g in range(n_gap):
+                    dhg = max(float(dh_gap[g]), 1.0e-6)
+                    if grid.delta_beta_mv > 0.0:
+                        db_k = grid.delta_beta_mv * math.exp(
+                            -dz_down / (grid.decay_length_mix_dh * dhg)
+                        )
+                        if sup == "sum":
+                            beta_grid_add[n, g] += db_k
+                        else:
+                            beta_grid_add[n, g] = max(float(beta_grid_add[n, g]), db_k)
+
+                    if c_vane_0 > 0.0 and pat[g] != 0.0:
+                        cv_k = (
+                            float(pat[g])
+                            * c_vane_0
+                            * math.exp(-dz_down / (grid.decay_length_vane_dh * dhg))
+                        )
+                        if sup == "sum":
+                            vane_force_coeff[n, g] += cv_k
+                        elif abs(cv_k) > abs(float(vane_force_coeff[n, g])):
+                            vane_force_coeff[n, g] = cv_k
+
+    vane_swirl_divfree = project_divergence_free_swirl(geom, vane_force_coeff)
+
+    return SubchannelGeometry(
+        z_nodes=geom.z_nodes,
+        dz=geom.dz,
+        area=geom.area,
+        wetted_perim=geom.wetted_perim,
+        heated_perim=geom.heated_perim,
+        dh=geom.dh,
+        gap_from=geom.gap_from,
+        gap_to=geom.gap_to,
+        gap_width=geom.gap_width,
+        gap_length=geom.gap_length,
+        ch_gap_ptr=geom.ch_gap_ptr,
+        ch_gap_indices=geom.ch_gap_indices,
+        ch_gap_sign=geom.ch_gap_sign,
+        k_grid=k_grid,
+        grid_rehme_eps2=grid_rehme_eps2,
+        beta_grid_add=beta_grid_add,
+        vane_force_coeff=vane_force_coeff,
+        vane_swirl_divfree=vane_swirl_divfree,
+        htc_grid_mult=htc_grid_mult,
+        grid_tdc_eff=grid_tdc_eff,
+        f_chf_grid_override=f_chf_grid_override,
+    )
+
+
+# ==================== CATÁLOGOS PADRÃO DE GRADES PWR ====================
+
+
+def westinghouse_17x17_grids(
+    height: float = 3.66,
+    *,
+    loss_model: str = "direct",
+    include_ifm: bool = True,
+    vane_pattern: str = "checkerboard_swirl",
+) -> tuple[SpacerGridSpec, ...]:
+    """Banco típico Westinghouse 17x17 (2 NMV extremas + 6 MV estruturais + 3 IFMs opcionais)."""
+    scale = height / 3.66
+    # Elevações nominais padrão (VERA/BEAVRS) escaladas para `height`
+    nmv_locs = (0.04 * scale, 3.62 * scale)
+    mv_locs = tuple(z * scale for z in (0.61, 1.13, 1.65, 2.17, 2.69, 3.21))
+    ifm_locs = tuple(z * scale for z in (1.91, 2.43, 2.95)) if include_ifm else ()
+
+    grids: list[SpacerGridSpec] = []
+    for z in nmv_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.038,
+                grid_type="nmv",
+                loss_model=loss_model,
+                k_loss=0.80,
+                blockage_ratio=0.21,
+                eps_strap=0.14,
+                eps_spring=0.06,
+                eps_vane=0.0,
+                vane_pattern="none",
+                vane_angle_deg=0.0,
+                delta_beta_mv=0.004,
+                tdc=0.019,
+            )
+        )
+    for z in mv_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.042,
+                grid_type="mv",
+                loss_model=loss_model,
+                k_loss=1.05,
+                blockage_ratio=0.26,
+                eps_strap=0.14,
+                eps_spring=0.05,
+                eps_vane=0.07,
+                vane_pattern=vane_pattern,
+                vane_angle_deg=28.0,
+                delta_beta_mv=0.020,
+                tdc=0.038,
+            )
+        )
+    for z in ifm_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.025,
+                grid_type="ifm",
+                loss_model=loss_model,
+                k_loss=0.65,
+                blockage_ratio=0.20,
+                eps_strap=0.10,
+                eps_spring=0.02,
+                eps_vane=0.07,
+                vane_pattern=vane_pattern,
+                vane_angle_deg=30.0,
+                delta_beta_mv=0.022,
+                tdc=0.052,
+            )
+        )
+    grids.sort(key=lambda g: g.z_center)
+    return tuple(grids)
+
+
+def kwu_16x16_grids(
+    height: float = 3.90,
+    *,
+    loss_model: str = "direct",
+    vane_pattern: str = "checkerboard_swirl",
+) -> tuple[SpacerGridSpec, ...]:
+    """Banco típico Siemens/KWU 16x16-20 (Angra 2 / Konvoi): 2 NMV extremas + 7 MV."""
+    scale = height / 3.90
+    nmv_locs = (0.06 * scale, 3.84 * scale)
+    mv_locs = tuple(z * scale for z in (0.55, 1.08, 1.61, 2.14, 2.67, 3.20, 3.55))
+
+    grids: list[SpacerGridSpec] = []
+    for z in nmv_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.040,
+                grid_type="nmv",
+                loss_model=loss_model,
+                k_loss=0.75,
+                blockage_ratio=0.20,
+                eps_strap=0.14,
+                eps_spring=0.05,
+                eps_vane=0.0,
+                vane_pattern="none",
+                vane_angle_deg=0.0,
+                delta_beta_mv=0.004,
+                tdc=0.019,
+            )
+        )
+    for z in mv_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.042,
+                grid_type="mv",
+                loss_model=loss_model,
+                k_loss=1.00,
+                blockage_ratio=0.25,
+                eps_strap=0.14,
+                eps_spring=0.05,
+                eps_vane=0.06,
+                vane_pattern=vane_pattern,
+                vane_angle_deg=26.0,
+                delta_beta_mv=0.018,
+                tdc=0.036,
+            )
+        )
+    grids.sort(key=lambda g: g.z_center)
+    return tuple(grids)
+
+
+def psbt_b5_grids(
+    *,
+    loss_model: str = "direct",
+    k_mv: float = 1.0,
+    k_nmv: float = 0.7,
+    k_simple: float = 0.4,
+    vane_pattern: str = "checkerboard_swirl",
+) -> tuple[SpacerGridSpec, ...]:
+    """As 17 grades reais do OECD/NEA PSBT Fase I Exercício 2 (Feixe 5x5 B5, H = 3.658 m).
+
+    Composição oficial: 7 grades com aletas misturadoras (MV), 2 grades sem aletas (NMV)
+    nas extremidades e 8 grades de suporte simples intermediárias.
+    """
+    mv_locs = (0.471, 0.925, 1.378, 1.832, 2.285, 2.739, 3.247)
+    nmv_locs = (0.0025, 3.638)
+    simple_locs = (0.237, 0.698, 1.151, 1.605, 2.059, 2.512, 2.993, 3.501)
+
+    grids: list[SpacerGridSpec] = []
+    for z in nmv_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.035,
+                grid_type="nmv",
+                loss_model=loss_model,
+                k_loss=k_nmv,
+                blockage_ratio=0.20,
+                eps_strap=0.14,
+                eps_spring=0.05,
+                eps_vane=0.0,
+                vane_pattern="none",
+                vane_angle_deg=0.0,
+                delta_beta_mv=0.003,
+                tdc=0.019,
+            )
+        )
+    for z in mv_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.040,
+                grid_type="mv",
+                loss_model=loss_model,
+                k_loss=k_mv,
+                blockage_ratio=0.25,
+                eps_strap=0.14,
+                eps_spring=0.05,
+                eps_vane=0.06,
+                vane_pattern=vane_pattern,
+                vane_angle_deg=28.0,
+                delta_beta_mv=0.015,
+                tdc=0.038,
+            )
+        )
+    for z in simple_locs:
+        grids.append(
+            SpacerGridSpec(
+                z_center=z,
+                strap_height=0.025,
+                grid_type="simple",
+                loss_model=loss_model,
+                k_loss=k_simple,
+                blockage_ratio=0.14,
+                eps_strap=0.11,
+                eps_spring=0.01,
+                eps_vane=0.0,
+                vane_pattern="none",
+                vane_angle_deg=0.0,
+                delta_beta_mv=0.0,
+                tdc=0.0,
+            )
+        )
+    grids.sort(key=lambda g: g.z_center)
+    return tuple(grids)
+
+
+def uniform_mv_grids(
+    height: float = 3.66,
+    n_grids: int = 5,
+    *,
+    loss_model: str = "direct",
+    k_loss: float = 0.9,
+    vane_pattern: str = "checkerboard_swirl",
+) -> tuple[SpacerGridSpec, ...]:
+    """Cria `n_grids` grades misturadoras igualmente espaçadas ao longo da altura ativa."""
+    if n_grids < 1:
+        return ()
+    step = height / float(n_grids + 1)
+    return tuple(
+        SpacerGridSpec(
+            z_center=(k + 1) * step,
+            strap_height=min(0.040, 0.25 * step),
+            grid_type="mv",
+            loss_model=loss_model,
+            k_loss=k_loss,
+            blockage_ratio=0.24,
+            eps_strap=0.14,
+            eps_spring=0.04,
+            eps_vane=0.06,
+            vane_pattern=vane_pattern,
+            vane_angle_deg=28.0,
+            delta_beta_mv=0.018,
+            tdc=0.038,
+        )
+        for k in range(n_grids)
+    )
+
+
+def get_standard_spacer_grid_bank(
+    preset: str,
+    height: float,
+    *,
+    loss_model: str = "direct",
+    vane_pattern: str = "checkerboard_swirl",
+) -> tuple[SpacerGridSpec, ...]:
+    """Resolve um nome de catálogo padrão para sua tupla de `SpacerGridSpec`."""
+    key = preset.strip().lower()
+    if key in ("none", "legacy_mid"):
+        return ()
+    if key == "westinghouse_17x17":
+        return westinghouse_17x17_grids(
+            height=height, loss_model=loss_model, include_ifm=True, vane_pattern=vane_pattern
+        )
+    if key == "westinghouse_17x17_no_ifm":
+        return westinghouse_17x17_grids(
+            height=height, loss_model=loss_model, include_ifm=False, vane_pattern=vane_pattern
+        )
+    if key == "kwu_16x16":
+        return kwu_16x16_grids(height=height, loss_model=loss_model, vane_pattern=vane_pattern)
+    if key == "psbt_b5":
+        return psbt_b5_grids(loss_model=loss_model, vane_pattern=vane_pattern)
+    if key == "uniform_mv":
+        return uniform_mv_grids(height=height, n_grids=5, loss_model=loss_model, vane_pattern=vane_pattern)
+    raise ValueError(
+        f"Catálogo de grades desconhecido: '{preset}'. "
+        "Use 'none', 'legacy_mid', 'westinghouse_17x17', 'westinghouse_17x17_no_ifm', "
+        "'kwu_16x16', 'psbt_b5' ou 'uniform_mv'."
+    )
