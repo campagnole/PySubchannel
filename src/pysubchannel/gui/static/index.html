@@ -14,10 +14,27 @@
         <div class="brand-title-row">
           <span class="brand-dot" aria-hidden="true"></span>
           <h1>PySubchannel</h1>
-          <span id="app-version" class="version-badge">v0.2.0</span>
+          <span id="app-version" class="version-badge">v0.3.0</span>
         </div>
         <p class="brand-subtitle">Termohidráulica por Subcanal PWR (SIMPLE · Numba)</p>
       </header>
+
+      <div id="sidebar-coupling-note" class="sidebar-coupling-note hidden">
+        <div class="coupling-sidebar-card">
+          <span class="soon-badge">SOON · EM BREVE</span>
+          <h3>Acoplamento Multifísico</h3>
+          <p>
+            Este módulo integrará o núcleo MIT do PySubchannel a códigos externos de neutrônica,
+            termo-estrutural e de sistema sem modificar os solvers internos.
+          </p>
+          <ul>
+            <li><strong>OpenMC</strong> (neutrônica Monte Carlo)</li>
+            <li><strong>preCICE</strong> (OpenFOAM / OFFBEAT)</li>
+            <li><strong>FMI</strong> (OpenModelica / planta)</li>
+          </ul>
+          <p class="hint-text">Selecione <strong>Subcanal</strong> ou <strong>Reator Completo</strong> no topo para executar simulações agora.</p>
+        </div>
+      </div>
 
       <form id="sim-form" class="config-scroll" autocomplete="off">
         <!-- Cenário / Preset -->
@@ -28,6 +45,122 @@
             <select id="preset" name="preset"></select>
           </div>
           <p id="preset-desc" class="hint-text"></p>
+        </section>
+
+        <!-- Núcleo Completo Multi-Escala, Bocais & Aranha (Onda 3) -->
+        <section class="cfg-group hidden" data-core-only>
+          <h2>Núcleo Multi-Escala (Onda 3)</h2>
+          <div class="field-grid">
+            <div class="field">
+              <label for="core_symmetry">Setor de simetria</label>
+              <select id="core_symmetry" name="core_symmetry">
+                <option value="quarter">1/4 de Núcleo</option>
+                <option value="full">Núcleo Completo (360°)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="core_fidelity">Fidelidade</label>
+              <select id="core_fidelity" name="core_fidelity">
+                <option value="zooming">Zooming Multi-Escala (2-way)</option>
+                <option value="lumped_1ch">Lumped (1 canal/elem.)</option>
+                <option value="lumped_4ch">Lumped (4 quadrantes/elem.)</option>
+                <option value="pin_by_pin">Pino-a-Pino (Full-Core)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="core_boundary_mode">Interface inter-elem.</label>
+              <select id="core_boundary_mode" name="core_boundary_mode">
+                <option value="shared">Compartilhada (CTF/SCF)</option>
+                <option value="split">Separada (Gaps explícitos)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="core_inlet_bc_mode">Pleno inferior</label>
+              <select id="core_inlet_bc_mode" name="core_inlet_bc_mode">
+                <option value="uniform_pressure">Pressão uniforme (ΔP igual)</option>
+                <option value="mass_flow">Vazão prescrita</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="core_linear_solver">Solver linear P'</label>
+              <select id="core_linear_solver" name="core_linear_solver">
+                <option value="auto">Automático (2-Níveis)</option>
+                <option value="pcg_2level">PCG 2-Níveis (Numba)</option>
+                <option value="pcg_pyamg">PCG + AMG (pyamg — experimental)</option>
+                <option value="pcg_ssor">PCG 3D SSOR</option>
+              </select>
+            </div>
+            <div id="pyamg-inline-warn" class="inline-warn-box field-full hidden">
+              ⚠ <strong>Atenção (AMG):</strong> <code>pcg_pyamg</code> pode apresentar oscilações ou
+              instabilidade em casos bifásicos, zooming ou com bloqueios severos. Em caso de dificuldade
+              de convergência, use <strong>Automático</strong> ou <strong>PCG 2-Níveis</strong>.
+            </div>
+            <div class="field">
+              <label for="core_radial_profile">Perfil radial núcleo</label>
+              <select id="core_radial_profile" name="core_radial_profile">
+                <option value="beavrs">BEAVRS 17×17</option>
+                <option value="cosine">Cossenoidal</option>
+                <option value="uniform">Uniforme</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="core_total_power_mw">Potência núcleo [MW]</label>
+              <input id="core_total_power_mw" name="core_total_power_mw" type="number" min="0" max="6000" step="any" value="3411" />
+            </div>
+            <div class="field">
+              <label for="core_total_flow_kg_s">Vazão núcleo [kg/s]</label>
+              <input id="core_total_flow_kg_s" name="core_total_flow_kg_s" type="number" min="10" max="50000" step="any" value="17400" />
+            </div>
+            <div class="field field-full">
+              <label for="core_zoom_assemblies">Elementos em Zooming (ay,ax; ...)</label>
+              <input id="core_zoom_assemblies" name="core_zoom_assemblies" type="text" value="7,8" placeholder="ex.: 7,8; 8,8" />
+            </div>
+            <div class="field">
+              <label for="core_bypass_flow_fraction">Fração bypass [-]</label>
+              <input id="core_bypass_flow_fraction" name="core_bypass_flow_fraction" type="number" min="0" max="0.3" step="0.01" value="0.05" />
+            </div>
+            <div class="field">
+              <label class="check-row" style="margin-top: 18px;">
+                <input id="core_bypass_enabled" name="core_bypass_enabled" type="checkbox" checked />
+                <span>Canal de Bypass</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bocais Inferior/Superior, Bloqueios & Aranha RCCA (Onda 3) -->
+        <section class="cfg-group hidden" data-core-only>
+          <h2>Bocais, Bloqueios &amp; Aranha (RCCA)</h2>
+          <div class="field-grid">
+            <div class="field">
+              <label for="lower_nozzle_k">K bocal inferior [-]</label>
+              <input id="lower_nozzle_k" name="lower_nozzle_k" type="number" min="0" max="50" step="any" value="1.8" />
+            </div>
+            <div class="field">
+              <label for="upper_nozzle_k">K bocal superior [-]</label>
+              <input id="upper_nozzle_k" name="upper_nozzle_k" type="number" min="0" max="50" step="any" value="1.4" />
+            </div>
+            <div class="field field-full">
+              <label for="inlet_blockage_spec">Bloqueio entrada (ay,ax[:iy,ix]:ε)</label>
+              <input id="inlet_blockage_spec" name="inlet_blockage_spec" type="text" placeholder="ex.: 7,8:0.4 ou 7,8,9,9:1.0" />
+            </div>
+            <div class="field field-full">
+              <label for="outlet_blockage_spec">Bloqueio saída (ay,ax[:iy,ix]:ε)</label>
+              <input id="outlet_blockage_spec" name="outlet_blockage_spec" type="text" placeholder="ex.: 7,8,9,9:1.0" />
+            </div>
+            <div class="field field-full">
+              <label for="spider_insertion_spec">Aranha RCCA (ay,ax:inserção 0–1)</label>
+              <input id="spider_insertion_spec" name="spider_insertion_spec" type="text" value="7,7:1.0; 9,9:0.5" placeholder="0=ARO, 1=ARI assentada" />
+            </div>
+            <div class="field">
+              <label for="spider_k_seated">K aranha ARI [-]</label>
+              <input id="spider_k_seated" name="spider_k_seated" type="number" min="0" max="30" step="any" value="2.5" />
+            </div>
+            <div class="field">
+              <label for="spider_blockage_seated">Bloq. aranha ARI [-]</label>
+              <input id="spider_blockage_seated" name="spider_blockage_seated" type="number" min="0" max="0.95" step="0.05" value="0.25" />
+            </div>
+          </div>
         </section>
 
         <!-- Geometria e Malha -->
@@ -295,17 +428,41 @@
         </details>
       </form>
 
-      <footer class="sidebar-footer">
-        <button id="run-btn" type="submit" form="sim-form" class="btn-primary">
-          <span class="spinner hidden" id="run-spinner"></span>
-          <span id="run-btn-label">Executar Simulação</span>
-        </button>
+      <footer class="sidebar-footer" id="sidebar-footer">
+        <div class="run-actions-row">
+          <button id="run-btn" type="submit" form="sim-form" class="btn-primary">
+            <span class="spinner hidden" id="run-spinner"></span>
+            <span id="run-btn-label">Executar Simulação</span>
+          </button>
+          <button id="stop-btn" type="button" class="btn-danger hidden" title="Interromper simulação em andamento">
+            ⏹ Parar
+          </button>
+        </div>
+        <div id="sim-progress-wrap" class="sim-progress-wrap hidden">
+          <div id="sim-progress-fill" class="sim-progress-fill" style="width: 0%"></div>
+        </div>
         <div id="status-line" class="status-line">Pronto para simular.</div>
       </footer>
     </aside>
 
     <!-- PAINEL DIREITO: VISUALIZAÇÃO DOS RESULTADOS -->
     <main class="workspace">
+      <!-- BARRA MASTER: 3 MÓDULOS PRINCIPAIS -->
+      <nav class="master-nav" id="master-nav" role="tablist" aria-label="Módulos principais do PySubchannel">
+        <button type="button" class="master-tab active" data-master="subchannel" role="tab" aria-selected="true">
+          <span class="master-tab-title">Subcanal</span>
+          <span class="master-tab-sub">Feixes PWR · PSBT · Dakota</span>
+        </button>
+        <button type="button" class="master-tab" data-master="core" role="tab" aria-selected="false">
+          <span class="master-tab-title">Reator Completo</span>
+          <span class="master-tab-sub">Núcleo Multi-Escala · Bocais · RCCA</span>
+        </button>
+        <button type="button" class="master-tab" data-master="coupling" role="tab" aria-selected="false">
+          <span class="master-tab-title">Acoplamento <span class="soon-badge">Soon</span></span>
+          <span class="master-tab-sub">OpenMC · preCICE · FMI</span>
+        </button>
+      </nav>
+
       <!-- KPI Strip -->
       <section class="kpi-strip" id="kpi-strip">
         <div class="kpi-card">
@@ -352,22 +509,30 @@
       <section id="error-banner" class="error-banner hidden"></section>
 
       <!-- Barra de seleção de visualização + Exportação VTK -->
-      <section class="viz-toolbar">
+      <section class="viz-toolbar" id="viz-toolbar">
         <div class="view-selector-group">
           <label for="view-select" class="toolbar-label">Visualização:</label>
           <select id="view-select" class="view-select">
-            <option value="map2d">Mapa 2D Transversal (Subcanais)</option>
-            <option value="axial">Perfis Axiais 1D</option>
-            <option value="radial">Perfil Radial 1D da Vareta</option>
-            <option value="data">Dados &amp; Conservação</option>
-            <option value="opt">Otimização &amp; Dakota</option>
+            <option value="map2d" data-master-scope="subchannel">Mapa 2D Transversal (Subcanais)</option>
+            <option value="core" data-master-scope="core">Mapa do Núcleo (2D + Drill-Down)</option>
+            <option value="axial" data-master-scope="subchannel">Perfis Axiais 1D</option>
+            <option value="radial" data-master-scope="subchannel">Perfil Radial 1D da Vareta</option>
+            <option value="data" data-master-scope="both">Dados &amp; Conservação</option>
+            <option value="opt" data-master-scope="subchannel">Otimização &amp; Dakota</option>
+            <option value="console" data-master-scope="both">Console / Terminal</option>
           </select>
           <nav class="view-pills" role="tablist" aria-label="Modos de visualização">
-            <button type="button" class="pill active" data-view="map2d">Mapa 2D</button>
-            <button type="button" class="pill" data-view="axial">Perfis Axiais</button>
-            <button type="button" class="pill" data-view="radial">Perfil Radial</button>
-            <button type="button" class="pill" data-view="data">Dados &amp; Tabela</button>
-            <button type="button" class="pill" data-view="opt">Otimização &amp; Dakota</button>
+            <button type="button" class="pill active" id="pill-map2d" data-view="map2d" data-master-scope="subchannel">Mapa 2D</button>
+            <button type="button" class="pill hidden" id="pill-core" data-view="core" data-master-scope="core">Núcleo 2D</button>
+            <button type="button" class="pill" id="pill-axial" data-view="axial" data-master-scope="subchannel">Perfis Axiais</button>
+            <button type="button" class="pill" id="pill-radial" data-view="radial" data-master-scope="subchannel">Perfil Radial</button>
+            <button type="button" class="pill" id="pill-data" data-view="data" data-master-scope="both">Dados &amp; Tabela</button>
+            <button type="button" class="pill" id="pill-opt" data-view="opt" data-master-scope="subchannel">Otimização &amp; Dakota</button>
+            <button type="button" class="pill pill-console" id="pill-console" data-view="console" data-master-scope="both">
+              <span class="console-dot idle" id="console-live-dot"></span>
+              <span>Console</span>
+              <span class="console-badge hidden" id="console-warn-badge">0</span>
+            </button>
           </nav>
         </div>
 
@@ -427,6 +592,55 @@
               <p class="hint-text">Clique em um subcanal ou vareta no mapa para inspecionar e sincronizar com os gráficos 1D.</p>
               <div id="inspector-body" class="inspector-body"></div>
             </aside>
+          </div>
+        </div>
+
+        <!-- VIEW 1B: MAPA DO NÚCLEO MULTI-ESCALA + DRILL-DOWN (ONDA 3) -->
+        <div id="view-core" class="viz-panel hidden">
+          <div class="panel-controls">
+            <div class="ctrl-item">
+              <label for="core-map-field">Mapa do Núcleo:</label>
+              <select id="core-map-field">
+                <option value="t_out_max_K">T saída máx. [K]</option>
+                <option value="t_out_avg_K">T saída média [K]</option>
+                <option value="power_MW">Potência [MW]</option>
+                <option value="min_dnbr">DNBR mínimo [-]</option>
+                <option value="max_void">Fração de vazio máx. [-]</option>
+                <option value="f_delta_h_max">F_ΔH máx. [-]</option>
+                <option value="delta_p_kPa">Queda de pressão ΔP [kPa]</option>
+                <option value="spider_insertion">Inserção Aranha RCCA [-]</option>
+              </select>
+            </div>
+            <div class="ctrl-item">
+              <label for="core-drill-field">Drill-Down Elemento:</label>
+              <select id="core-drill-field">
+                <option value="t_out_c">T saída [°C]</option>
+                <option value="void_out">Vazio α saída [-]</option>
+                <option value="dnbr_min">DNBR mínimo [-]</option>
+                <option value="vel_out_m_s">Velocidade saída [m/s]</option>
+                <option value="f_delta_h">F_ΔH [-]</option>
+                <option value="delta_p_kpa">ΔP total [kPa]</option>
+                <option value="inlet_k_loss">K bocal/bloq. entrada [-]</option>
+                <option value="outlet_k_loss">K bocal/aranha saída [-]</option>
+              </select>
+            </div>
+            <span id="core-bypass-badge" class="mono-badge">Bypass: —</span>
+          </div>
+          <div class="core-split-layout">
+            <div class="canvas-wrap">
+              <canvas id="core-map-canvas"></canvas>
+              <div id="core-map-tooltip" class="tooltip hidden"></div>
+            </div>
+            <div class="core-drill-pane">
+              <div class="core-drill-header">
+                <strong id="core-drill-title">Elemento selecionado</strong>
+                <span id="core-drill-meta" class="mono-badge">—</span>
+              </div>
+              <div class="canvas-wrap core-drill-canvas-wrap">
+                <canvas id="core-drill-canvas"></canvas>
+              </div>
+              <div id="core-inspector" class="inspector-body core-inspector-box"></div>
+            </div>
           </div>
         </div>
 
@@ -649,6 +863,97 @@
                   <tbody id="opt-tbody"></tbody>
                 </table>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 6: CONSOLE / TERMINAL DE EXECUÇÃO E CONVERGÊNCIA -->
+        <div id="view-console" class="viz-panel hidden">
+          <div class="console-toolbar">
+            <div class="console-toolbar-left">
+              <span id="console-status-pill" class="console-status-pill idle">Pronto</span>
+              <span id="console-iter-meta" class="mono-badge">Iterações: —</span>
+              <button type="button" id="console-stop-btn" class="btn-danger-sm hidden">⏹ Parar Simulação</button>
+            </div>
+            <div class="console-toolbar-right">
+              <div class="console-filters" role="group" aria-label="Filtro de log">
+                <button type="button" class="btn-mini active" data-log-filter="all">Todos</button>
+                <button type="button" class="btn-mini" data-log-filter="warn">Avisos &amp; Erros</button>
+                <button type="button" class="btn-mini" data-log-filter="iter">Iterações</button>
+              </div>
+              <label class="ctrl-check">
+                <input id="console-autoscroll" type="checkbox" checked />
+                <span>Auto-scroll</span>
+              </label>
+              <button type="button" id="console-copy-btn" class="btn-mini">Copiar</button>
+              <button type="button" id="console-clear-btn" class="btn-mini">Limpar</button>
+            </div>
+          </div>
+          <div class="console-layout">
+            <div class="console-chart-card">
+              <div class="console-chart-header">
+                <strong>Convergência Numérica em Tempo Real (log₁₀ dos resíduos SIMPLE)</strong>
+                <span class="console-legend">
+                  <span class="leg-item"><i class="leg-swatch" style="background:#38bdf8"></i>res_P</span>
+                  <span class="leg-item"><i class="leg-swatch" style="background:#f59e0b"></i>res_H</span>
+                  <span class="leg-item"><i class="leg-swatch" style="background:#a78bfa"></i>res_Pleno</span>
+                </span>
+              </div>
+              <div class="console-canvas-wrap">
+                <canvas id="console-conv-canvas"></canvas>
+              </div>
+            </div>
+            <div class="console-terminal" id="console-output" role="log" aria-live="polite">
+              <div class="log-line log-info"><span class="log-ts">--:--:--</span><span class="log-tag">[INFO]</span><span class="log-msg">Console pronto. Execute uma simulação para acompanhar convergência, avisos e erros em tempo real.</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 7: ACOPLAMENTO MULTIFÍSICO (SOON / EM BREVE) -->
+        <div id="view-coupling" class="viz-panel hidden">
+          <div class="coupling-coming-soon">
+            <div class="coupling-hero">
+              <span class="soon-badge soon-badge-lg">SOON · EM BREVE</span>
+              <h2>Acoplamento Multifísico</h2>
+              <p>
+                A camada de acoplamento externo do PySubchannel está prevista no roteiro após a Onda 3,
+                consumindo diretamente o protocolo desacoplado <code>CouplableThermalHydraulics</code>
+                (<code>SubchannelSession</code>) em unidades SI sem alterar o núcleo MIT.
+              </p>
+            </div>
+            <div class="coupling-cards-grid">
+              <article class="coupling-card">
+                <div class="coupling-card-top">
+                  <h3>Neutrônica (OpenMC)</h3>
+                  <span class="soon-badge">Soon</span>
+                </div>
+                <p>
+                  Iteração de Picard acoplada (<em>tight coupling</em>) com troca de densidade de refrigerante,
+                  temperatura Doppler efetiva (Rowlands) e potência linear por vareta/elemento via <code>openmc.lib</code>.
+                </p>
+              </article>
+              <article class="coupling-card">
+                <div class="coupling-card-top">
+                  <h3>CFD &amp; Combustível (preCICE)</h3>
+                  <span class="soon-badge">Soon</span>
+                </div>
+                <p>
+                  Acoplamento por processos independentes via <strong>preCICE</strong> para códigos GPL
+                  (<strong>OpenFOAM</strong> para plenos/CFD 3D e <strong>OFFBEAT</strong> para desempenho
+                  termo-mecânico da vareta), preservando o licenciamento MIT do núcleo.
+                </p>
+              </article>
+              <article class="coupling-card">
+                <div class="coupling-card-top">
+                  <h3>Códigos de Sistema (FMI)</h3>
+                  <span class="soon-badge">Soon</span>
+                </div>
+                <p>
+                  Exportação como FMU (<em>Functional Mock-up Interface</em> / <code>fmpy</code>) para
+                  co-simulação com <strong>OpenModelica</strong> e circuitos primários de usinas PWR
+                  (incluindo regime transiente da Onda 4).
+                </p>
+              </article>
             </div>
           </div>
         </div>

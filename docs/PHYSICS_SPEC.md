@@ -34,7 +34,7 @@ $$\dot{m}_{i, n+1} - \dot{m}_{i, n} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{
 ### 3.2 Conservação de Energia
 $$\dot{m}_{i, n+1} h_{i, n+1} - \dot{m}_{i, n} h_{i, n} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} h^*_{g, n+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, q'^T_{g, n+1} = q'_{i, n} \Delta z_n$$
 
-onde $h^*_g$ é a entalpia *donor-cell* e a mistura turbulenta sem transferência líquida de massa é $q'^T_g = w'^T_g \big[(h_{\text{from}[g]} - h_{\text{to}[g]}) - \Delta h_{\text{eq},g}^{\text{VD}}\big]$, com $w'^T_g = \Theta_{\text{TP},g}\,\beta_{\text{eff},g} \bar{G}_g s_g$ ($\Theta_{\text{TP},g}$ via multiplicador de Beus na Seção 5.10 e termo opcional de deriva de vazio EMVD $\Delta h_{\text{eq},g}^{\text{VD}}$ na Seção 5.11).
+onde $h^*_g$ é a entalpia *donor-cell* e a mistura turbulenta sem transferência líquida de massa é $q'^T_g = w'^T_g \big[(h_{\text{from}[g]} - h_{\text{to}[g]}) - \Delta h_{\text{eq},g}^{\text{VD}}\big]$, com $w'^T_g = \Theta_{\text{TP},g}\,(\gamma_{\beta,g}\beta_{\text{bare}} + \Delta\beta_{\text{grid},n,g})\,\bar{G}_g s_g$ ($\Theta_{\text{TP},g}$ via multiplicador de Beus na Seção 5.10, termo opcional de deriva de vazio EMVD $\Delta h_{\text{eq},g}^{\text{VD}}$ na Seção 5.11 e fator de escala multi-escala $\gamma_{\beta,g} = \text{gap\_beta\_mult}[g]$ da Seção 10.2, igual a $1.0$ no modo pino-a-pino).
 
 ### 3.3 Conservação de Momento Axial
 $$(P_{i, n+1} - P_{i, n}) A_i + \left(\frac{\dot{m}_{i, n+1}^2}{\rho_{i, n+1} A_i} - \frac{\dot{m}_{i, n}^2}{\rho_{i, n} A_i}\right) + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} u^*_{g, n+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, f_T w'^T_{g, n+1} (u_{\text{from}[g]} - u_{\text{to}[g]}) = -\Delta z_n \left(\frac{\phi_{lo}^2 f_i}{2 D_{h,i}} + \frac{\phi_{grid}^2 K_{grid, i, n}}{2 \Delta z_n}\right) \frac{\dot{m}_i |\dot{m}_i|}{\rho_i A_i} - \rho_i g_0 A_i \Delta z_n$$
@@ -42,9 +42,9 @@ $$(P_{i, n+1} - P_{i, n}) A_i + \left(\frac{\dot{m}_{i, n+1}^2}{\rho_{i, n+1} A_
 No modo monofásico, $\phi_{lo}^2 = \phi_{grid}^2 = 1$.
 
 ### 3.4 Conservação de Momento Lateral (Gap $g$)
-$$\frac{(u^*_g w'_g)_{n+1} - (u^*_g w'_g)_n}{\Delta z_n} + \frac{K_G}{2 \rho^*_g s_g l_g} |w'_{g, n+1}| w'_{g, n+1} = \frac{s_g}{l_g} \left(P_{\text{from}[g], n+1} - P_{\text{to}[g], n+1}\right)$$
+$$\frac{(u^*_g w'_g)_{n+1} - (u^*_g w'_g)_n}{\Delta z_n} + \frac{K_{G,g}}{2 \rho^*_g s_g l_g} |w'_{g, n+1}| w'_{g, n+1} = \frac{s_g}{l_g} \left(P_{\text{from}[g], n+1} - P_{\text{to}[g], n+1}\right)$$
 
-O acoplamento pressão–velocidade é resolvido globalmente via esquema **SIMPLE** com matriz esparsa Simétrica Positiva Definida (SPD) de correção de pressão $P'$, assegurando conservação exata de massa a cada iteração.
+onde $K_{G,g} = \gamma_{K,g}\,K_G$ ($\gamma_{K,g} = \text{gap\_k\_mult}[g]$, igual a $1.0$ em malhas pino-a-pino e escalado pelo número equivalente de fileiras de varetas em malhas *coarse*/multi-escala na Seção 10.2). O acoplamento pressão–velocidade é resolvido globalmente via esquema **SIMPLE** com matriz esparsa Simétrica Positiva Definida (SPD) de correção de pressão $P'$, assegurando conservação exata de massa a cada iteração. Nos planos de fronteira $z = 0$ e $z = H$, perdas localizadas de bocal inferior ($K_{\text{inlet},i}$), bocal superior / aranha ($K_{\text{outlet},i}$) e bloqueios locais parciais/totais seguem a Seção 10.3.
 
 ## 4. Condução Radial 1D na Vareta Combustível
 $$\frac{1}{r} \frac{d}{dr}\left(k(T) \, r \frac{dT}{dr}\right) + q'''(r, z_n) = 0$$
@@ -215,6 +215,61 @@ Tabela 2D $(P, h)$ para propriedades de líquido ($\rho, T, \mu, k, c_p$) e curv
 - **Exercício 2 (Feixe 5×5 B5):** 25 varetas, 36 subcanais, 60 gaps, duto de $64.9\text{ mm}$, $L = 3.658\text{ m}$, distribuição radial Tipo A (3×3 internas = 100%, 16 periféricas = 85%), 17 grades espaçadoras (7 MV, 2 NMV, 8 simples) modeladas via `SpacerGridSpec` e medição nos 4 subcanais centrais em $z = 3.177\text{ m}$ (Run 5.1121, $\alpha_{exp} = 0.1791$).
 
 ## 9. Critérios Obrigatórios de Verificação
-1. **Conservação Global:** $|\sum_i \dot{m}_{i, N_z} - \sum_i \dot{m}_{i, 0}| / \dot{m}_{tot} < 10^{-12}$ e erro de balanço entálpico $< 10^{-11}$ (monofásico, bifásico e com grades/aletas nos modos `momentum` e `thermal`).
-2. **Simetria Perfeita:** Em arranjo 2×2 simétrico com potência uniforme e sem aletas assimétricas, $\max |w'_g| < 10^{-12}$.
-3. **Redução Monofásica e Sem Grades Exata:** Abaixo do ponto NVG, o solver bifásico reproduz o monofásico à precisão de máquina; com lista vazia de grades, todos os multiplicadores reduzem identicamente a $0$ / $1$.
+1. **Conservação Global:** $|\sum_i \dot{m}_{i, N_z} - \sum_i \dot{m}_{i, 0}| / \dot{m}_{tot} < 10^{-12}$ e erro de balanço entálpico $< 10^{-11}$ (monofásico, bifásico, com grades/aletas nos modos `momentum` e `thermal`, e em núcleos multi-escala com bocais, bloqueios parciais/totais e modo `uniform_pressure`).
+2. **Simetria Perfeita:** Em arranjo 2×2 ou núcleo simétrico com potência uniforme e sem aletas assimétricas, $\max |w'_g| < 10^{-12}$.
+3. **Redução Monofásica, Sem Grades e Sem Bocais Exata:** Abaixo do ponto NVG, o solver bifásico reproduz o monofásico à precisão de máquina; com lista vazia de grades e $K_{\text{inlet}} = K_{\text{outlet}} = 0$, todos os multiplicadores reduzem identicamente a $0$ / $1$.
+
+## 10. Núcleo Completo Multi-Escala, Bocais, Bloqueios e Aranha — RCCA (Onda 3)
+
+### 10.1 Topologia Multi-Escala e Simetria de Núcleo (`360°` e `1/4`)
+Um núcleo PWR aberto (*open-lattice*) é definido por uma grade bidimensional de posições de elementos $(a_y, a_x)$ com passo de elemento $P_{\text{assy}} \ge N_{\text{rods}} P_{\text{pin}}$ e folga inter-elementos $g_{\text{inter}} = P_{\text{assy}} - N_{\text{rods}} P_{\text{pin}}$. Sobre o mesmo contrato `SubchannelGeometry`, cada elemento ativo recebe um nível de fidelidade selecionável:
+1. **`lumped_1ch` (1 canal/elemento):**
+   $$A_{\text{assy}} = P_{\text{assy}}^2 - N_{\text{fuel}} \frac{\pi}{4} D_{\text{rod}}^2 - N_{\text{gt}} \frac{\pi}{4} D_{\text{gt}}^2, \qquad P_{h,\text{assy}} = N_{\text{fuel}} \pi D_{\text{rod}}, \qquad P_{w,\text{assy}} = P_{h,\text{assy}} + N_{\text{gt}} \pi D_{\text{gt}} + P_{\text{baffle}}$$
+2. **`lumped_4ch` (4 quadrantes $2 \times 2$/elemento):** particiona exatamente área, perímetros, varetas combustíveis e tubos guias nos quatro quadrantes, preservando $\sum_{q=1}^4 A_q = A_{\text{assy}}$ e $\sum_{q=1}^4 P_{h,q} = P_{h,\text{assy}}$.
+3. **`pin_by_pin` (pino-a-pino):** malha detalhada com todas as varetas e tubos guias do elemento, com duas opções configuráveis de interface entre elementos pino-a-pino adjacentes:
+   - **`shared` (padrão CTF/SUBCHANFLOW):** os meios-canais de borda adjacentes e a folga $g_{\text{inter}}$ fundem-se em um único subcanal inter-elemento de largura $w_{\text{shared}} = 2 w_{\text{edge}} + g_{\text{inter}}$ (evitando gaps curtos mal-condicionados);
+   - **`split` (verificação):** cada elemento preserva seus $(N_{\text{rods}} + 1)^2$ subcanais, conectados por gaps inter-elementos explícitos de largura $s_g$ igual ao comprimento da face compartilhada e distância $l_g = 2 w_{\text{edge}} + g_{\text{inter}}$.
+
+No setor de simetria **`quarter` (`1/4` de núcleo)**, o domínio retém o quadrante superior direito em torno dos eixos centrais de simetria reflexiva ($P_{\text{wall}} = 0$, sem gaps cruzando os planos de simetria):
+- Para elementos com $N_{\text{rods}}$ **ímpar** (ex.: Westinghouse $17 \times 17$, com $N_{\text{rods}} + 1 = 18$ par), os planos de simetria coincidem exatamente com faces entre subcanais (cortando a fila/coluna central de varetas ao meio, sem gerar meios-subcanais).
+- Para elementos com $N_{\text{rods}}$ **par** (ex.: $16 \times 16$), a faixa central de subcanais sobre o eixo é recortada pela metade ($A \to A/2$, $P_w \to P_w/2$, $P_h \to P_h/2$, $q' \to q'/2$), preservando exatamente $D_h = 4A/P_w$.
+
+### 10.2 Equivalência Hidráulica nos Gaps *Coarse* e na Interface *Zooming* (2-way)
+Nos modos *lumped* e *zooming* monolítico 2-way (onde canais *coarse* conectam-se diretamente a canais *coarse* ou via interface 1-para-$N$ aos subcanais finos de borda do elemento quente), a física lateral mantém consistência dimensional entre escalas através dos multiplicadores SoA `gap_k_mult` ($\gamma_{K,g}$) e `gap_beta_mult` ($\gamma_{\beta,g}$):
+- **Gap *fine–fine*:** $\gamma_{K,g} = 1.0$, $\gamma_{\beta,g} = 1.0$.
+- **Gap *coarse–coarse*:** $s_g$ igual à soma das larguras livres de passagem na face compartilhada, $l_g$ igual à distância centroide-a-centroide, $\gamma_{K,g} = \max(1.0,\, l_g / P_{\text{pin}})$ (número equivalente de fileiras de varetas atravessadas) e $\gamma_{\beta,g} = \min(1.0,\, P_{\text{pin}} / l_g)$ (preservando a difusividade turbulenta física $\varepsilon_M = \beta_{\text{pin}} \bar{u} P_{\text{pin}}$).
+- **Gap *fine–coarse* (interface *zooming*):** cada subcanal fino de borda conecta-se ao canal *coarse* adjacente com largura livre local $s_g$, distância real $l_g = \frac{1}{2} W_{\text{coarse}} + \frac{1}{2} w_{\text{fine}}$, $\gamma_{K,g} = \max(1.0,\, l_g / P_{\text{pin}})$ e $\gamma_{\beta,g} = \min(1.0,\, P_{\text{pin}} / l_g)$.
+
+### 10.3 Bocais Inferior e Superior, Bloqueios Locais (Parciais/Totais) e Aranha (RCCA)
+O PySubchannel modela explicitamente as perdas localizadas dos **bocais inferior ($z = 0$) e superior ($z = H$)**, **bloqueios locais parciais ou totais** por elemento ou por subcanal individual ($\varepsilon \in [0, 1]$) e o **efeito da posição da aranha do feixe de barras de controle (RCCA)** na saída do elemento combustível, pré-compilados nos arrays SoA `inlet_k_loss`, `outlet_k_loss` (`float64`) e `inlet_blocked`, `outlet_blocked` (`int8`):
+
+1. **Perda de Carga de Bloqueio Local (Idelchik / Borda-Carnot, $\varepsilon = A_{\text{bloqueada}}/A_0 \in [0, 1)$):**
+   $$K_{\text{block}}(\varepsilon) = \frac{\varepsilon\,(0.5 + \varepsilon)}{(1 - \varepsilon)^2}$$
+   satisfazendo exatamente $K_{\text{block}}(0) = 0$ e crescendo monotonicamente com $\varepsilon \to 1^-$. Valores $\varepsilon \ge 1 - 10^{-6}$ sinalizam **bloqueio total** (`blocked = 1`).
+2. **Bocal Inferior e Bloqueio de Entrada ($z = 0$):**
+   $$K_{\text{inlet},i} = K_{\text{base,in},i} + K_{\text{orifice},i} + K_{\text{block}}(\varepsilon_{\text{in},i}), \qquad \Delta P_{\text{inlet},i} = K_{\text{inlet},i}\,\frac{\dot{m}_{0,i}\,|\dot{m}_{0,i}|}{2\,\rho_{0,i}\,A_i^2}$$
+   - Se `inlet_blocked[i] == 1`: impõe exatamente $\dot{m}_{0,i} = 0$ no plano de entrada ($n = 0$); a jusante ($n \ge 0$), o subcanal bloqueado é reabastecido fisicamente por fluxo cruzado lateral $w'_g$ vindo dos vizinhos desbloqueados, preservando conservação exata de massa e energia.
+3. **Bocal Superior, Bloqueio de Saída e Posição da Aranha — RCCA ($z = H$):**
+   Para cada elemento $a$ com inserção fracionária da aranha $\text{ins}_a \in [0, 1]$ (`0.0` = ARO totalmente retirada; `1.0` = ARI totalmente inserida / assentada no bocal superior) e constante de decaimento de proximidade $\lambda_{\text{spider}} > 0$ (padrão $0.20$):
+   $$f_{\text{spider}}(\text{ins}_a) = \begin{cases} 0 & \text{se } \text{ins}_a \le 0 \\ \dfrac{\exp\!\left(-(1 - \text{ins}_a)/\lambda_{\text{spider}}\right) - \exp(-1/\lambda_{\text{spider}})}{1 - \exp(-1/\lambda_{\text{spider}})} & \text{se } 0 < \text{ins}_a < 1 \\ 1 & \text{se } \text{ins}_a \ge 1 \end{cases}$$
+   garantindo $f_{\text{spider}}(0) = 0$, $f_{\text{spider}}(1) = 1$ e decaimento exponencial suave ao retirar a aranha do bocal superior. Com bloqueio efetivo combinado $\varepsilon_{\text{out,eff},i} = \min\!\big(1.0,\;\varepsilon_{\text{out},i} + f_{\text{spider}}(\text{ins}_{a(i)})\,w_{\text{spider},i}\,\varepsilon_{\text{spider,seated}}\big)$:
+   $$K_{\text{outlet},i} = K_{\text{base,out},i} + K_{\text{block}}(\varepsilon_{\text{out,eff},i}) + f_{\text{spider}}(\text{ins}_{a(i)})\,w_{\text{spider},i}\,K_{\text{spider,seated}}$$
+   onde $w_{\text{spider},i} \ge 0$ é o fator de localização espacial da aranha (`guide_tube_channels` concentra a obstrução nos subcanais adjacentes aos tubos guias/cubo central no modo pino-a-pino; `uniform` distribui sobre todo o elemento).
+   - No volume axial de topo ($n = N_z - 1$), a perda do bocal superior atua exclusivamente sobre a vazão de saída $\dot{m}_{N_z,i}$:
+     $$F_{\text{outlet},i} = \left(\frac{\phi^2_{\text{out},i}\,K_{\text{outlet},i}\,|\dot{m}_{N_z,i}|}{2\,\rho_{N_z,i}\,A_i}\right)\dot{m}_{N_z,i}, \qquad \phi^2_{\text{out},i} = 1 + x_{N_z,i}\left(\frac{\rho_f}{\rho_g} - 1\right)$$
+     entrando apenas na diagonal do preditor de momento axial (sem acoplamento espúrio a $\dot{m}_{N_z-1,i}$).
+   - Se `outlet_blocked[i] == 1` (bloqueio total na saída): impõe exatamente $\dot{m}_{N_z,i} = 0$ e $d_{\text{ax}}[N_z - 1, i] = 0$ na matriz SPD de correção de pressão $P'$, elevando a pressão a montante e forçando 100% da vazão a desviar lateralmente pelos gaps para subcanais abertos antes da saída.
+
+### 10.4 Pleno Inferior de Pressão Uniforme (`inlet_bc_mode="uniform_pressure"`) e Canal de *Bypass*
+Além do modo clássico `inlet_bc_mode="mass_flow"` (vazão prescrita em $n = 0$), o solver suporta o modo **`uniform_pressure`** com vazão total prescrita $\dot{m}_{\text{tot}} = \sum_i \dot{m}_{0,i}$ e equalização da pressão de pleno inferior sobre todos os canais de entrada abertos (`inlet_blocked[i] == 0`):
+$$P_{\text{plenum,in},i} = P_{0,i} + K_{\text{inlet},i}\,\frac{\dot{m}_{0,i}\,|\dot{m}_{0,i}|}{2\,\rho_{0,i}\,A_i^2} = P_{\text{plenum,in}}$$
+A redistribuição iterativa da vazão de entrada conserva $\sum_i \dot{m}_{0,i} = \dot{m}_{\text{tot}}$ exatamente a cada iteração externa SIMPLE, determinando automaticamente a partição de vazão entre elementos quentes, frios, elementos com bloqueios/aranha inserida e o **canal de *bypass*** paralelo (conectado apenas pelos plenos de entrada e saída, com $P_h = 0$ ou fração opcional de aquecimento gama e $K_{\text{grid}} = 0$). A queda de pressão total do núcleo (pleno inferior → pleno superior) é:
+$$\Delta P_{\text{core,plenum},i} = \left(P_{0,i} + \Delta P_{\text{inlet},i}\right) - P_{N_z,i}$$
+reduzindo-se identicamente a $P_{0,i} - P_{N_z,i}$ quando $K_{\text{inlet},i} = 0$.
+
+### 10.5 Solver Linear Escalável de 2 Níveis e Paralelismo (`prange`)
+Para sistemas de $10^5\text{–}10^6+$ incógnitas, o sistema SPD de correção de pressão $P'$ é resolvido por **PCG matrix-free paralelo (`prange`)** com pré-condicionador simétrico de **2 níveis**:
+1. **Suavizador fino (`Line-TDMA` axial):** resolve exatamente o sistema tridiagonal em $z$ de cada subcanal $i$ em paralelo (`prange(n_ch)`), eliminando a rigidez axial.
+2. **Correção de espaço grosso (agregação por `coarse_group`):** projeta o resíduo no espaço agregado por elemento/bloco ($A_c = R A P$), resolve $A_c e_c = R r$ e prolonga $P e_c$, eliminando modos globais de pressão inter-elementos e saltos de escala no *zooming*.
+3. **AMG opcional (`pyamg`):** selecionável via `SolverConfig.linear_solver = "pcg_pyamg"` (dependência opcional MIT).
+4. **Energia paralela por multicoloração:** varredura Gauss-Seidel implícita plano-a-plano paralela sobre classes de cor independentes do grafo lateral, preservando exatamente a matriz M e a conservação global de energia ($< 10^{-11}$).

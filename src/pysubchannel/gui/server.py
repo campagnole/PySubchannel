@@ -9,7 +9,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from pysubchannel import __version__
 from pysubchannel.gui.service import (
@@ -20,6 +20,7 @@ from pysubchannel.gui.service import (
     get_presets_catalog,
     get_spacer_grid_presets_catalog,
     is_coolprop_available,
+    is_pyamg_available,
 )
 from pysubchannel.optimization.study_runner import is_dakota_available
 
@@ -106,6 +107,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 {
                     "version": __version__,
                     "coolprop_available": is_coolprop_available(),
+                    "pyamg_available": is_pyamg_available(),
                     "dakota_available": is_dakota_available(),
                     "presets": get_presets_catalog(),
                     "guide_tube_arrangements": get_guide_tube_arrangements_catalog(),
@@ -113,6 +115,17 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     "optimization_variables": get_optimization_variables_catalog(),
                 },
             )
+            return
+
+        if path == "/api/core/assembly":
+            qs = parse_qs(parsed.query)
+            try:
+                ay = int(qs.get("ay", [""])[0])
+                ax = int(qs.get("ax", [""])[0])
+                drill = self.server.service.get_last_core_assembly_drilldown(ay, ax)
+                self._send_json(HTTPStatus.OK, drill)
+            except (ValueError, KeyError, RuntimeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
         if path.startswith("/api/download-vtk/"):
@@ -161,6 +174,37 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
                 extra_headers={"Content-Disposition": f'attachment; filename="{raw_name}"'},
             )
+            return
+
+        if path.startswith("/api/simulate/status/"):
+            job_id = unquote(path.removeprefix("/api/simulate/status/")).strip()
+            try:
+                snap = self.server.service.get_simulation_job_status(job_id)
+                self._send_json(HTTPStatus.OK, snap)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/simulate/stream/"):
+            job_id = unquote(path.removeprefix("/api/simulate/stream/")).strip()
+            try:
+                event_iter = self.server.service.iter_simulation_events(job_id)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            try:
+                for ev in event_iter:
+                    chunk = f"data: {json.dumps(ev, allow_nan=False)}\n\n".encode()
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
             return
 
         if path.startswith("/api/study/status/"):
@@ -226,6 +270,30 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     HTTPStatus.INTERNAL_SERVER_ERROR,
                     {"error": f"Falha durante a simulação: {exc}"},
                 )
+            return
+
+        if path == "/api/simulate/start":
+            try:
+                req = SimulationRequest.from_dict(body_dict)
+                started = self.server.service.start_simulation(req)
+                self._send_json(HTTPStatus.OK, started)
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao iniciar simulação: {exc}"},
+                )
+            return
+
+        if path == "/api/simulate/cancel" or path.startswith("/api/simulate/cancel/"):
+            job_id = (
+                unquote(path.removeprefix("/api/simulate/cancel/")).strip()
+                if path.startswith("/api/simulate/cancel/")
+                else body_dict.get("job_id")
+            )
+            res = self.server.service.cancel_simulation(str(job_id) if job_id else None)
+            self._send_json(HTTPStatus.OK, res)
             return
 
         if path == "/api/export-vtk":

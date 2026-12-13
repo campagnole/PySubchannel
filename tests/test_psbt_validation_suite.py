@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PSBT_VAL_ROOT = REPO_ROOT / "validation" / "psbt"
 BASELINE_V020 = PSBT_VAL_ROOT / "results" / "v0.2.0"
 BASELINE_V025 = PSBT_VAL_ROOT / "results" / "v0.2.5"
+BASELINE_V030 = PSBT_VAL_ROOT / "results" / "v0.3.0"
 
 
 def test_psbt_reference_dataset_integrity() -> None:
@@ -131,6 +132,50 @@ def test_psbt_v025_frozen_baseline_and_gains_over_v020() -> None:
     )
 
     fig_dir = BASELINE_V025 / "figures"
+    for stem in (
+        "fig1_single_subchannel_void",
+        "fig2_mixing_a1_calibration",
+        "fig3_bundle_b5_void",
+        "fig4_transient_b7_void",
+        "fig5_steady_dnb_chf",
+        "fig6_transient_dnb_and_summary",
+    ):
+        assert (fig_dir / f"{stem}.png").is_file()
+        assert (fig_dir / f"{stem}.svg").is_file()
+
+
+def test_psbt_v030_frozen_baseline_zero_regression_vs_v025() -> None:
+    """Garante integridade da linha de base v0.3.0 (Onda 3) e regressão zero frente à v0.2.5."""
+    assert (BASELINE_V030 / "REPORT.md").is_file()
+    assert (BASELINE_V030 / "validation_results.json").is_file()
+
+    s025 = json.loads((BASELINE_V025 / "summary.json").read_text(encoding="utf-8"))
+    s030 = json.loads((BASELINE_V030 / "summary.json").read_text(encoding="utf-8"))
+    assert s030["pysubchannel_version"] == "0.3.0"
+
+    # Conservação exata mantida na v0.3.0
+    cons = s030["conservation"]
+    assert cons["a1_beta006_max_mass_err"] < 1e-12
+    assert cons["a1_beta006_max_energy_err"] < 1e-11
+    assert cons["b5_max_mass_err"] < 1e-12
+    assert cons["b5_max_energy_err"] < 1e-11
+
+    # Regressão zero nas métricas globais PSBT (v0.3.0 == v0.2.5)
+    assert s030["sec_31_mean_rmse"]["py_df"] == s025["sec_31_mean_rmse"]["py_df"]
+    assert s030["sec_32_mixing_a1"]["py_beta006_rmse_c"] == s025["sec_32_mixing_a1"]["py_beta006_rmse_c"]
+    assert s030["sec_33_mean_rmse"]["py"] == s025["sec_33_mean_rmse"]["py"]
+    assert s030["ex_i4_dp_7t_initial_kgcm2"]["py"] == s025["ex_i4_dp_7t_initial_kgcm2"]["py"]
+    assert s030["sec_34_transient_b7_mean_rmse"]["py_qs"] == s025["sec_34_transient_b7_mean_rmse"]["py_qs"]
+    assert (
+        s030["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"]
+        == s025["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"]
+    )
+    assert (
+        s030["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"]
+        == s025["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"]
+    )
+
+    fig_dir = BASELINE_V030 / "figures"
     for stem in (
         "fig1_single_subchannel_void",
         "fig2_mixing_a1_calibration",

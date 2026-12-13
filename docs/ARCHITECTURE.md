@@ -65,11 +65,12 @@ flowchart TD
 - `PerformanceEvaluator` (Anel 2) extrai KPIs canônicos (`min_dnbr`, `max_t_fuel_centerline`, `max_t_clad_outer`, `delta_p_core`, `pumping_power_w`, `f_delta_h`, `f_q`, erros de balanço e status de convergência).
 - `optimization/dakota_driver.py` (Anel 3) expõe CLI `pysubchannel-dakota params.in results.out`, suporta modo `batch`/persistente + cache `.npz` de `FluidTable2D` + *warm-start* de `SubchannelSession` e emite `FAIL` limpo para geometrias fisicamente inviáveis.
 
-### Onda 3 — Núcleo Completo Multi-Escala (`core/core_map.py` + `backends/`)
-- Como `SubchannelGeometry` já representa qualquer grafo planar em CSR, `ReactorCoreBuilder` gera 3 níveis de fidelidade sobre o mesmo contrato:
-  1. **Lumped** (1 ou 4 canais/elemento) para sistema e triagem Dakota;
-  2. **Zooming Multi-Escala** (elemento quente pino-a-pino acoplado via gaps inter-elementos a vizinhos *coarse* + canal de *bypass*);
-  3. **Full-Core Pino-a-Pino** (1/8, 1/4 ou núcleo inteiro) com pré-condicionador escalável (Bloco-Jacobi / ILU / AMG) e paralelismo `prange` no `SolverBackend`.
+### Onda 3 — Núcleo Completo Multi-Escala, Bocais & Aranha (`core/core_map.py` + `backends/`)
+- Como `SubchannelGeometry` já representa qualquer grafo planar em CSR (estendido com `gap_k_mult`, `gap_beta_mult`, `inlet_k_loss`, `outlet_k_loss`, `inlet_blocked`, `outlet_blocked` e `coarse_group` no Anel 0A), `ReactorCoreBuilder` gera 3 níveis de fidelidade sobre o mesmo contrato (`360°` e `1/4`, interfaces `shared` e `split`):
+  1. **Lumped** (`lumped_1ch` ou `lumped_4ch`) para sistema e triagem Dakota;
+  2. **Zooming Multi-Escala 2-way** (elementos quentes pino-a-pino acoplados via gaps inter-elementos com equivalência hidráulica a vizinhos *coarse* + canal de *bypass*);
+  3. **Full-Core Pino-a-Pino** (`360°` ou `1/4`, preset Westinghouse 17×17 BEAVRS/VERA + construtor genérico 2D) com PCG matrix-free paralelo (`prange`), pré-condicionador de 2 níveis (`Line-TDMA` axial + espaço grosso agregado) e opção `pyamg` (MIT).
+- Inclui `LowerNozzleSpec` e `UpperNozzleSpec` (bocal inferior/superior, bloqueios locais parciais ou totais na entrada e saída por elemento ou subcanal, e efeito da posição da aranha / RCCA na perda de carga superior), pleno inferior `uniform_pressure`, generalização SoA de `fuel.py`/`grids.py`, VTK 3D binário multi-escala e mapa 2D com drill-down na GUI web.
 
 ### Onda 4 — Transiente & Adaptadores Multifísicos (`coupling/`)
 - Extensão transiente `SubchannelSession.solve(dt > 0)` com termos de acumulação em massa, energia e capacitância térmica radial na vareta.

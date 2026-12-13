@@ -6,14 +6,15 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from pysubchannel.backends.base import SolverConfig
+from pysubchannel.backends.base import SimulationCancelledError, SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
 from pysubchannel.benchmarks.psbt import (
     PSBT_B5_RUN_5_1121,
@@ -27,18 +28,32 @@ from pysubchannel.core.builders import (
     KWU_16X16_GUIDE_TUBES,
     WESTINGHOUSE_16X16_GUIDE_TUBES,
     WESTINGHOUSE_17X17_GUIDE_TUBES,
+    PWRAssembly,
     build_guide_tube_mask,
     build_pwr_square_bundle,
     build_radial_power_factors,
     get_standard_guide_tube_positions,
     map_rod_power_to_subchannels,
 )
-from pysubchannel.core.fuel import FuelRodSpec, FuelRodState, solve_bundle_fuel_rods
+from pysubchannel.core.core_map import (
+    CoreBypassSpec,
+    CoreModel,
+    LowerNozzleSpec,
+    ReactorCoreBuilder,
+    SpiderSpec,
+    UpperNozzleSpec,
+)
+from pysubchannel.core.fuel import (
+    FuelRodSpec,
+    FuelRodState,
+    solve_bundle_fuel_rods,
+    solve_core_fuel_rods,
+)
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.grids import get_standard_spacer_grid_bank
 from pysubchannel.core.properties import build_analytic_pwr_table, build_iapws_table
 from pysubchannel.core.state import FluidTable2D, SubchannelState
-from pysubchannel.io.vtk_export import export_fuel_rods_vtu, export_subchannels_vtu
+from pysubchannel.io.vtk_export import export_core_vtu, export_fuel_rods_vtu, export_subchannels_vtu
 from pysubchannel.optimization.case_spec import (
     OptimizationCaseSpec,
     ResponseSpec,
@@ -59,6 +74,92 @@ from pysubchannel.performance.metrics import DesignLimits, evaluate_performance
 def is_coolprop_available() -> bool:
     """Indica se o pacote CoolProp está disponível no ambiente atual."""
     return importlib.util.find_spec("CoolProp") is not None
+
+
+def is_pyamg_available() -> bool:
+    """Indica se o pacote opcional pyamg (MIT) está disponível no ambiente atual."""
+    return importlib.util.find_spec("pyamg") is not None
+
+
+CORE_PRESET_IDS = frozenset(
+    {
+        "core_minicore_3x3_zooming",
+        "core_beavrs_quarter_lumped",
+        "core_beavrs_quarter_zooming",
+        "core_beavrs_quarter_pin_by_pin",
+        "core_beavrs_full_lumped",
+    }
+)
+
+
+def _parse_zoom_assemblies(spec: str) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    if not spec or not spec.strip():
+        return out
+    for token in spec.replace("\n", ";").split(";"):
+        tok = token.strip()
+        if not tok:
+            continue
+        parts = [p.strip() for p in tok.split(",") if p.strip()]
+        if len(parts) != 2:
+            raise ValueError(
+                f"Elemento de zooming inválido: '{tok}'. Use formato 'ay,ax' (ex.: '7,8; 8,8')."
+            )
+        out.append((int(parts[0]), int(parts[1])))
+    return out
+
+
+def _parse_blockage_spec(
+    spec: str,
+) -> tuple[dict[tuple[int, int], float], dict[tuple[int, int, int, int], float]]:
+    """Interpreta especificações de bloqueio: 'ay,ax:eps' (elemento) ou 'ay,ax,iy,ix:eps' (subcanal)."""
+    assy_blk: dict[tuple[int, int], float] = {}
+    sub_blk: dict[tuple[int, int, int, int], float] = {}
+    if not spec or not spec.strip():
+        return assy_blk, sub_blk
+    for token in spec.replace("\n", ";").split(";"):
+        tok = token.strip()
+        if not tok:
+            continue
+        sep = ":" if ":" in tok else ("=" if "=" in tok else "")
+        if not sep:
+            raise ValueError(
+                f"Bloqueio inválido: '{tok}'. Use 'ay,ax:eps' ou 'ay,ax,iy,ix:eps' (eps em [0, 1])."
+            )
+        coord_s, val_s = tok.split(sep, 1)
+        parts = [int(p.strip()) for p in coord_s.split(",") if p.strip()]
+        eps = float(val_s.strip())
+        if len(parts) == 2:
+            assy_blk[(parts[0], parts[1])] = eps
+        elif len(parts) == 4:
+            sub_blk[(parts[0], parts[1], parts[2], parts[3])] = eps
+        else:
+            raise ValueError(
+                f"Coordenada de bloqueio inválida: '{coord_s}'. Use 2 índices (elemento) ou 4 (subcanal)."
+            )
+    return assy_blk, sub_blk
+
+
+def _parse_spider_spec(spec: str) -> dict[tuple[int, int], float]:
+    """Interpreta inserções da aranha (RCCA): 'ay,ax:ins' com ins em [0, 1] (0=ARO, 1=ARI)."""
+    out: dict[tuple[int, int], float] = {}
+    if not spec or not spec.strip():
+        return out
+    for token in spec.replace("\n", ";").split(";"):
+        tok = token.strip()
+        if not tok:
+            continue
+        sep = ":" if ":" in tok else ("=" if "=" in tok else "")
+        if not sep:
+            raise ValueError(
+                f"Posição de aranha inválida: '{tok}'. Use 'ay,ax:insercao' (ex.: '7,7:1.0')."
+            )
+        coord_s, val_s = tok.split(sep, 1)
+        parts = [int(p.strip()) for p in coord_s.split(",") if p.strip()]
+        if len(parts) != 2:
+            raise ValueError(f"Coordenada de aranha inválida: '{coord_s}'. Use 'ay,ax'.")
+        out[(parts[0], parts[1])] = float(val_s.strip())
+    return out
 
 
 @dataclass
@@ -119,6 +220,25 @@ class SimulationRequest:
     relax_axial_flow: float = 0.6
     relax_crossflow: float = 0.4
     relax_pressure: float = 0.4
+    # Núcleo completo multi-escala, bocais, bloqueios e aranha (Onda 3)
+    core_symmetry: str = "quarter"             # "quarter" ou "full"
+    core_fidelity: str = "lumped_1ch"          # "lumped_1ch", "lumped_4ch", "zooming", "pin_by_pin"
+    core_boundary_mode: str = "shared"         # "shared" ou "split"
+    core_inlet_bc_mode: str = "uniform_pressure"  # "uniform_pressure" ou "mass_flow"
+    core_linear_solver: str = "auto"           # "auto", "pcg_2level", "pcg_pyamg", "pcg_ssor"
+    core_total_power_mw: float = 3411.0
+    core_total_flow_kg_s: float = 17400.0
+    core_radial_profile: str = "beavrs"        # "beavrs", "cosine", "uniform"
+    core_bypass_enabled: bool = True
+    core_bypass_flow_fraction: float = 0.05
+    core_zoom_assemblies: str = "7,8"
+    lower_nozzle_k: float = 1.8
+    upper_nozzle_k: float = 1.4
+    inlet_blockage_spec: str = ""              # ex.: "7,8:0.4" ou "7,8,9,9:1.0"
+    outlet_blockage_spec: str = ""             # ex.: "7,8,9,9:1.0"
+    spider_insertion_spec: str = ""            # ex.: "7,7:1.0; 9,9:0.5"
+    spider_k_seated: float = 2.5
+    spider_blockage_seated: float = 0.25
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SimulationRequest:
@@ -216,6 +336,24 @@ class SimulationRequest:
             relax_axial_flow=_f("relax_axial_flow", 0.6),
             relax_crossflow=_f("relax_crossflow", 0.4),
             relax_pressure=_f("relax_pressure", 0.4),
+            core_symmetry=str(base.get("core_symmetry", "quarter")).strip().lower(),
+            core_fidelity=str(base.get("core_fidelity", "lumped_1ch")).strip().lower(),
+            core_boundary_mode=str(base.get("core_boundary_mode", "shared")).strip().lower(),
+            core_inlet_bc_mode=str(base.get("core_inlet_bc_mode", "uniform_pressure")).strip().lower(),
+            core_linear_solver=str(base.get("core_linear_solver", "auto")).strip().lower(),
+            core_total_power_mw=_f("core_total_power_mw", 3411.0),
+            core_total_flow_kg_s=_f("core_total_flow_kg_s", 17400.0),
+            core_radial_profile=str(base.get("core_radial_profile", "beavrs")).strip().lower(),
+            core_bypass_enabled=_b("core_bypass_enabled", True),
+            core_bypass_flow_fraction=_f("core_bypass_flow_fraction", 0.05),
+            core_zoom_assemblies=str(base.get("core_zoom_assemblies", "7,8")),
+            lower_nozzle_k=_f("lower_nozzle_k", 1.8),
+            upper_nozzle_k=_f("upper_nozzle_k", 1.4),
+            inlet_blockage_spec=str(base.get("inlet_blockage_spec", "")),
+            outlet_blockage_spec=str(base.get("outlet_blockage_spec", "")),
+            spider_insertion_spec=str(base.get("spider_insertion_spec", "")),
+            spider_k_seated=_f("spider_k_seated", 2.5),
+            spider_blockage_seated=_f("spider_blockage_seated", 0.25),
         )
 
 
@@ -747,6 +885,264 @@ def get_presets_catalog() -> list[dict[str, Any]]:
             }
         )
 
+    # Presets de Núcleo Completo Multi-Escala (Onda 3)
+    catalog.extend(
+        [
+            {
+                "id": "core_beavrs_quarter_zooming",
+                "name": "Núcleo BEAVRS 17×17 — 1/4 Zooming Multi-Escala (Onda 3)",
+                "description": (
+                    "Quarto de núcleo Westinghouse 17×17 (56 posições = 48,25 elem. + bypass), "
+                    "elemento quente (7,8) pino-a-pino acoplado 2-way aos vizinhos coarse, bocais "
+                    "inferior/superior, aranha RCCA em (7,7) e pleno inferior uniforme."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_beavrs_quarter_zooming",
+                    "n_z": 12,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 3400.0,
+                    "t_inlet_c": 292.7,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 2,
+                    "max_outer_iter": 100,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "quarter",
+                    "core_fidelity": "zooming",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "auto",
+                    "core_total_power_mw": 3411.0,
+                    "core_total_flow_kg_s": 17400.0,
+                    "core_radial_profile": "beavrs",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "7,8",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "7,7:1.0; 9,9:0.5",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                },
+            },
+            {
+                "id": "core_beavrs_quarter_lumped",
+                "name": "Núcleo BEAVRS 17×17 — 1/4 Lumped (56 elem. + Bypass)",
+                "description": (
+                    "Modelo rápido 1 canal/elemento (ou 4 quadrantes) de 1/4 de núcleo BEAVRS 17×17 "
+                    "com pleno inferior uniforme, bocais, bypass e aranha RCCA."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_beavrs_quarter_lumped",
+                    "n_z": 12,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 3400.0,
+                    "t_inlet_c": 292.7,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 2,
+                    "max_outer_iter": 100,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "quarter",
+                    "core_fidelity": "lumped_1ch",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "auto",
+                    "core_total_power_mw": 3411.0,
+                    "core_total_flow_kg_s": 17400.0,
+                    "core_radial_profile": "beavrs",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "7,8",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "7,7:1.0; 9,9:0.5",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                },
+            },
+            {
+                "id": "core_minicore_3x3_zooming",
+                "name": "Mini-Núcleo 3×3 PWR — Zooming 2-Way (Central Pino-a-Pino)",
+                "description": (
+                    "Mini-núcleo didático 3×3 elementos 17×17 com elemento central (1,1) pino-a-pino "
+                    "acoplado a 8 vizinhos coarse, bocais inferior/superior e aranha configurável."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_minicore_3x3_zooming",
+                    "n_z": 12,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 3400.0,
+                    "t_inlet_c": 292.7,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 2,
+                    "max_outer_iter": 100,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "full",
+                    "core_fidelity": "zooming",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "auto",
+                    "core_total_power_mw": 160.0,
+                    "core_total_flow_kg_s": 810.0,
+                    "core_radial_profile": "cosine",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "1,1",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "1,1:0.0",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                },
+            },
+            {
+                "id": "core_beavrs_quarter_pin_by_pin",
+                "name": "Núcleo BEAVRS 17×17 — 1/4 Pino-a-Pino (14k canais, Pesado)",
+                "description": (
+                    "Quarto de núcleo Westinghouse 17×17 resolvido integralmente pino-a-pino "
+                    "(~14.076 subcanais, ~169k incógnitas em n_z=12) com solver paralelo PCG 2-níveis. "
+                    "Acompanhe a convergência no Console (tempo típico: 25–40 s)."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_beavrs_quarter_pin_by_pin",
+                    "n_z": 12,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 3400.0,
+                    "t_inlet_c": 292.7,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "drift_flux",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 6,
+                    "n_clad_rings": 2,
+                    "max_outer_iter": 80,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.7,
+                    "relax_crossflow": 0.5,
+                    "relax_pressure": 0.5,
+                    "core_symmetry": "quarter",
+                    "core_fidelity": "pin_by_pin",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "pcg_2level",
+                    "core_total_power_mw": 3411.0,
+                    "core_total_flow_kg_s": 17400.0,
+                    "core_radial_profile": "beavrs",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "7,8",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "9,9:1.0",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                },
+            },
+            {
+                "id": "core_beavrs_full_lumped",
+                "name": "Núcleo BEAVRS 17×17 — 360° Completo Lumped (193 elem. + Bypass)",
+                "description": (
+                    "Núcleo PWR completo 360° com todos os 193 elementos Westinghouse 17×17 em modo "
+                    "Lumped + canal de bypass + pleno inferior uniforme."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_beavrs_full_lumped",
+                    "n_z": 12,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 3400.0,
+                    "t_inlet_c": 292.7,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 2,
+                    "max_outer_iter": 100,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "full",
+                    "core_fidelity": "lumped_1ch",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "auto",
+                    "core_total_power_mw": 3411.0,
+                    "core_total_flow_kg_s": 17400.0,
+                    "core_radial_profile": "beavrs",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "7,7",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "7,7:1.0",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                },
+            },
+        ]
+    )
+
     return catalog
 
 
@@ -770,6 +1166,19 @@ class _LastSimulationArtifacts:
     fstate: FuelRodState | None
     guide_tube_mask: np.ndarray | None = None
     guide_tube_diameter_m: float | None = None
+    core_model: CoreModel | None = None
+
+
+@dataclass
+class _SimJob:
+    job_id: str
+    preset: str
+    status: str = "running"  # "running", "done", "cancelled", "error"
+    error: str = ""
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    cond: threading.Condition = field(default_factory=threading.Condition)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    result: dict[str, Any] | None = None
 
 
 @dataclass
@@ -799,6 +1208,8 @@ class SimulationService:
         self._output_dir = Path(output_dir)
         self._last_artifacts: _LastSimulationArtifacts | None = None
         self._study_jobs: dict[str, _StudyJob] = {}
+        self._sim_jobs: dict[str, _SimJob] = {}
+        self._active_sim_id: str | None = None
 
     @property
     def output_dir(self) -> Path:
@@ -842,7 +1253,15 @@ class SimulationService:
 
         is_s1 = req.preset in _s1_case_map()
         is_b5 = req.preset == "psbt_b5_51121"
-        if not is_s1 and not is_b5:
+        is_core = req.preset in CORE_PRESET_IDS
+        if is_core:
+            if req.core_total_power_mw < 0.0:
+                raise ValueError("core_total_power_mw deve ser >= 0 MW.")
+            if req.core_total_flow_kg_s <= 0.0:
+                raise ValueError("core_total_flow_kg_s deve ser > 0 kg/s.")
+            if req.lower_nozzle_k < 0.0 or req.upper_nozzle_k < 0.0:
+                raise ValueError("Coeficientes de perda dos bocais devem ser >= 0.")
+        elif not is_s1 and not is_b5:
             if not (1 <= req.n_rods <= 20):
                 raise ValueError(
                     "n_rods deve estar entre 1 e 20 (suporta elementos completos 16×16 e 17×17)."
@@ -873,12 +1292,111 @@ class SimulationService:
             if req.h_gap <= 100.0:
                 raise ValueError("h_gap deve ser maior que 100 W/(m²·K).")
 
-    def run_simulation(self, req: SimulationRequest) -> dict[str, Any]:
+    @staticmethod
+    def _build_iteration_monitor(
+        progress_callback: Callable[[dict[str, Any]], None] | None,
+        log_callback: Callable[[str, str], None] | None,
+    ) -> Callable[[dict[str, Any]], None]:
+        """Cria monitor de convergência que gera logs de iteração e detecta oscilações/fallbacks."""
+        best_res_p = float("inf")
+        best_res_h = float("inf")
+        last_pyamg_fb = 0
+        warned_osc = False
+        warned_direct_fb = False
+
+        def _on_iter(info: dict[str, Any]) -> None:
+            nonlocal best_res_p, best_res_h, last_pyamg_fb, warned_osc, warned_direct_fb
+            if progress_callback is not None:
+                progress_callback(info)
+            if log_callback is None:
+                return
+
+            it = int(info["iteration"])
+            max_it = int(info["max_outer_iter"])
+            rp = float(info["res_pressure"])
+            rh = float(info["res_enthalpy"])
+            rm = float(info["res_momentum"])
+            rpl = float(info["res_plenum"])
+            use_pl = bool(info["use_plenum"])
+            n_unk = int(info["n_unknowns"])
+            elapsed = float(info["elapsed_s"])
+            conv = bool(info["converged"])
+            eff_s = str(info["eff_solver"])
+            py_fb = int(info["pyamg_fallback_count"])
+
+            if rp < best_res_p:
+                best_res_p = rp
+            if rh < best_res_h:
+                best_res_h = rh
+
+            if py_fb > last_pyamg_fb:
+                last_pyamg_fb = py_fb
+                log_callback(
+                    "warn",
+                    f"Iter {it}: 'pcg_pyamg' apresentou instabilidade/não convergência linear — "
+                    "acionado fallback automático para PCG 2-níveis (Line-TDMA + Galerkin).",
+                )
+
+            if info.get("used_direct_fallback") and not warned_direct_fb:
+                warned_direct_fb = True
+                log_callback(
+                    "warn",
+                    f"Iter {it}: solver iterativo ({eff_s}) recorreu ao fallback direto (SuperLU).",
+                )
+
+            if not info.get("lin_ok", True):
+                log_callback(
+                    "warn",
+                    f"Iter {it}: sistema linear P' ({eff_s}) não atingiu tolerância interna.",
+                )
+
+            stride = 1 if (n_unk >= 1000 or it <= 10 or conv or it == max_it) else (2 if it <= 30 else 5)
+            if it % stride == 0 or conv or it == max_it:
+                pl_str = f" | res_Pl={rpl:.2e}" if use_pl else ""
+                log_callback(
+                    "iter",
+                    f"SIMPLE {it:3d}/{max_it:<3d} | res_P={rp:.2e} | res_H={rh:.2e} | "
+                    f"res_M={rm:.2e}{pl_str} | t={elapsed:.2f}s",
+                )
+
+            if not warned_osc and not conv:
+                if (it >= 15 and rp > 5.0 * max(best_res_p, 1e-12) and rp > 1e-4) or (
+                    it >= 40 and max(rp, rh) > 1e-2
+                ):
+                    warned_osc = True
+                    log_callback(
+                        "warn",
+                        f"Oscilação ou convergência lenta detectada (iter {it}, res_P={rp:.2e}, "
+                        f"res_H={rh:.2e}). Se não estabilizar, clique em Parar, reduza os fatores "
+                        "de relaxação (ṁ / w' / P') ou selecione o solver 'pcg_2level'.",
+                    )
+
+        return _on_iter
+
+    def run_simulation(
+        self,
+        req: SimulationRequest,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Executa a simulação completa e retorna payload JSON estruturado para visualização."""
+        def _log(level: str, msg: str) -> None:
+            if log_callback is not None:
+                log_callback(level, msg)
+
         self._validate_request(req)
         t0 = time.perf_counter()
+        _log("info", f"Iniciando simulação — preset='{req.preset}', n_z={req.n_z}, bifásico={req.two_phase}.")
 
+        if req.fluid_source.lower().strip() == "iapws" and not is_coolprop_available():
+            _log("warn", "CoolProp não disponível no ambiente: usando tabela analítica PWR em substituição à IAPWS-IF97.")
         fluid, actual_fluid_source = self._get_fluid_table(req.fluid_source)
+        _log("info", f"Tabela termodinâmica pronta: {actual_fluid_source.upper()}.")
+        if cancel_event is not None and cancel_event.is_set():
+            raise SimulationCancelledError("Simulação interrompida pelo usuário antes da montagem da malha.")
+
         pressure_pa = req.pressure_mpa * 1.0e6
         t_inlet_k = req.t_inlet_c + 273.15
 
@@ -894,6 +1412,18 @@ class SimulationService:
             raise ValueError(
                 f"Temperatura de entrada ({req.t_inlet_c:.1f} °C) está acima ou próxima "
                 f"da saturação ({t_sat_in - 273.15:.1f} °C a {req.pressure_mpa:.2f} MPa)."
+            )
+
+        if req.preset in CORE_PRESET_IDS:
+            return self._run_core_simulation(
+                req,
+                fluid,
+                actual_fluid_source,
+                t_sat_in,
+                t0,
+                progress_callback=progress_callback,
+                log_callback=log_callback,
+                cancel_event=cancel_event,
             )
 
         h_in = enthalpy_from_pt(fluid, pressure_pa, t_inlet_k)
@@ -1026,11 +1556,38 @@ class SimulationService:
             chf_model=req.chf_model,
             vane_crossflow_mode=req.vane_crossflow_mode,
         )
-        metrics = self._backend.solve_steady_state(geom, state, fluid, cfg)
+        _log(
+            "info",
+            f"Malha de subcanal pronta: {geom.n_ch} canais, {geom.n_gap} gaps, {geom.n_z} planos "
+            f"({geom.n_z * geom.n_ch} incógnitas). Iniciando solver SIMPLE...",
+        )
+        iter_cb = (
+            self._build_iteration_monitor(progress_callback, log_callback)
+            if (progress_callback is not None or log_callback is not None)
+            else None
+        )
+        metrics = self._backend.solve_steady_state(
+            geom,
+            state,
+            fluid,
+            cfg,
+            progress_callback=iter_cb,
+            cancel_event=cancel_event,
+        )
+        if metrics.get("converged", 1.0) < 0.5:
+            _log(
+                "warn",
+                f"Solver atingiu o limite de {int(metrics['iterations'])} iterações sem atingir "
+                f"tolerância estrita (res_P={metrics['res_pressure']:.2e}, "
+                f"res_H={metrics['res_enthalpy']:.2e}).",
+            )
+        if cancel_event is not None and cancel_event.is_set():
+            raise SimulationCancelledError("Simulação interrompida pelo usuário antes da condução 1D.")
 
         spec: FuelRodSpec | None = None
         fstate: FuelRodState | None = None
         if solve_fuel and q_rod is not None and n_rods >= 1:
+            _log("info", f"Resolvendo condução radial 1D em {n_rods * n_rods} posições de pinos...")
             r_co = 0.5 * rod_d_m
             # Mantém espessura padrão de revestimento/gap proporcional quando diâmetro muda
             scale = rod_d_m / 9.50e-3
@@ -1110,6 +1667,12 @@ class SimulationService:
             )
 
         elapsed_s = time.perf_counter() - t0
+        _log(
+            "ok",
+            f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
+            f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
+            f"T_out,max={float(np.max(state.temperature[-1, :])):.2f} K.",
+        )
         return self._serialize_result(
             req=req,
             mode=mode,
@@ -1134,12 +1697,489 @@ class SimulationService:
             elapsed_s=elapsed_s,
         )
 
+    def get_last_core_assembly_drilldown(self, ay: int, ax: int) -> dict[str, Any]:
+        """Retorna o mapa 2D local e perfis axiais de um elemento do último núcleo executado."""
+        with self._lock:
+            art = self._last_artifacts
+        if art is None or art.core_model is None:
+            raise RuntimeError("Nenhuma simulação de núcleo multi-escala disponível para drill-down.")
+        core = art.core_model
+        state = art.state
+        grid = core.extract_assembly_grid(ay, ax, state)
+
+        slot = core.get_slot(ay, ax)
+        chs = np.asarray(slot.channel_ids, dtype=np.int32)
+        hot_local_idx = int(np.argmax(state.enthalpy[-1, chs]))
+        hot_ch = int(chs[hot_local_idx])
+        grid["hot_channel_id"] = hot_ch
+        grid["z_nodes"] = np.round(core.geometry.z_nodes, 4).tolist()
+        grid["axial_hot"] = {
+            "temperature_K": np.round(state.temperature[:, hot_ch], 2).tolist(),
+            "void_fraction": np.round(state.void_fraction[:, hot_ch], 4).tolist(),
+            "axial_velocity_m_s": np.round(state.axial_velocity[:, hot_ch], 3).tolist(),
+            "pressure_drop_kPa": np.round(state.pressure_drop_total[:, hot_ch] * 1e-3, 3).tolist(),
+            "dnbr": [
+                round(float(v), 3) if (math.isfinite(float(v)) and float(v) < 1.0e6) else None
+                for v in state.dnbr[:, hot_ch]
+            ],
+        }
+        return grid
+
+    def _run_core_simulation(
+        self,
+        req: SimulationRequest,
+        fluid: FluidTable2D,
+        actual_fluid_source: str,
+        t_sat_in: float,
+        t0: float,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Executa simulação de núcleo multi-escala (Onda 3) e retorna payload compacto + drill-down."""
+        def _log(level: str, msg: str) -> None:
+            if log_callback is not None:
+                log_callback(level, msg)
+
+        pressure_pa = req.pressure_mpa * 1.0e6
+        t_inlet_k = req.t_inlet_c + 273.15
+
+        in_assy_blk, in_sub_blk = _parse_blockage_spec(req.inlet_blockage_spec)
+        out_assy_blk, out_sub_blk = _parse_blockage_spec(req.outlet_blockage_spec)
+        spider_map = _parse_spider_spec(req.spider_insertion_spec)
+
+        # Avisos proativos de estabilidade e custo computacional
+        lin_key = req.core_linear_solver.strip().lower()
+        if lin_key == "pcg_pyamg":
+            _log(
+                "warn",
+                "Solver 'pcg_pyamg' selecionado: o pré-condicionador AMG pode apresentar "
+                "instabilidade ou oscilações em casos bifásicos, com zooming ou bloqueios locais. "
+                "Fallback automático para PCG 2-níveis está ativo; em caso de lentidão/oscilação, "
+                "use 'auto' ou 'pcg_2level'.",
+            )
+        if req.core_fidelity.strip().lower() == "pin_by_pin" and req.core_symmetry.strip().lower() == "full":
+            _log(
+                "warn",
+                "Modo Full-Core 360° pino-a-pino selecionado: alto custo de memória e CPU "
+                "(>50.000 canais). Considere simetria 1/4 ou Zooming multi-escala.",
+            )
+
+        _log(
+            "info",
+            f"Compilando geometria do núcleo ({req.core_symmetry}, fidelidade={req.core_fidelity}, "
+            f"interface={req.core_boundary_mode}, pleno={req.core_inlet_bc_mode})...",
+        )
+        t_build = time.perf_counter()
+
+        lower_nozzle = LowerNozzleSpec.create(
+            k_base=req.lower_nozzle_k,
+            assembly_blockage=in_assy_blk,
+            subchannel_blockage=in_sub_blk,
+        )
+        spider_spec = (
+            SpiderSpec.from_map(
+                spider_map,
+                k_seated=req.spider_k_seated,
+                blockage_seated=req.spider_blockage_seated,
+            )
+            if spider_map
+            else None
+        )
+        upper_nozzle = UpperNozzleSpec.create(
+            k_base=req.upper_nozzle_k,
+            assembly_blockage=out_assy_blk,
+            subchannel_blockage=out_sub_blk,
+            spider=spider_spec,
+        )
+        bypass_spec = (
+            CoreBypassSpec(enabled=True, flow_fraction=req.core_bypass_flow_fraction)
+            if req.core_bypass_enabled
+            else None
+        )
+
+        fid_key = req.core_fidelity.strip().lower()
+        zoom_list = _parse_zoom_assemblies(req.core_zoom_assemblies) if fid_key == "zooming" else []
+        def_fid = "lumped_1ch" if fid_key == "zooming" else fid_key
+
+        is_minicore = req.preset == "core_minicore_3x3_zooming"
+        if is_minicore:
+            assy = PWRAssembly.westinghouse_17x17(n_z=req.n_z, boundary_condition="symmetry")
+            core_model = ReactorCoreBuilder.square_minicore(
+                3,
+                assy,
+                assembly_pitch=215.036e-3,
+                symmetry=req.core_symmetry,
+                default_fidelity=def_fid,
+                zoom_assemblies=zoom_list or [(1, 1)],
+                boundary_mode=req.core_boundary_mode,
+                bypass=bypass_spec,
+                lower_nozzle=lower_nozzle,
+                upper_nozzle=upper_nozzle,
+            ).build()
+            is_full_scale_inputs = req.core_symmetry == "quarter"
+            rad_prof = "cosine" if req.core_radial_profile == "beavrs" else req.core_radial_profile
+        else:
+            core_model = ReactorCoreBuilder.beavrs_17x17(
+                n_z=req.n_z,
+                symmetry=req.core_symmetry,
+                default_fidelity=def_fid,
+                zoom_assemblies=zoom_list,
+                boundary_mode=req.core_boundary_mode,
+                include_bypass=req.core_bypass_enabled,
+                bypass=bypass_spec,
+                lower_nozzle=lower_nozzle,
+                upper_nozzle=upper_nozzle,
+            ).build()
+            is_full_scale_inputs = req.core_symmetry == "quarter"
+            rad_prof = req.core_radial_profile
+
+        geom = core_model.geometry
+        n_unk = geom.n_z * geom.n_ch
+        _log(
+            "info",
+            f"Malha multi-escala compilada em {(time.perf_counter() - t_build) * 1e3:.0f} ms: "
+            f"{core_model.n_assemblies} elementos, {geom.n_ch} canais, {geom.n_gap} gaps, "
+            f"{geom.n_z} planos ({n_unk:,} incógnitas).",
+        )
+        if n_unk > 50_000:
+            _log(
+                "warn",
+                f"Sistema de grande porte ({n_unk:,} incógnitas): a simulação pode levar dezenas de "
+                "segundos. Acompanhe os resíduos abaixo ou clique em Parar a qualquer momento.",
+            )
+        n_in_blk = int(np.sum(geom.inlet_blocked != 0))
+        n_out_blk = int(np.sum(geom.outlet_blocked != 0))
+        if req.lower_nozzle_k > 0.0 or req.upper_nozzle_k > 0.0 or n_in_blk or n_out_blk or spider_map:
+            _log(
+                "info",
+                f"Bocais/bloqueios ativos: K_in={req.lower_nozzle_k:.2f}, K_out={req.upper_nozzle_k:.2f}, "
+                f"bloq. totais entrada={n_in_blk}, saída={n_out_blk}, aranhas RCCA={len(spider_map)}.",
+            )
+        if cancel_event is not None and cancel_event.is_set():
+            raise SimulationCancelledError("Simulação interrompida pelo usuário após compilação da malha.")
+
+        q_ch, q_rod = core_model.build_core_power(
+            req.core_total_power_mw * 1.0e6,
+            is_full_core_power=is_full_scale_inputs,
+            radial_profile=rad_prof,
+            axial_profile=req.axial_profile,
+        )
+        m_in, h_in_arr, p_out = core_model.build_inlet_conditions(
+            req.core_total_flow_kg_s,
+            t_inlet_k,
+            pressure_pa,
+            fluid,
+            is_full_core_flow=is_full_scale_inputs,
+        )
+
+        state = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
+        state.mass_flow[0, :] = m_in
+        state.enthalpy[0, :] = h_in_arr
+        state.pressure[-1, :] = p_out
+        state.linear_power[:, :] = q_ch
+
+        cfg = SolverConfig(
+            max_outer_iter=req.max_outer_iter,
+            tol_pressure=req.tol_pressure,
+            tol_enthalpy=req.tol_enthalpy,
+            relax_axial_flow=req.relax_axial_flow,
+            relax_crossflow=req.relax_crossflow,
+            relax_pressure=req.relax_pressure,
+            beta_mixing=req.beta_mixing,
+            two_phase=req.two_phase,
+            void_model=req.void_model,
+            subcooled_boiling=req.subcooled_boiling,
+            subcooled_boiling_model=req.subcooled_boiling_model,
+            two_phase_mixing_model=req.two_phase_mixing_model,
+            beus_theta_m=req.beus_theta_m,
+            void_drift_model=req.void_drift_model,
+            void_drift_km=req.void_drift_km,
+            chf_model=req.chf_model,
+            vane_crossflow_mode=req.vane_crossflow_mode,
+            inlet_bc_mode=req.core_inlet_bc_mode,
+            linear_solver=req.core_linear_solver,
+            parallel=True,
+        )
+        _log(
+            "info",
+            f"Executando solver SIMPLE paralelo (linear_solver='{req.core_linear_solver}', "
+            f"max_iter={req.max_outer_iter}, tol_P={req.tol_pressure:.1e}, tol_H={req.tol_enthalpy:.1e})...",
+        )
+        iter_cb = (
+            self._build_iteration_monitor(progress_callback, log_callback)
+            if (progress_callback is not None or log_callback is not None)
+            else None
+        )
+        metrics = self._backend.solve_steady_state(
+            geom,
+            state,
+            fluid,
+            cfg,
+            progress_callback=iter_cb,
+            cancel_event=cancel_event,
+        )
+        if metrics.get("converged", 1.0) < 0.5:
+            _log(
+                "warn",
+                f"Solver atingiu o limite de {int(metrics['iterations'])} iterações sem atingir "
+                f"tolerância estrita (res_P={metrics['res_pressure']:.2e}, "
+                f"res_H={metrics['res_enthalpy']:.2e}). Considere ajustar relaxação ou max_outer_iter.",
+            )
+        if cancel_event is not None and cancel_event.is_set():
+            raise SimulationCancelledError("Simulação interrompida pelo usuário antes da condução 1D.")
+
+        spec: FuelRodSpec | None = None
+        fstate: FuelRodState | None = None
+        if req.solve_fuel:
+            spec = FuelRodSpec(
+                h_gap=req.h_gap,
+                n_fuel_rings=req.n_fuel_rings,
+                n_clad_rings=req.n_clad_rings,
+            )
+            topo = core_model.rod_topology
+            _log("info", f"Resolvendo condução radial 1D paralela (CSR) em {topo.n_rods} varetas...")
+            fstate = solve_core_fuel_rods(
+                geom,
+                state,
+                fluid,
+                spec,
+                q_rod,
+                topo.rod_ch_ptr,
+                topo.rod_ch_indices,
+                topo.rod_ch_weights,
+                is_guide_tube=topo.rod_is_guide_tube,
+                rod_multiplicity=topo.rod_power_scale,
+                parallel=True,
+            )
+
+        m_in_tot = float(np.sum(state.mass_flow[0, :]))
+        m_planes = np.sum(state.mass_flow, axis=1)
+        mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
+        h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
+        h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
+        q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
+        energy_err = float(
+            abs((h_out_flux - h_in_flux) - q_tot) / max(abs(q_tot), abs(h_out_flux), 1.0)
+        )
+
+        with self._lock:
+            self._last_artifacts = _LastSimulationArtifacts(
+                preset=req.preset,
+                mode="core",
+                geom=geom,
+                state=state,
+                n_rods=0,
+                pitch_m=core_model.pin_pitch,
+                wall_distance_m=0.5 * core_model.pin_pitch,
+                spec=spec,
+                fstate=fstate,
+                core_model=core_model,
+            )
+
+        elapsed_s = time.perf_counter() - t0
+        _log(
+            "ok",
+            f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
+            f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
+            f"T_out,max={float(np.max(state.temperature[-1, ~core_model.channel_is_bypass])):.2f} K.",
+        )
+        summaries = core_model.summarize_by_assembly(state, fstate)
+        hot_slot = max(summaries, key=lambda s: s.t_out_max_k)
+        drilldown = self.get_last_core_assembly_drilldown(hot_slot.ay, hot_slot.ax)
+
+        active_mask = ~core_model.channel_is_bypass
+        hot_ch = int(np.argmax(np.where(active_mask, state.enthalpy[-1, :], -np.inf)))
+        cold_ch = int(np.argmin(np.where(active_mask, state.enthalpy[-1, :], np.inf)))
+        finite_dnbr = state.dnbr[np.isfinite(state.dnbr) & (state.dnbr < 1.0e6)]
+        min_dnbr = float(np.min(finite_dnbr)) if finite_dnbr.size > 0 else None
+
+        perf_report = evaluate_performance(
+            geom, state, fstate, metrics, limits=DesignLimits(), wall_time_s=elapsed_s
+        )
+
+        byp_info: dict[str, Any] | None = None
+        if core_model.bypass_channel_id is not None:
+            bid = core_model.bypass_channel_id
+            m_byp = float(state.mass_flow[0, bid])
+            byp_info = {
+                "channel_id": bid,
+                "mass_flow_kg_s": round(m_byp, 3),
+                "flow_fraction_pct": round(100.0 * m_byp / max(m_in_tot, 1e-12), 2),
+                "t_out_K": round(float(state.temperature[-1, bid]), 2),
+                "delta_p_kPa": round(float(state.pressure_drop_total[-1, bid] * 1e-3), 3),
+                "inlet_k_loss": round(float(geom.inlet_k_loss[bid]), 3),
+            }
+
+        assy_rows = [
+            {
+                "slot_index": s.slot_index,
+                "ay": s.ay,
+                "ax": s.ax,
+                "fidelity": s.fidelity,
+                "power_MW": round(s.power_w * 1e-6, 3),
+                "mass_flow_in_kg_s": round(s.mass_flow_in_kg_s, 3),
+                "mass_flow_out_kg_s": round(s.mass_flow_out_kg_s, 3),
+                "t_in_avg_K": round(s.t_in_avg_k, 2),
+                "t_out_avg_K": round(s.t_out_avg_k, 2),
+                "t_out_max_K": round(s.t_out_max_k, 2),
+                "max_void": round(s.max_void, 4),
+                "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
+                "f_delta_h_max": round(s.f_delta_h_max, 4),
+                "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
+                "max_t_fuel_centerline_K": round(s.max_t_fuel_centerline_k, 1),
+                "max_t_clad_outer_K": round(s.max_t_clad_outer_k, 2),
+                "spider_insertion": round(s.spider_insertion, 3),
+                "has_inlet_blockage": s.has_inlet_blockage,
+                "has_outlet_blockage": s.has_outlet_blockage,
+            }
+            for s in summaries
+        ]
+
+        outlet_table = [
+            {
+                "ch": f"({s.ay},{s.ax})",
+                "type": s.fidelity,
+                "m_out_kg_s": round(s.mass_flow_out_kg_s, 4),
+                "g_out_kg_m2s": round(s.power_w * 1e-6, 2),
+                "v_out_m_s": round(s.spider_insertion, 2),
+                "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
+                "k_loss_total": round(s.f_delta_h_max, 3),
+                "t_out_K": round(s.t_out_max_k, 2),
+                "h_out_kJ_kg": round(s.t_out_avg_k, 2),
+                "void_out": round(s.max_void, 4),
+                "x_flow_out": 0.0,
+                "f_delta_h": round(s.f_delta_h_max, 4),
+                "f_radial": round(s.power_w * 1e-6, 3),
+                "f_q_max": round(s.max_t_fuel_centerline_k, 1),
+                "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
+            }
+            for s in summaries
+        ]
+
+        z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
+        return {
+            "meta": {
+                "preset": req.preset,
+                "mode": "core",
+                "n_rods": 0,
+                "n_fuel_rods": int(np.sum(~core_model.rod_topology.rod_is_guide_tube)),
+                "n_guide_tubes": int(np.sum(core_model.rod_topology.rod_is_guide_tube)),
+                "n_side": 1,
+                "n_ch": geom.n_ch,
+                "n_gap": geom.n_gap,
+                "n_z": geom.n_z,
+                "height_m": float(geom.z_nodes[-1]),
+                "fluid_source": actual_fluid_source,
+                "two_phase": req.two_phase,
+                "void_model": req.void_model,
+                "subcooled_boiling": req.subcooled_boiling,
+                "solve_fuel": fstate is not None,
+                "can_export_vtk": True,
+                "elapsed_s": round(elapsed_s, 3),
+                "request": asdict(req),
+            },
+            "geometry": {
+                "z_nodes": np.round(geom.z_nodes, 5).tolist(),
+                "z_mid": np.round(z_mid, 5).tolist(),
+                "grid_elevations_m": [],
+            },
+            "core": {
+                "name": core_model.name,
+                "symmetry": core_model.symmetry,
+                "boundary_mode": core_model.boundary_mode,
+                "inlet_bc_mode": req.core_inlet_bc_mode,
+                "grid_shape": list(core_model.core_grid_shape),
+                "n_assemblies": core_model.n_assemblies,
+                "bypass": byp_info,
+                "assemblies": assy_rows,
+                "hot_assembly": [hot_slot.ay, hot_slot.ax],
+                "drilldown": drilldown,
+            },
+            "summary": {
+                "iterations": int(metrics["iterations"]),
+                "res_pressure": float(metrics["res_pressure"]),
+                "res_enthalpy": float(metrics["res_enthalpy"]),
+                "res_momentum": float(metrics["res_momentum"]),
+                "res_plenum": float(metrics.get("res_plenum", 0.0)),
+                "mass_conservation_rel_err": mass_err,
+                "energy_conservation_rel_err": energy_err,
+                "h_inlet_kJ_kg": round(float(np.mean(h_in_arr)) * 1e-3, 2),
+                "t_inlet_K": round(float(np.mean(state.temperature[0, :])), 2),
+                "t_sat_K": round(t_sat_in, 2),
+                "t_outlet_max_K": round(float(np.max(state.temperature[-1, active_mask])), 2),
+                "t_outlet_avg_K": round(float(np.mean(state.temperature[-1, active_mask])), 2),
+                "delta_p_kPa": round(float(perf_report.delta_p_core_pa * 1e-3), 3),
+                "delta_p_friction_kPa": round(float(perf_report.delta_p_friction_pa * 1e-3), 3),
+                "k_loss_total_avg": round(float(perf_report.k_loss_total_avg), 4),
+                "k_loss_total_hot": round(float(perf_report.k_loss_total_hot), 4),
+                "max_velocity_m_s": round(float(perf_report.max_velocity_m_s), 4),
+                "avg_velocity_out_m_s": round(float(perf_report.avg_velocity_out_m_s), 4),
+                "total_power_kW": round(q_tot * 1e-3, 2),
+                "max_void": round(float(perf_report.max_void_fraction), 5),
+                "min_dnbr": round(min_dnbr, 3) if min_dnbr is not None else None,
+                "f_delta_h": round(float(perf_report.f_delta_h), 4),
+                "f_delta_h_channel": hot_ch,
+                "f_q": round(float(perf_report.f_q), 4),
+                "f_q_channel": hot_ch,
+                "f_q_z_m": round(float(z_mid[geom.n_z // 2]), 4),
+                "f_radial_max": round(float(perf_report.f_radial_max), 4),
+                "max_crossflow_kg_ms": round(
+                    float(np.max(np.abs(state.cross_flow))) if state.cross_flow.size > 0 else 0.0, 5
+                ),
+                "hot_channel": hot_ch,
+                "cold_channel": cold_ch,
+                "hot_rod": 0,
+                "max_t_clad_outer_K": (
+                    round(float(perf_report.max_t_clad_outer_k), 2) if fstate is not None else None
+                ),
+                "max_t_fuel_centerline_K": (
+                    round(float(perf_report.max_t_fuel_centerline_k), 2)
+                    if fstate is not None
+                    else None
+                ),
+                "max_t_fuel_doppler_K": (
+                    round(float(perf_report.max_t_fuel_doppler_k), 2)
+                    if fstate is not None
+                    else None
+                ),
+            },
+            "performance": perf_report.to_flat_dict(),
+            "benchmark": None,
+            "outlet_table": outlet_table,
+            "fields_cell": {},
+            "fields_node": {},
+            "fuel": None,
+        }
+
     def export_last_vtk(self) -> dict[str, Any]:
         """Exporta a última simulação em arquivos `.vtu` (ParaView)."""
         with self._lock:
             art = self._last_artifacts
         if art is None:
             raise RuntimeError("Nenhuma simulação foi executada ainda para exportar.")
+
+        if art.mode == "core" and art.core_model is not None:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
+            prefix = f"gui_{art.preset}"
+            core_path = export_core_vtu(
+                self._output_dir / f"{prefix}_core.vtu",
+                art.core_model,
+                art.state,
+                binary=True,
+            )
+            return {
+                "output_dir": str(self._output_dir.resolve()),
+                "files": [
+                    {
+                        "kind": "core_multiscale",
+                        "filename": core_path.name,
+                        "path": str(core_path.resolve()),
+                        "download_url": f"/api/download-vtk/{core_path.name}",
+                    }
+                ],
+            }
 
         if art.mode == "psbt_s1" or art.n_rods < 1:
             raise ValueError(
@@ -2076,3 +3116,129 @@ class SimulationService:
                     )
 
         return {"output_dir": str(self._output_dir.resolve()), "files": files}
+
+    # ==================== SIMULAÇÃO ASSÍNCRONA COM LOG SSE E PARADA ====================
+
+    def start_simulation(self, req: SimulationRequest) -> dict[str, Any]:
+        """Inicia uma simulação em thread dedicada com streaming de logs/convergência e parada."""
+        self._validate_request(req)
+
+        # Cancela eventual simulação ainda ativa para evitar disputa por CPU/estado
+        with self._lock:
+            prev_id = self._active_sim_id
+            prev_job = self._sim_jobs.get(prev_id) if prev_id else None
+        if prev_job is not None and prev_job.status == "running":
+            prev_job.cancel_event.set()
+
+        job_id = uuid.uuid4().hex[:12]
+        job = _SimJob(job_id=job_id, preset=req.preset)
+        with self._lock:
+            self._sim_jobs[job_id] = job
+            self._active_sim_id = job_id
+
+        def _push(ev: dict[str, Any]) -> None:
+            with job.cond:
+                job.events.append(ev)
+                job.cond.notify_all()
+
+        def _log_cb(level: str, message: str) -> None:
+            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+            _push({"type": "log", "ts": ts, "level": level, "message": message})
+
+        def _progress_cb(info: dict[str, Any]) -> None:
+            _push({"type": "progress", **info})
+
+        def _worker() -> None:
+            try:
+                res = self.run_simulation(
+                    req,
+                    progress_callback=_progress_cb,
+                    log_callback=_log_cb,
+                    cancel_event=job.cancel_event,
+                )
+                with job.cond:
+                    job.result = res
+                    job.status = "done"
+                    job.events.append({"type": "done", "result": res})
+                    job.cond.notify_all()
+            except SimulationCancelledError as exc:
+                _log_cb("warn", f"Simulação encerrada pelo usuário: {exc}")
+                with job.cond:
+                    job.status = "cancelled"
+                    job.error = str(exc)
+                    job.events.append({"type": "cancelled", "message": str(exc)})
+                    job.cond.notify_all()
+            except Exception as exc:  # noqa: BLE001
+                _log_cb("error", f"Erro na simulação: {exc}")
+                with job.cond:
+                    job.status = "error"
+                    job.error = str(exc)
+                    job.events.append({"type": "error", "error": str(exc)})
+                    job.cond.notify_all()
+
+        thread = threading.Thread(target=_worker, name=f"sim-{job_id}", daemon=True)
+        thread.start()
+        return {"job_id": job_id, "preset": req.preset, "status": "running"}
+
+    def cancel_simulation(self, job_id: str | None = None) -> dict[str, Any]:
+        """Solicita parada imediata da simulação informada (ou da simulação ativa)."""
+        with self._lock:
+            target_id = job_id or self._active_sim_id
+            job = self._sim_jobs.get(target_id) if target_id else None
+        if job is None:
+            return {"job_id": target_id, "cancelling": False, "status": "idle"}
+        if not job.cancel_event.is_set() and job.status == "running":
+            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+            with job.cond:
+                job.events.append(
+                    {
+                        "type": "log",
+                        "ts": ts,
+                        "level": "warn",
+                        "message": "Sinal de parada (STOP) enviado — aguardando término seguro da etapa atual...",
+                    }
+                )
+                job.cond.notify_all()
+        job.cancel_event.set()
+        return {"job_id": job.job_id, "cancelling": True, "status": job.status}
+
+    def get_simulation_job_status(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._sim_jobs.get(job_id)
+        if job is None:
+            raise KeyError(f"Simulação '{job_id}' não encontrada.")
+        with job.cond:
+            logs = [ev for ev in job.events if ev.get("type") == "log"]
+            return {
+                "job_id": job.job_id,
+                "preset": job.preset,
+                "status": job.status,
+                "error": job.error,
+                "n_logs": len(logs),
+                "has_result": job.result is not None,
+            }
+
+    def iter_simulation_events(self, job_id: str) -> Iterator[dict[str, Any]]:
+        """Gerador SSE de eventos em tempo real (log, progress, done, cancelled, error)."""
+        with self._lock:
+            job = self._sim_jobs.get(job_id)
+        if job is None:
+            raise KeyError(f"Simulação '{job_id}' não encontrada.")
+
+        cursor = 0
+        while True:
+            with job.cond:
+                while cursor >= len(job.events) and job.status == "running":
+                    job.cond.wait(timeout=0.5)
+                    if cursor >= len(job.events) and job.status == "running":
+                        yield {"type": "heartbeat"}
+                batch = job.events[cursor:]
+                cursor = len(job.events)
+                is_terminal = job.status != "running"
+
+            for ev in batch:
+                yield ev
+                if ev.get("type") in ("done", "cancelled", "error"):
+                    return
+            if is_terminal and cursor >= len(job.events):
+                return

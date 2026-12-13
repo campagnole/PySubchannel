@@ -1,14 +1,24 @@
 from __future__ import annotations
 
+import base64
 import math
+import struct
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
+from pysubchannel.core.core_map import CoreModel
 from pysubchannel.core.fuel import FuelRodSpec, FuelRodState
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.state import SubchannelState
+
+
+def _encode_vtk_binary(arr: NDArray[np.generic], dtype: str) -> str:
+    """Codifica um array NumPy no formato inline binary base64 padrão VTK XML (header UInt32 LE)."""
+    raw = np.ascontiguousarray(arr, dtype=dtype).tobytes()
+    header = struct.pack("<I", len(raw))
+    return base64.b64encode(header + raw).decode("ascii")
 
 
 def _write_vtu_hexahedra(
@@ -16,12 +26,26 @@ def _write_vtu_hexahedra(
     points: NDArray[np.float64],
     connectivity: NDArray[np.int32],
     cell_data: dict[str, NDArray[np.float64]],
+    *,
+    binary: bool = False,
 ) -> None:
-    """Escreve uma malha 3D de hexaedros (VTK_HEXAHEDRON = 12) em formato XML .vtu."""
-    n_pts = points.shape[0]
-    n_cells = connectivity.shape[0]
+    """Escreve uma malha 3D de hexaedros (VTK_HEXAHEDRON = 12) em formato XML .vtu (ASCII ou binário base64)."""
+    n_pts = int(points.shape[0])
+    n_cells = int(connectivity.shape[0])
     offsets = np.arange(8, 8 * n_cells + 1, 8, dtype=np.int32)
     cell_types = np.full(n_cells, 12, dtype=np.uint8)
+    fmt = "binary" if binary else "ascii"
+
+    if binary:
+        pts_str = _encode_vtk_binary(points, "<f8")
+        conn_str = _encode_vtk_binary(connectivity, "<i4")
+        off_str = _encode_vtk_binary(offsets, "<i4")
+        typ_str = _encode_vtk_binary(cell_types, "<u1")
+    else:
+        pts_str = " ".join(f"{v:.7g}" for v in points.ravel())
+        conn_str = " ".join(str(int(v)) for v in connectivity.ravel())
+        off_str = " ".join(str(int(v)) for v in offsets)
+        typ_str = " ".join(str(int(v)) for v in cell_types)
 
     lines: list[str] = [
         '<?xml version="1.0"?>',
@@ -29,19 +53,19 @@ def _write_vtu_hexahedra(
         "  <UnstructuredGrid>",
         f'    <Piece NumberOfPoints="{n_pts}" NumberOfCells="{n_cells}">',
         "      <Points>",
-        '        <DataArray type="Float64" NumberOfComponents="3" format="ascii">',
-        "          " + " ".join(f"{v:.7g}" for v in points.ravel()),
+        f'        <DataArray type="Float64" NumberOfComponents="3" format="{fmt}">',
+        f"          {pts_str}",
         "        </DataArray>",
         "      </Points>",
         "      <Cells>",
-        '        <DataArray type="Int32" Name="connectivity" format="ascii">',
-        "          " + " ".join(str(int(v)) for v in connectivity.ravel()),
+        f'        <DataArray type="Int32" Name="connectivity" format="{fmt}">',
+        f"          {conn_str}",
         "        </DataArray>",
-        '        <DataArray type="Int32" Name="offsets" format="ascii">',
-        "          " + " ".join(str(int(v)) for v in offsets),
+        f'        <DataArray type="Int32" Name="offsets" format="{fmt}">',
+        f"          {off_str}",
         "        </DataArray>",
-        '        <DataArray type="UInt8" Name="types" format="ascii">',
-        "          " + " ".join(str(int(v)) for v in cell_types),
+        f'        <DataArray type="UInt8" Name="types" format="{fmt}">',
+        f"          {typ_str}",
         "        </DataArray>",
         "      </Cells>",
         "      <CellData>",
@@ -49,8 +73,11 @@ def _write_vtu_hexahedra(
 
     for name, arr in cell_data.items():
         flat = np.asarray(arr, dtype=np.float64).ravel()
-        lines.append(f'        <DataArray type="Float64" Name="{name}" format="ascii">')
-        lines.append("          " + " ".join(f"{v:.7g}" for v in flat))
+        lines.append(f'        <DataArray type="Float64" Name="{name}" format="{fmt}">')
+        if binary:
+            lines.append("          " + _encode_vtk_binary(flat, "<f8"))
+        else:
+            lines.append("          " + " ".join(f"{v:.7g}" for v in flat))
         lines.append("        </DataArray>")
 
     lines.extend([
@@ -70,6 +97,8 @@ def export_subchannels_vtu(
     n_rods: int,
     pitch: float,
     wall_distance: float | None = None,
+    *,
+    binary: bool = False,
 ) -> Path:
     """Exporta os campos termohidráulicos (monofásico + bifásico) dos subcanais para ParaView."""
     w_dist = 0.5 * pitch if wall_distance is None else wall_distance
@@ -195,6 +224,7 @@ def export_subchannels_vtu(
             "loss_coeff_local": kloss_loc_c,
             "loss_coeff_cum": kloss_cum_c,
         },
+        binary=binary,
     )
     return out_path
 
@@ -210,6 +240,8 @@ def export_fuel_rods_vtu(
     n_theta: int = 12,
     guide_tube_mask: NDArray[np.bool_] | None = None,
     guide_tube_diameter: float | None = None,
+    *,
+    binary: bool = False,
 ) -> Path:
     """Exporta varetas combustíveis (UO2 + Zry-4) e tubos guias em 3D (.vtu).
 
@@ -349,5 +381,115 @@ def export_fuel_rods_vtu(
             "htc_W_m2K": htc_c,
             "linear_power_W_m": q_c,
         },
+        binary=binary,
     )
+    return out_path
+
+
+def export_core_vtu(
+    filepath: str | Path,
+    core_model: CoreModel,
+    state: SubchannelState,
+    *,
+    binary: bool = True,
+) -> Path:
+    """Exporta um núcleo multi-escala (Lumped, Zooming ou Full-Core + bypass) em `.vtu` 3D.
+
+    Usa as fronteiras 2D reais ``core_model.channel_bounds`` de cada subcanal (retângulos de
+    tamanhos arbitrários) extrudadas ao longo de ``z_nodes``, com escrita binária base64
+    vetorizada (zero dependências externas, escalável para >10^5 células).
+    """
+    geom = core_model.geometry
+    n_z = geom.n_z
+    n_ch = geom.n_ch
+    n_planes = n_z + 1
+    bounds = core_model.channel_bounds  # (n_ch, 4) -> x0, y0, x1, y1
+
+    # 4 vértices de canto (x, y) por subcanal extrudados em n_z + 1 planos axiais
+    # Layout de pontos: (n_ch, n_planes, 4, 3) -> shape (n_ch * n_planes * 4, 3)
+    x0 = bounds[:, 0]
+    y0 = bounds[:, 1]
+    x1 = bounds[:, 2]
+    y1 = bounds[:, 3]
+    corners_xy = np.stack(
+        [
+            np.column_stack([x0, y0]),
+            np.column_stack([x1, y0]),
+            np.column_stack([x1, y1]),
+            np.column_stack([x0, y1]),
+        ],
+        axis=1,
+    )  # (n_ch, 4, 2)
+
+    pts = np.empty((n_ch, n_planes, 4, 3), dtype=np.float64)
+    pts[:, :, :, 0] = corners_xy[:, None, :, 0]
+    pts[:, :, :, 1] = corners_xy[:, None, :, 1]
+    pts[:, :, :, 2] = geom.z_nodes[None, :, None]
+    points = pts.reshape(-1, 3)
+
+    # Conectividade vetorizada (n_z, n_ch, 8) -> (n_z * n_ch, 8)
+    ch_idx = np.arange(n_ch, dtype=np.int32)[None, :]
+    z_idx = np.arange(n_z, dtype=np.int32)[:, None]
+    base_bot = (ch_idx * n_planes + z_idx) * 4
+    base_top = base_bot + 4
+    conn = np.stack(
+        [
+            base_bot + 0,
+            base_bot + 1,
+            base_bot + 2,
+            base_bot + 3,
+            base_top + 0,
+            base_top + 1,
+            base_top + 2,
+            base_top + 3,
+        ],
+        axis=-1,
+    ).reshape(-1, 8)
+
+    def _mid(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+        return np.ascontiguousarray(0.5 * (arr[:-1, :] + arr[1:, :]), dtype=np.float64).ravel()
+
+    m_mid = 0.5 * (state.mass_flow[:-1, :] + state.mass_flow[1:, :])
+    gflux = (m_mid / geom.area[None, :]).ravel()
+    dnbr_clean = np.where(
+        np.isfinite(state.dnbr), np.minimum(state.dnbr, 20.0), 20.0
+    ).ravel()
+
+    # Campos por canal replicados axialmente (n_z, n_ch)
+    def _bcast_ch(arr_1d: NDArray[np.generic]) -> NDArray[np.float64]:
+        return np.broadcast_to(
+            np.asarray(arr_1d, dtype=np.float64)[None, :], (n_z, n_ch)
+        ).ravel()
+
+    cell_data: dict[str, NDArray[np.float64]] = {
+        "temperature_K": _mid(state.temperature),
+        "enthalpy_J_kg": _mid(state.enthalpy),
+        "density_kg_m3": _mid(state.density),
+        "pressure_Pa": _mid(state.pressure),
+        "mass_flux_kg_m2s": gflux,
+        "linear_power_W_m": state.linear_power.ravel(),
+        "void_fraction": _mid(state.void_fraction),
+        "quality_eq": _mid(state.quality_eq),
+        "quality_flow": _mid(state.quality_flow),
+        "dnbr": dnbr_clean,
+        "f_delta_h": state.f_delta_h[1:, :].ravel(),
+        "f_q": state.f_q.ravel(),
+        "f_radial": _bcast_ch(state.f_radial),
+        "axial_velocity_m_s": _mid(state.axial_velocity),
+        "pressure_drop_total_Pa": _mid(state.pressure_drop_total),
+        "pressure_drop_friction_Pa": _mid(state.pressure_drop_friction),
+        "loss_coeff_local": state.loss_coeff_local.ravel(),
+        "loss_coeff_cum": _mid(state.loss_coeff_cum),
+        "k_grid_eff": state.k_grid_eff.ravel(),
+        "assembly_id": _bcast_ch(core_model.channel_assembly_idx),
+        "fidelity_level": _bcast_ch(core_model.channel_fidelity_code),
+        "is_bypass": _bcast_ch(core_model.channel_is_bypass),
+        "inlet_k_loss": _bcast_ch(geom.inlet_k_loss),
+        "outlet_k_loss": _bcast_ch(geom.outlet_k_loss),
+        "inlet_blocked": _bcast_ch(geom.inlet_blocked),
+        "outlet_blocked": _bcast_ch(geom.outlet_blocked),
+    }
+
+    out_path = Path(filepath)
+    _write_vtu_hexahedra(out_path, points, conn, cell_data, binary=binary)
     return out_path

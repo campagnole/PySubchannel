@@ -231,3 +231,162 @@ def test_gui_service_full_16x16_17x17_and_custom_guide_tubes(tmp_path: Path):
                 }
             )
         )
+
+
+def test_gui_master_tabs_console_sse_streaming_warnings_and_cancel(tmp_path: Path):
+    """Valida 3 abas master (Subcanal/Reator/Acoplamento Soon), Console SSE, aviso AMG e Parar."""
+    import time
+
+    from pysubchannel.backends.base import SimulationCancelledError
+    from pysubchannel.core.builders import PWRAssembly
+    from pysubchannel.core.properties import build_analytic_pwr_table
+    from pysubchannel.session import SubchannelSession
+
+    # 1. Cancelamento direto no backend via threading.Event
+    assy = PWRAssembly(n_rods=2, pitch=12.6e-3, rod_diameter=9.5e-3, height=1.0, n_z=4)
+    sess = SubchannelSession.from_assembly(assy, build_analytic_pwr_table())
+    sess.set_inlet_bc(
+        3000.0 * sess.geom.area,
+        [1.3e6] * sess.geom.n_ch,  # type: ignore[arg-type]
+        15.5e6,
+    )
+    cancel_now = threading.Event()
+    cancel_now.set()
+    with pytest.raises(SimulationCancelledError):
+        sess.solve_monitored(cancel_event=cancel_now)
+
+    # 2. Servidor HTTP: 3 abas master, SSE de convergência + aviso pyamg + botão Parar (/cancel)
+    httpd = create_server(host="127.0.0.1", port=0, output_dir=tmp_path)
+    port = int(httpd.server_address[1])
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # HTML contém 3 abas master, badge Soon, Dakota sob Subcanal, Console e botão Parar
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+            assert 'data-master="subchannel"' in html
+            assert 'data-master="core"' in html
+            assert 'data-master="coupling"' in html
+            assert "Subcanal" in html
+            assert "Reator Completo" in html
+            assert "Acoplamento" in html
+            assert "Soon" in html
+            assert 'id="pill-opt"' in html and 'data-master-scope="subchannel"' in html
+            assert 'id="view-console"' in html
+            assert 'id="console-conv-canvas"' in html
+            assert 'id="stop-btn"' in html
+            assert 'id="pyamg-inline-warn"' in html
+
+        # 3. Execução assíncrona com streaming SSE e aviso proativo do pyamg
+        from pysubchannel.gui.service import is_pyamg_available
+
+        chosen_solver = "pcg_pyamg" if is_pyamg_available() else "pcg_2level"
+        start_req = Request(
+            f"{base}/api/simulate/start",
+            data=json.dumps(
+                {
+                    "preset": "core_beavrs_quarter_zooming",
+                    "n_z": 10,
+                    "fluid_source": "analytic",
+                    "solve_fuel": False,
+                    "core_linear_solver": chosen_solver,
+                    "core_zoom_assemblies": "7,8",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(start_req) as resp:
+            assert resp.status == 200
+            started = json.loads(resp.read().decode("utf-8"))
+            job_id = started["job_id"]
+            assert started["status"] == "running"
+
+        events: list[dict[str, object]] = []
+        with urlopen(f"{base}/api/simulate/stream/{job_id}", timeout=30) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8").strip()
+                if line.startswith("data:"):
+                    ev = json.loads(line[5:].strip())
+                    events.append(ev)
+                    if ev.get("type") in ("done", "cancelled", "error"):
+                        break
+
+        types = [ev.get("type") for ev in events]
+        assert "log" in types
+        assert "progress" in types
+        assert "done" in types
+        if chosen_solver == "pcg_pyamg":
+            warn_msgs = [
+                str(ev.get("message", ""))
+                for ev in events
+                if ev.get("type") == "log" and ev.get("level") == "warn"
+            ]
+            assert any("pcg_pyamg" in m for m in warn_msgs)
+        done_ev = next(ev for ev in events if ev.get("type") == "done")
+        res_payload = done_ev["result"]
+        assert isinstance(res_payload, dict)
+        assert res_payload["summary"]["mass_conservation_rel_err"] < 1e-12
+
+        with urlopen(f"{base}/api/simulate/status/{job_id}") as resp:
+            st = json.loads(resp.read().decode("utf-8"))
+            assert st["status"] == "done"
+            assert st["has_result"] is True
+
+        # 4. Parada (STOP) de uma simulação pesada em andamento (1/4 BEAVRS pin-by-pin)
+        heavy_req = Request(
+            f"{base}/api/simulate/start",
+            data=json.dumps(
+                {
+                    "preset": "core_beavrs_quarter_pin_by_pin",
+                    "n_z": 12,
+                    "fluid_source": "analytic",
+                    "solve_fuel": False,
+                    "max_outer_iter": 80,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(heavy_req) as resp:
+            heavy_job = json.loads(resp.read().decode("utf-8"))["job_id"]
+
+        # Dispara cancelamento assim que o worker inicia
+        t_cancel = time.perf_counter()
+        cancel_sent = False
+        terminal_type = None
+        with urlopen(f"{base}/api/simulate/stream/{heavy_job}", timeout=30) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8").strip()
+                if not line.startswith("data:"):
+                    continue
+                ev = json.loads(line[5:].strip())
+                if not cancel_sent and ev.get("type") in ("log", "progress"):
+                    cancel_req = Request(
+                        f"{base}/api/simulate/cancel",
+                        data=json.dumps({"job_id": heavy_job}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlopen(cancel_req) as c_resp:
+                        assert c_resp.status == 200
+                        c_data = json.loads(c_resp.read().decode("utf-8"))
+                        assert c_data["cancelling"] is True
+                    cancel_sent = True
+                if ev.get("type") in ("done", "cancelled", "error"):
+                    terminal_type = ev.get("type")
+                    break
+
+        assert cancel_sent is True
+        assert terminal_type == "cancelled"
+        assert (time.perf_counter() - t_cancel) < 15.0
+
+        with urlopen(f"{base}/api/simulate/status/{heavy_job}") as resp:
+            st_c = json.loads(resp.read().decode("utf-8"))
+            assert st_c["status"] == "cancelled"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)

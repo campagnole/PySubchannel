@@ -109,6 +109,18 @@
     guideTubeSet: new Set(),
     pinMapHover: null,
     coolpropAvailable: false,
+    pyamgAvailable: false,
+    masterMode: "subchannel", // "subchannel" | "core" | "coupling"
+    lastPresetByMaster: { subchannel: null, core: null },
+    resultByMaster: { subchannel: null, core: null },
+    simRunning: false,
+    simJobId: null,
+    simEventSource: null,
+    consoleLogs: [],
+    consoleFilter: "all",
+    consoleWarnCount: 0,
+    consoleErrCount: 0,
+    consoleHistory: [],
     result: null,
     activeView: "map2d",
     zIndex: 0,
@@ -123,6 +135,11 @@
     mapHitGeometry: null,
     axialHitGeometry: null,
     radialHitGeometry: null,
+    coreSelectedAssembly: null,
+    coreDrilldown: null,
+    coreHitCells: [],
+    coreMapField: "t_out_max_K",
+    coreDrillField: "t_out_c",
   };
 
   // ==================== REFERÊNCIAS DOM ====================
@@ -132,9 +149,26 @@
   const presetSelect = $("preset");
   const presetDesc = $("preset-desc");
   const runBtn = $("run-btn");
+  const stopBtn = $("stop-btn");
   const runSpinner = $("run-spinner");
   const runBtnLabel = $("run-btn-label");
   const statusLine = $("status-line");
+  const simProgressWrap = $("sim-progress-wrap");
+  const simProgressFill = $("sim-progress-fill");
+  const masterTabs = Array.from(document.querySelectorAll("#master-nav .master-tab"));
+  const sidebarFooter = $("sidebar-footer");
+  const sidebarCouplingNote = $("sidebar-coupling-note");
+  const kpiStrip = $("kpi-strip");
+  const vizToolbar = $("viz-toolbar");
+  const consoleOutput = $("console-output");
+  const consoleStatusPill = $("console-status-pill");
+  const consoleIterMeta = $("console-iter-meta");
+  const consoleStopBtn = $("console-stop-btn");
+  const consoleLiveDot = $("console-live-dot");
+  const consoleWarnBadge = $("console-warn-badge");
+  const consoleAutoscrollChk = $("console-autoscroll");
+  const consoleConvCanvas = $("console-conv-canvas");
+  const pyamgInlineWarn = $("pyamg-inline-warn");
   const errorBanner = $("error-banner");
   const benchmarkBanner = $("benchmark-banner");
   const viewSelect = $("view-select");
@@ -214,7 +248,16 @@
       appState.optimizationVariables = data.optimization_variables || [];
       appState.dakotaAvailable = Boolean(data.dakota_available);
       appState.coolpropAvailable = Boolean(data.coolprop_available);
-      $("app-version").textContent = `v${data.version || "0.2.0"}`;
+      appState.pyamgAvailable = Boolean(data.pyamg_available);
+      $("app-version").textContent = `v${data.version || "0.3.0"}`;
+
+      const pyamgOpt = $("core_linear_solver")
+        ? $("core_linear_solver").querySelector('option[value="pcg_pyamg"]')
+        : null;
+      if (pyamgOpt && !appState.pyamgAvailable) {
+        pyamgOpt.textContent = "PCG + AMG (pyamg não instalado)";
+        pyamgOpt.disabled = true;
+      }
 
       if (optMethodSel) {
         const dakOpt = optMethodSel.querySelector('option[value="dakota_external"]');
@@ -230,14 +273,6 @@
       if (!appState.coolpropAvailable && iapwsOpt) {
         iapwsOpt.textContent = "IAPWS-IF97 (CoolProp indisponível)";
         iapwsOpt.disabled = true;
-      }
-
-      presetSelect.innerHTML = "";
-      for (const p of appState.presets) {
-        const opt = document.createElement("option");
-        opt.value = p.id;
-        opt.textContent = p.name;
-        presetSelect.appendChild(opt);
       }
 
       gtArrangementSel.innerHTML = "";
@@ -259,12 +294,9 @@
         }
       }
 
-      if (appState.presets.length > 0) {
-        applyPreset(appState.presets[0].id);
-      }
-
       bindEvents();
-      // Executa simulação inicial automática para o usuário ver resultados imediatamente
+      setMasterMode("subchannel");
+      // Executa simulação inicial automática no módulo Subcanal para mostrar resultados imediatamente
       await runSimulation();
     } catch (err) {
       showError(`Erro ao inicializar a interface: ${err.message}`);
@@ -284,12 +316,29 @@
       "hot_rod_factor", "radial_peaking_factor", "total_power_kw", "beta_mixing", "max_outer_iter",
       "relax_axial_flow", "relax_crossflow", "relax_pressure", "h_gap",
       "n_fuel_rings", "n_clad_rings",
+      "core_total_power_mw", "core_total_flow_kg_s", "core_bypass_flow_fraction",
+      "lower_nozzle_k", "upper_nozzle_k", "spider_k_seated", "spider_blockage_seated",
     ];
     for (const id of numericIds) {
       const el = $(id);
       if (el && d[id] !== undefined && d[id] !== null) {
         el.value = String(d[id]);
       }
+    }
+
+    const coreTextIds = [
+      "core_symmetry", "core_fidelity", "core_boundary_mode", "core_inlet_bc_mode",
+      "core_linear_solver", "core_radial_profile", "core_zoom_assemblies",
+      "inlet_blockage_spec", "outlet_blockage_spec", "spider_insertion_spec",
+    ];
+    for (const id of coreTextIds) {
+      const el = $(id);
+      if (el && d[id] !== undefined && d[id] !== null) {
+        el.value = String(d[id]);
+      }
+    }
+    if ($("core_bypass_enabled") && d.core_bypass_enabled !== undefined) {
+      $("core_bypass_enabled").checked = Boolean(d.core_bypass_enabled);
     }
 
     $("axial_profile").value = d.axial_profile || "sine";
@@ -316,7 +365,129 @@
     updateFormVisibility(preset.mode);
     updateBoundaryConditionControls();
     updateRadialProfileControls(true);
+    updatePyamgWarning();
     renderPinMapEditor();
+    const mKey = preset.mode === "core" ? "core" : "subchannel";
+    appState.lastPresetByMaster[mKey] = preset.id;
+  }
+
+  function updatePyamgWarning() {
+    if (!pyamgInlineWarn) return;
+    const sel = $("core_linear_solver");
+    const isAmg = Boolean(sel && sel.value === "pcg_pyamg" && appState.masterMode === "core");
+    pyamgInlineWarn.classList.toggle("hidden", !isAmg);
+  }
+
+  function populatePresetsForMaster(masterMode) {
+    const filtered = appState.presets.filter((p) =>
+      masterMode === "core" ? p.mode === "core" : p.mode !== "core"
+    );
+    presetSelect.innerHTML = "";
+    for (const p of filtered) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name;
+      presetSelect.appendChild(opt);
+    }
+    const saved = appState.lastPresetByMaster[masterMode];
+    const target =
+      filtered.find((p) => p.id === saved) || filtered[0] || null;
+    if (target) {
+      applyPreset(target.id);
+    }
+  }
+
+  function setMasterMode(masterMode) {
+    stopAxialPlay();
+    appState.masterMode = masterMode;
+    masterTabs.forEach((btn) => {
+      const isAct = btn.dataset.master === masterMode;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+
+    const isCoupling = masterMode === "coupling";
+    if (form) form.classList.toggle("hidden", isCoupling);
+    if (sidebarFooter) sidebarFooter.classList.toggle("hidden", isCoupling);
+    if (sidebarCouplingNote) sidebarCouplingNote.classList.toggle("hidden", !isCoupling);
+    if (kpiStrip) kpiStrip.classList.toggle("hidden", isCoupling);
+    if (vizToolbar) vizToolbar.classList.toggle("hidden", isCoupling);
+
+    if (isCoupling) {
+      if (benchmarkBanner) benchmarkBanner.classList.add("hidden");
+      showError("");
+      emptyState.classList.add("hidden");
+      ["map2d", "core", "axial", "radial", "data", "opt", "console"].forEach((id) => {
+        const el = $(`view-${id}`);
+        if (el) el.classList.add("hidden");
+      });
+      const vCoup = $("view-coupling");
+      if (vCoup) vCoup.classList.remove("hidden");
+      return;
+    }
+
+    const vCoup = $("view-coupling");
+    if (vCoup) vCoup.classList.add("hidden");
+
+    // Filtra presets e visibilidade das abas/opções de visualização conforme o módulo master
+    populatePresetsForMaster(masterMode);
+
+    pills.forEach((btn) => {
+      const scope = btn.dataset.masterScope || "both";
+      const visible = scope === "both" || scope === masterMode;
+      btn.classList.toggle("hidden", !visible);
+    });
+    Array.from(viewSelect.options).forEach((opt) => {
+      const scope = opt.dataset.masterScope || "both";
+      const visible = scope === "both" || scope === masterMode;
+      opt.hidden = !visible;
+      opt.disabled = !visible;
+    });
+
+    // Restaura último resultado deste módulo (mantendo Subcanal e Reator Completo independentes)
+    const savedRes = appState.resultByMaster[masterMode] || null;
+    appState.result = savedRes;
+    exportVtkBtn.disabled = !(savedRes && savedRes.meta && savedRes.meta.can_export_vtk);
+
+    if (appState.simRunning) {
+      setActiveView("console");
+      return;
+    }
+
+    if (savedRes) {
+      onSimulationComplete(savedRes, { keepConsoleIfActive: appState.activeView === "console" });
+    } else {
+      resetKpiDisplay();
+      if (benchmarkBanner) benchmarkBanner.classList.add("hidden");
+      const defaultView = masterMode === "core" ? "core" : "map2d";
+      if (appState.activeView === "console") {
+        setActiveView("console");
+      } else {
+        setActiveView(defaultView);
+      }
+    }
+  }
+
+  function resetKpiDisplay() {
+    $("kpi-conv").textContent = "—";
+    $("kpi-conv-sub").textContent = "Aguardando execução";
+    $("kpi-tout").textContent = "—";
+    $("kpi-tout-sub").textContent = "Refrigerante";
+    $("kpi-void").textContent = "—";
+    $("kpi-void-sub").textContent = "α ∈ [0, 1]";
+    $("kpi-dnbr").textContent = "—";
+    $("kpi-dnbr").className = "kpi-value";
+    $("kpi-dnbr-sub").textContent = "Margem CHF";
+    if ($("kpi-fdh")) {
+      $("kpi-fdh").textContent = "—";
+      $("kpi-fdh").className = "kpi-value";
+      $("kpi-fdh-sub").textContent = "F_Q & subcanal";
+    }
+    $("kpi-fuel").textContent = "—";
+    $("kpi-fuel-sub").textContent = "Condução 1D";
+    $("kpi-cons").textContent = "—";
+    $("kpi-cons").className = "kpi-value";
+    $("kpi-cons-sub").textContent = "Massa & Energia";
   }
 
   // ==================== CONTORNO LATERAL E PERFIL RADIAL ====================
@@ -693,11 +864,19 @@
     const isBundle = mode === "bundle";
     const isS1 = mode === "psbt_s1";
     const isB5 = mode === "psbt_b5";
+    const isCore = mode === "core";
 
     document.querySelectorAll("[data-bundle-only]").forEach((el) => {
       el.classList.toggle("hidden", !isBundle);
       el.querySelectorAll("input, select").forEach((inp) => {
         inp.disabled = !isBundle;
+      });
+    });
+
+    document.querySelectorAll("[data-core-only]").forEach((el) => {
+      el.classList.toggle("hidden", !isCore);
+      el.querySelectorAll("input, select").forEach((inp) => {
+        inp.disabled = !isCore;
       });
     });
 
@@ -707,6 +886,11 @@
         inp.disabled = !(isS1 || isB5);
       });
     });
+
+    const mfEl = $("mass_flux");
+    if (mfEl && mfEl.closest(".field")) {
+      mfEl.closest(".field").classList.toggle("hidden", isCore);
+    }
 
     const fuelRow = $("solve-fuel-row");
     const fuelChk = $("solve_fuel");
@@ -839,6 +1023,56 @@
       await runSimulation();
     });
 
+    if (stopBtn) stopBtn.addEventListener("click", stopSimulation);
+    if (consoleStopBtn) consoleStopBtn.addEventListener("click", stopSimulation);
+
+    masterTabs.forEach((btn) => {
+      btn.addEventListener("click", () => setMasterMode(btn.dataset.master));
+    });
+
+    const coreSolverSel = $("core_linear_solver");
+    if (coreSolverSel) {
+      coreSolverSel.addEventListener("change", updatePyamgWarning);
+    }
+
+    // Controles do Console / Terminal
+    document.querySelectorAll("[data-log-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        appState.consoleFilter = btn.dataset.logFilter || "all";
+        document.querySelectorAll("[data-log-filter]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        renderConsoleLogs();
+      });
+    });
+    const clearBtn = $("console-clear-btn");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        appState.consoleLogs = [];
+        appState.consoleWarnCount = 0;
+        appState.consoleErrCount = 0;
+        updateConsoleBadge();
+        renderConsoleLogs();
+      });
+    }
+    const copyBtn = $("console-copy-btn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        const text = appState.consoleLogs
+          .map((l) => `[${l.ts}] [${l.level.toUpperCase()}] ${l.message}`)
+          .join("\n");
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = "Copiado ✓";
+          window.setTimeout(() => {
+            copyBtn.textContent = "Copiar";
+          }, 1200);
+        } catch {
+          copyBtn.textContent = "Indisponível";
+        }
+      });
+    }
+
     // Menu de seleção de visualização (select + pills sincronizados)
     viewSelect.addEventListener("change", () => setActiveView(viewSelect.value));
     pills.forEach((btn) => {
@@ -911,6 +1145,30 @@
     mapCanvas.addEventListener("mouseleave", () => mapTooltip.classList.add("hidden"));
     mapCanvas.addEventListener("click", handleMapClick);
 
+    const coreMapSel = $("core-map-field");
+    if (coreMapSel) {
+      coreMapSel.addEventListener("change", () => {
+        appState.coreMapField = coreMapSel.value;
+        renderCoreView();
+      });
+    }
+    const coreDrillSel = $("core-drill-field");
+    if (coreDrillSel) {
+      coreDrillSel.addEventListener("change", () => {
+        appState.coreDrillField = coreDrillSel.value;
+        renderCoreDrilldown();
+      });
+    }
+    const coreCanvas = $("core-map-canvas");
+    if (coreCanvas) {
+      coreCanvas.addEventListener("click", handleCoreMapClick);
+      coreCanvas.addEventListener("mousemove", handleCoreMapMouseMove);
+      coreCanvas.addEventListener("mouseleave", () => {
+        const tt = $("core-map-tooltip");
+        if (tt) tt.classList.add("hidden");
+      });
+    }
+
     axialCanvas.addEventListener("mousemove", handleAxialMouseMove);
     axialCanvas.addEventListener("mouseleave", () => axialTooltip.classList.add("hidden"));
 
@@ -918,33 +1176,48 @@
     radialCanvas.addEventListener("mouseleave", () => radialTooltip.classList.add("hidden"));
 
     window.addEventListener("resize", () => {
-      if (appState.result) renderActiveView();
+      if (appState.activeView === "console") {
+        renderConsoleConvergenceChart();
+      } else if (appState.result) {
+        renderActiveView();
+      }
     });
   }
 
   function setActiveView(viewId) {
     stopAxialPlay();
     appState.activeView = viewId;
-    viewSelect.value = viewId;
+    if (viewSelect.querySelector(`option[value="${viewId}"]`)) {
+      viewSelect.value = viewId;
+    }
     pills.forEach((p) => p.classList.toggle("active", p.dataset.view === viewId));
 
-    ["map2d", "axial", "radial", "data", "opt"].forEach((id) => {
+    ["map2d", "core", "axial", "radial", "data", "opt", "console"].forEach((id) => {
       const el = $(`view-${id}`);
       if (!el) return;
-      if (id === "opt") {
-        el.classList.toggle("hidden", viewId !== "opt");
+      if (id === "opt" || id === "console") {
+        el.classList.toggle("hidden", viewId !== id);
       } else {
         el.classList.toggle("hidden", !appState.result || id !== viewId);
       }
     });
+
     if (viewId === "opt") {
       emptyState.classList.add("hidden");
       requestAnimationFrame(() => renderOptChart());
       return;
     }
+    if (viewId === "console") {
+      emptyState.classList.add("hidden");
+      requestAnimationFrame(() => renderConsoleConvergenceChart());
+      return;
+    }
 
     if (appState.result) {
+      emptyState.classList.add("hidden");
       requestAnimationFrame(() => renderActiveView());
+    } else {
+      emptyState.classList.remove("hidden");
     }
   }
 
@@ -1047,47 +1320,437 @@
         payload.radial_power_map = null;
       }
       payload.axial_profile = $("axial_profile").value;
+    } else if (mode === "core") {
+      payload.axial_profile = $("axial_profile") ? $("axial_profile").value : "sine";
+      payload.core_symmetry = $("core_symmetry").value;
+      payload.core_fidelity = $("core_fidelity").value;
+      payload.core_boundary_mode = $("core_boundary_mode").value;
+      payload.core_inlet_bc_mode = $("core_inlet_bc_mode").value;
+      payload.core_linear_solver = $("core_linear_solver").value;
+      payload.core_radial_profile = $("core_radial_profile").value;
+      payload.core_total_power_mw = parseFloat($("core_total_power_mw").value);
+      payload.core_total_flow_kg_s = parseFloat($("core_total_flow_kg_s").value);
+      payload.core_zoom_assemblies = $("core_zoom_assemblies").value;
+      payload.core_bypass_enabled = $("core_bypass_enabled").checked;
+      payload.core_bypass_flow_fraction = parseFloat($("core_bypass_flow_fraction").value);
+      payload.lower_nozzle_k = parseFloat($("lower_nozzle_k").value);
+      payload.upper_nozzle_k = parseFloat($("upper_nozzle_k").value);
+      payload.inlet_blockage_spec = $("inlet_blockage_spec").value;
+      payload.outlet_blockage_spec = $("outlet_blockage_spec").value;
+      payload.spider_insertion_spec = $("spider_insertion_spec").value;
+      payload.spider_k_seated = parseFloat($("spider_k_seated").value);
+      payload.spider_blockage_seated = parseFloat($("spider_blockage_seated").value);
     } else {
       payload.total_power_kw = parseFloat($("total_power_kw").value);
     }
     return payload;
   }
 
+  // ==================== CONSOLE / TERMINAL + EXECUÇÃO SSE + PARADA ====================
+  function nowTimestampStr() {
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, "0");
+    const p3 = (n) => String(n).padStart(3, "0");
+    return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}.${p3(d.getMilliseconds())}`;
+  }
+
+  function escapeHtmlText(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  function setConsoleStatus(stateKey, label) {
+    if (consoleStatusPill) {
+      consoleStatusPill.className = `console-status-pill ${stateKey}`;
+      consoleStatusPill.textContent = label;
+    }
+    if (consoleLiveDot) {
+      consoleLiveDot.className = `console-dot ${stateKey}`;
+    }
+  }
+
+  function updateConsoleBadge() {
+    if (!consoleWarnBadge) return;
+    const total = appState.consoleWarnCount + appState.consoleErrCount;
+    if (total <= 0) {
+      consoleWarnBadge.classList.add("hidden");
+      consoleWarnBadge.textContent = "0";
+      consoleWarnBadge.classList.remove("has-error");
+      return;
+    }
+    consoleWarnBadge.classList.remove("hidden");
+    consoleWarnBadge.textContent = String(total);
+    consoleWarnBadge.classList.toggle("has-error", appState.consoleErrCount > 0);
+  }
+
+  function appendConsoleLog(level, message, ts) {
+    const entry = { ts: ts || nowTimestampStr(), level: level || "info", message: String(message) };
+    appState.consoleLogs.push(entry);
+    if (appState.consoleLogs.length > 2500) {
+      appState.consoleLogs.shift();
+    }
+    if (entry.level === "warn") appState.consoleWarnCount += 1;
+    if (entry.level === "error") appState.consoleErrCount += 1;
+    updateConsoleBadge();
+
+    if (!consoleOutput) return;
+    const flt = appState.consoleFilter;
+    const match =
+      flt === "all" ||
+      (flt === "warn" && (entry.level === "warn" || entry.level === "error")) ||
+      (flt === "iter" && entry.level === "iter");
+    if (!match) return;
+
+    const div = document.createElement("div");
+    div.className = `log-line log-${entry.level}`;
+    const tag = `[${entry.level.toUpperCase()}]`;
+    div.innerHTML =
+      `<span class="log-ts">${escapeHtmlText(entry.ts)}</span>` +
+      `<span class="log-tag">${escapeHtmlText(tag)}</span>` +
+      `<span class="log-msg">${escapeHtmlText(entry.message)}</span>`;
+    consoleOutput.appendChild(div);
+    if (!consoleAutoscrollChk || consoleAutoscrollChk.checked) {
+      consoleOutput.scrollTop = consoleOutput.scrollHeight;
+    }
+  }
+
+  function renderConsoleLogs() {
+    if (!consoleOutput) return;
+    const flt = appState.consoleFilter;
+    const rows = appState.consoleLogs.filter((entry) => {
+      if (flt === "all") return true;
+      if (flt === "warn") return entry.level === "warn" || entry.level === "error";
+      if (flt === "iter") return entry.level === "iter";
+      return true;
+    });
+    if (rows.length === 0) {
+      consoleOutput.innerHTML =
+        `<div class="log-line log-info"><span class="log-ts">--:--:--</span>` +
+        `<span class="log-tag">[INFO]</span><span class="log-msg">Nenhum registro para o filtro atual.</span></div>`;
+      return;
+    }
+    consoleOutput.innerHTML = rows
+      .map(
+        (entry) =>
+          `<div class="log-line log-${entry.level}">` +
+          `<span class="log-ts">${escapeHtmlText(entry.ts)}</span>` +
+          `<span class="log-tag">[${escapeHtmlText(entry.level.toUpperCase())}]</span>` +
+          `<span class="log-msg">${escapeHtmlText(entry.message)}</span>` +
+          `</div>`
+      )
+      .join("");
+    if (!consoleAutoscrollChk || consoleAutoscrollChk.checked) {
+      consoleOutput.scrollTop = consoleOutput.scrollHeight;
+    }
+  }
+
+  function renderConsoleConvergenceChart() {
+    if (!consoleConvCanvas) return;
+    const rect = consoleConvCanvas.parentElement.getBoundingClientRect();
+    const w = Math.max(240, Math.floor(rect.width));
+    const h = Math.max(110, Math.floor(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (consoleConvCanvas.width !== Math.floor(w * dpr) || consoleConvCanvas.height !== Math.floor(h * dpr)) {
+      consoleConvCanvas.width = Math.floor(w * dpr);
+      consoleConvCanvas.height = Math.floor(h * dpr);
+      consoleConvCanvas.style.width = `${w}px`;
+      consoleConvCanvas.style.height = `${h}px`;
+    }
+    const ctx = consoleConvCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#0b1220";
+    ctx.fillRect(0, 0, w, h);
+
+    const hist = appState.consoleHistory;
+    const pad = { left: 52, right: 16, top: 12, bottom: 26 };
+    const pw = Math.max(80, w - pad.left - pad.right);
+    const ph = Math.max(40, h - pad.top - pad.bottom);
+
+    const logMin = -9;
+    const logMax = 1;
+    const y2px = (lg) => {
+      const cl = Math.max(logMin, Math.min(logMax, lg));
+      return pad.top + ((logMax - cl) / (logMax - logMin)) * ph;
+    };
+
+    // Grade horizontal (potências de 10)
+    ctx.font = "10.5px 'Cascadia Code', monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let exp = logMin; exp <= logMax; exp += 2) {
+      const py = y2px(exp);
+      ctx.strokeStyle = "rgba(148,163,184,0.16)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, py);
+      ctx.lineTo(pad.left + pw, py);
+      ctx.stroke();
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(`1e${exp}`, pad.left - 6, py);
+    }
+
+    // Linha de tolerância de referência (~1e-6)
+    const tolVal = parseFloat($("tol_pressure")?.value || "1e-6") || 1e-6;
+    const yTol = y2px(Math.log10(Math.max(tolVal, 1e-12)));
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = "#10b981";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, yTol);
+    ctx.lineTo(pad.left + pw, yTol);
+    ctx.stroke();
+    ctx.restore();
+
+    if (hist.length === 0) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "12px 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Aguardando iterações SIMPLE...", pad.left + pw * 0.5, pad.top + ph * 0.5);
+      return;
+    }
+
+    const maxItSeen = Math.max(10, hist[hist.length - 1].it);
+    const x2px = (it) => pad.left + ((it - 1) / Math.max(maxItSeen - 1, 1)) * pw;
+
+    const plotSeries = (key, color) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      let started = false;
+      for (const pt of hist) {
+        const v = pt[key];
+        if (!(v > 0) || !Number.isFinite(v)) continue;
+        const px = x2px(pt.it);
+        const py = y2px(Math.log10(v));
+        if (!started) {
+          ctx.moveTo(px, py);
+          started = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.stroke();
+    };
+
+    plotSeries("res_p", "#38bdf8");
+    plotSeries("res_h", "#f59e0b");
+    if (hist.some((pt) => pt.use_pl && pt.res_pl > 0)) {
+      plotSeries("res_pl", "#a78bfa");
+    }
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10.5px 'Cascadia Code', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(`Iteração SIMPLE (1 → ${hist[hist.length - 1].it})`, pad.left + pw * 0.5, h - 9);
+  }
+
+  function setSimRunningUI(isRunning) {
+    appState.simRunning = isRunning;
+    runBtn.disabled = isRunning;
+    runSpinner.classList.toggle("hidden", !isRunning);
+    runBtnLabel.textContent = isRunning ? "Executando..." : "Executar Simulação";
+    if (stopBtn) {
+      stopBtn.classList.toggle("hidden", !isRunning);
+      stopBtn.disabled = false;
+      stopBtn.textContent = "⏹ Parar";
+    }
+    if (consoleStopBtn) {
+      consoleStopBtn.classList.toggle("hidden", !isRunning);
+      consoleStopBtn.disabled = false;
+      consoleStopBtn.textContent = "⏹ Parar Simulação";
+    }
+    if (simProgressWrap) {
+      simProgressWrap.classList.toggle("hidden", !isRunning);
+      if (!isRunning && simProgressFill) simProgressFill.style.width = "0%";
+    }
+  }
+
+  function closeSimStream() {
+    if (appState.simEventSource) {
+      appState.simEventSource.close();
+      appState.simEventSource = null;
+    }
+  }
+
+  async function stopSimulation() {
+    if (!appState.simRunning) return;
+    if (stopBtn) {
+      stopBtn.disabled = true;
+      stopBtn.textContent = "Parando...";
+    }
+    if (consoleStopBtn) {
+      consoleStopBtn.disabled = true;
+      consoleStopBtn.textContent = "Parando...";
+    }
+    statusLine.textContent = "Solicitando parada segura da simulação...";
+    try {
+      await fetch("/api/simulate/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: appState.simJobId }),
+      });
+    } catch (err) {
+      appendConsoleLog("error", `Falha ao enviar comando de parada: ${err.message}`);
+    }
+  }
+
   async function runSimulation() {
+    if (appState.masterMode === "coupling") return;
     stopAxialPlay();
+    closeSimStream();
     showError("");
     vtkLinks.classList.add("hidden");
     vtkLinks.innerHTML = "";
 
-    runBtn.disabled = true;
-    runSpinner.classList.remove("hidden");
-    runBtnLabel.textContent = "Calculando...";
-    statusLine.textContent = "Executando solver SIMPLE (Numba)...";
+    let payload;
+    try {
+      payload = collectFormPayload();
+    } catch (err) {
+      showError(err.message);
+      appendConsoleLog("error", `Erro nos parâmetros de entrada: ${err.message}`);
+      setConsoleStatus("error", "Erro de entrada");
+      return;
+    }
+
+    const runMaster = appState.masterMode;
+    appState.consoleHistory = [];
+    appState.consoleWarnCount = 0;
+    appState.consoleErrCount = 0;
+    updateConsoleBadge();
+    if (consoleOutput && appState.consoleLogs.length === 0) {
+      consoleOutput.innerHTML = "";
+    }
+    appendConsoleLog("info", `━━━━━━━━ Nova execução (${runMaster === "core" ? "Reator Completo" : "Subcanal"}: ${payload.preset}) ━━━━━━━━`);
+    setSimRunningUI(true);
+    setConsoleStatus("running", "Executando...");
+    if (consoleIterMeta) consoleIterMeta.textContent = "Iterações: iniciando...";
+    statusLine.textContent = "Iniciando solver SIMPLE (Numba)...";
+
+    // Em Reator Completo (execução mais longa), abre o Console em tempo real para acompanhar convergência e botão Parar
+    if (runMaster === "core") {
+      setActiveView("console");
+    } else if (appState.activeView === "console") {
+      renderConsoleConvergenceChart();
+    }
 
     try {
-      const payload = collectFormPayload();
-      const resp = await fetch("/api/simulate", {
+      const resp = await fetch("/api/simulate/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await resp.json();
+      const started = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || `Erro HTTP ${resp.status}`);
+        throw new Error(started.error || `Erro HTTP ${resp.status}`);
       }
+      appState.simJobId = started.job_id;
 
-      appState.result = data;
-      onSimulationComplete(data);
-      statusLine.textContent =
-        `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
-        `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+      await new Promise((resolve) => {
+        const es = new EventSource(`/api/simulate/stream/${encodeURIComponent(started.job_id)}`);
+        appState.simEventSource = es;
+
+        const finish = () => {
+          closeSimStream();
+          setSimRunningUI(false);
+          appState.simJobId = null;
+          resolve();
+        };
+
+        es.onmessage = (msgEv) => {
+          let ev;
+          try {
+            ev = JSON.parse(msgEv.data);
+          } catch {
+            return;
+          }
+          if (ev.type === "heartbeat") return;
+
+          if (ev.type === "log") {
+            appendConsoleLog(ev.level, ev.message, ev.ts);
+            return;
+          }
+
+          if (ev.type === "progress") {
+            const it = Number(ev.iteration || 0);
+            const maxIt = Math.max(1, Number(ev.max_outer_iter || 100));
+            const rp = Number(ev.res_pressure || 0);
+            const rh = Number(ev.res_enthalpy || 0);
+            const rpl = Number(ev.res_plenum || 0);
+            const elapsed = Number(ev.elapsed_s || 0);
+            appState.consoleHistory.push({
+              it,
+              res_p: rp,
+              res_h: rh,
+              res_pl: rpl,
+              use_pl: Boolean(ev.use_plenum),
+            });
+            const pct = Math.min(98, Math.round((it / maxIt) * 100));
+            if (simProgressFill) simProgressFill.style.width = `${pct}%`;
+            statusLine.textContent =
+              `Iter ${it}/${maxIt} · res_P=${rp.toExponential(1)} · res_H=${rh.toExponential(1)} · ${elapsed.toFixed(1)}s`;
+            if (consoleIterMeta) {
+              consoleIterMeta.textContent =
+                `Iter ${it}/${maxIt} · res_P=${rp.toExponential(2)} · res_H=${rh.toExponential(2)} · ${elapsed.toFixed(2)}s`;
+            }
+            if (appState.activeView === "console") {
+              renderConsoleConvergenceChart();
+            }
+            return;
+          }
+
+          if (ev.type === "done") {
+            const data = ev.result;
+            const targetMaster = data.meta.mode === "core" ? "core" : "subchannel";
+            appState.resultByMaster[targetMaster] = data;
+            if (appState.masterMode === targetMaster) {
+              appState.result = data;
+              onSimulationComplete(data, { keepConsoleIfActive: false });
+            }
+            const hasWarn = appState.consoleWarnCount > 0;
+            setConsoleStatus(hasWarn ? "warn" : "ok", hasWarn ? "Concluído (com avisos)" : "Convergido ✓");
+            statusLine.textContent =
+              `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
+              `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+            finish();
+            return;
+          }
+
+          if (ev.type === "cancelled") {
+            setConsoleStatus("warn", "Parado pelo usuário");
+            statusLine.textContent = "Simulação interrompida pelo usuário.";
+            setActiveView("console");
+            finish();
+            return;
+          }
+
+          if (ev.type === "error") {
+            const errMsg = ev.error || "Erro desconhecido na simulação.";
+            showError(errMsg);
+            setConsoleStatus("error", "Erro");
+            statusLine.textContent = "Falha na simulação (veja o Console).";
+            setActiveView("console");
+            finish();
+          }
+        };
+
+        es.onerror = () => {
+          if (appState.simRunning) {
+            appendConsoleLog("error", "Conexão SSE com o servidor foi interrompida.");
+            setConsoleStatus("error", "Conexão perdida");
+            statusLine.textContent = "Conexão perdida com o servidor.";
+          }
+          finish();
+        };
+      });
     } catch (err) {
+      appendConsoleLog("error", err.message);
       showError(err.message);
+      setConsoleStatus("error", "Erro");
       statusLine.textContent = "Falha na simulação.";
-    } finally {
-      runBtn.disabled = false;
-      runSpinner.classList.add("hidden");
-      runBtnLabel.textContent = "Executar Simulação";
+      setSimRunningUI(false);
     }
   }
 
@@ -1120,7 +1783,8 @@
     }
   }
 
-  function onSimulationComplete(data) {
+  function onSimulationComplete(data, opts = {}) {
+    const keepConsole = Boolean(opts.keepConsoleIfActive);
     emptyState.classList.add("hidden");
     exportVtkBtn.disabled = !data.meta.can_export_vtk;
 
@@ -1187,6 +1851,16 @@
       benchmarkBanner.classList.add("hidden");
     }
 
+    const isCore = data.meta.mode === "core" && Boolean(data.core);
+
+    if (isCore) {
+      appState.coreSelectedAssembly = data.core.hot_assembly || null;
+      appState.coreDrilldown = data.core.drilldown || null;
+      populateDataView(data);
+      setActiveView(keepConsole ? "console" : "core");
+      return;
+    }
+
     // Popula seletores de variáveis
     populateFieldSelectors(data);
 
@@ -1204,7 +1878,12 @@
     populateChannelAndRodSelectors(data);
     populateDataView(data);
     setAxialIndex(appState.zIndex);
-    setActiveView(appState.activeView);
+    const nextView = keepConsole
+      ? "console"
+      : appState.activeView === "core" || appState.activeView === "console"
+        ? "map2d"
+        : appState.activeView;
+    setActiveView(nextView);
   }
 
   function populateFieldSelectors(data) {
@@ -1282,12 +1961,15 @@
   // ==================== DISPATCHER DE RENDERIZAÇÃO ====================
   function renderActiveView() {
     if (!appState.result) return;
-    if (appState.activeView === "map2d") {
+    if (appState.activeView === "core" && appState.result.core) {
+      renderCoreView();
+      renderCoreDrilldown();
+    } else if (appState.activeView === "map2d" && appState.result.meta.mode !== "core") {
       renderMap2D();
       renderInspector();
-    } else if (appState.activeView === "axial") {
+    } else if (appState.activeView === "axial" && appState.result.meta.mode !== "core") {
       renderAxialChart();
-    } else if (appState.activeView === "radial") {
+    } else if (appState.activeView === "radial" && appState.result.meta.mode !== "core") {
       renderRadialChart();
     } else if (appState.activeView === "data") {
       highlightSelectedTableRow();
@@ -2155,7 +2837,14 @@
     const m = data.meta;
     const kvs = [
       ["Cenário", m.preset],
-      ["Arranjo", m.n_rods >= 1 ? `${m.n_rods}×${m.n_rods} (${m.n_fuel_rods} varetas · ${m.n_guide_tubes} tubos guias)` : "Subcanal único S1"],
+      [
+        "Arranjo",
+        m.mode === "core" && data.core
+          ? `Núcleo ${data.core.symmetry} (${data.core.n_assemblies} elem. · ${m.n_fuel_rods} varetas · ${m.n_guide_tubes} GT)`
+          : m.n_rods >= 1
+            ? `${m.n_rods}×${m.n_rods} (${m.n_fuel_rods} varetas · ${m.n_guide_tubes} tubos guias)`
+            : "Subcanal único S1",
+      ],
       ["Malha", `${m.n_ch} subcanais · ${m.n_gap} gaps · ${m.n_z} planos`],
       ["Contorno / Perfil Radial", `${m.boundary_condition === "symmetry" ? "Simetria" : "Parede / Duto"} · ${m.radial_profile || "uniform"}`],
       ["Propriedades", m.fluid_source.toUpperCase()],
@@ -2209,12 +2898,15 @@
     }
 
     const typesPt = { corner: "Canto", edge: "Borda", interior: "Interno", single: "Central S1" };
-    tableCount.textContent = `${data.outlet_table.length} subcanais`;
+    tableCount.textContent =
+      m.mode === "core"
+        ? `${data.outlet_table.length} elementos`
+        : `${data.outlet_table.length} subcanais`;
     outletTbody.innerHTML = data.outlet_table
       .map(
         (r) => `
         <tr data-ch="${r.ch}">
-          <td>#${r.ch}${r.ch === s.hot_channel ? " ★" : ""}</td>
+          <td>${m.mode === "core" ? r.ch : `#${r.ch}${r.ch === s.hot_channel ? " ★" : ""}`}</td>
           <td>${typesPt[r.type] || r.type}</td>
           <td>${r.m_out_kg_s.toFixed(5)}</td>
           <td>${r.g_out_kg_m2s.toFixed(1)}</td>
@@ -2233,14 +2925,16 @@
       )
       .join("");
 
-    outletTbody.querySelectorAll("tr").forEach((tr) => {
-      tr.addEventListener("click", () => {
-        appState.selectedChannel = parseInt(tr.dataset.ch, 10);
-        axialChannelSel.value = String(appState.selectedChannel);
-        highlightSelectedTableRow();
+    if (m.mode !== "core") {
+      outletTbody.querySelectorAll("tr").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          appState.selectedChannel = parseInt(tr.dataset.ch, 10);
+          axialChannelSel.value = String(appState.selectedChannel);
+          highlightSelectedTableRow();
+        });
       });
-    });
-    highlightSelectedTableRow();
+      highlightSelectedTableRow();
+    }
   }
 
   function highlightSelectedTableRow() {
@@ -3019,6 +3713,285 @@
       `${hit.xLabel}: <strong>${best.x.toFixed(3)}</strong><br>` +
       `${hit.yLabel}: <strong>${best.y.toFixed(4)}</strong>${dU}`;
     placeTooltip(optTooltip, mx, my, rect.width, rect.height, html);
+  }
+
+  // ==================== VIEW 1B: NÚCLEO MULTI-ESCALA + DRILL-DOWN (ONDA 3) ====================
+  function renderCoreView() {
+    const data = appState.result;
+    const canvas = $("core-map-canvas");
+    if (!data || !data.core || !canvas) return;
+    const core = data.core;
+    const bypBadge = $("core-bypass-badge");
+    if (bypBadge) {
+      if (core.bypass) {
+        bypBadge.textContent =
+          `Bypass: ${core.bypass.flow_fraction_pct.toFixed(2)}% ` +
+          `(${core.bypass.mass_flow_kg_s.toFixed(1)} kg/s · K_in=${core.bypass.inlet_k_loss.toFixed(1)})`;
+      } else {
+        bypBadge.textContent = "Bypass: desativado";
+      }
+    }
+
+    const { ctx, w, h } = prepCanvas(canvas);
+    const assemblies = core.assemblies || [];
+    if (assemblies.length === 0) return;
+
+    const field = appState.coreMapField || "t_out_max_K";
+    const ys = assemblies.map((a) => a.ay);
+    const xs = assemblies.map((a) => a.ax);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const ny = maxY - minY + 1;
+    const nx = maxX - minX + 1;
+
+    let vmin = Infinity;
+    let vmax = -Infinity;
+    for (const a of assemblies) {
+      const v = a[field];
+      if (v !== null && v !== undefined && Number.isFinite(v)) {
+        if (v < vmin) vmin = v;
+        if (v > vmax) vmax = v;
+      }
+    }
+    if (!Number.isFinite(vmin)) {
+      vmin = 0;
+      vmax = 1;
+    }
+    if (Math.abs(vmax - vmin) < 1e-12) vmax = vmin + 1e-6;
+
+    const padL = 36;
+    const padT = 32;
+    const padB = 28;
+    const padR = 76;
+    const cellSize = Math.max(12, Math.min((w - padL - padR) / nx, (h - padT - padB) / ny));
+    const gridW = cellSize * nx;
+    const gridH = cellSize * ny;
+    const ox = padL + (w - padL - padR - gridW) * 0.5;
+    const oy = padT + (h - padT - padB - gridH) * 0.5;
+
+    ctx.fillStyle = "#152232";
+    ctx.font = "600 12.5px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `Mapa 2D do Núcleo (${core.symmetry}, ${core.n_assemblies} elem., ${data.meta.n_ch} canais) — clique para Drill-Down`,
+      ox,
+      19
+    );
+
+    const hits = [];
+    const sel = appState.coreSelectedAssembly || core.hot_assembly || [];
+    for (const a of assemblies) {
+      const gx = a.ax - minX;
+      const gy = maxY - a.ay;
+      const x0 = ox + gx * cellSize;
+      const y0 = oy + gy * cellSize;
+      const val = a[field];
+      const t = val !== null && Number.isFinite(val) ? (val - vmin) / (vmax - vmin) : 0;
+      const col = sampleColormap(appState.mapCmap || "turbo", t);
+
+      ctx.fillStyle = col.css;
+      ctx.fillRect(x0 + 1, y0 + 1, cellSize - 2, cellSize - 2);
+
+      const isSel = sel.length === 2 && sel[0] === a.ay && sel[1] === a.ax;
+      ctx.strokeStyle = isSel ? "#0f172a" : "rgba(15,23,42,0.28)";
+      ctx.lineWidth = isSel ? 2.6 : 1.0;
+      ctx.strokeRect(x0 + 1, y0 + 1, cellSize - 2, cellSize - 2);
+
+      // Marcador de fidelidade / aranha / bloqueio
+      const txtCol = luminance(col.r, col.g, col.b) > 145 ? "#0f172a" : "#ffffff";
+      ctx.fillStyle = txtCol;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (cellSize >= 26) {
+        const tag = a.fidelity === "pin_by_pin" ? "PIN" : a.fidelity === "lumped_4ch" ? "4C" : "1C";
+        ctx.font = `700 ${Math.min(11, Math.floor(cellSize * 0.28))}px monospace`;
+        ctx.fillText(tag, x0 + cellSize * 0.5, y0 + cellSize * 0.36);
+        if (val !== null && Number.isFinite(val)) {
+          ctx.font = `600 ${Math.min(10, Math.floor(cellSize * 0.24))}px monospace`;
+          ctx.fillText(Number(val).toFixed(field === "max_void" ? 3 : 1), x0 + cellSize * 0.5, y0 + cellSize * 0.68);
+        }
+      }
+      if (a.spider_insertion > 0) {
+        ctx.fillStyle = "#111827";
+        ctx.beginPath();
+        ctx.arc(x0 + cellSize - 5, y0 + 5, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (a.has_inlet_blockage || a.has_outlet_blockage) {
+        ctx.strokeStyle = "#dc2626";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x0 + 3, y0 + 3, cellSize - 6, cellSize - 6);
+      }
+
+      hits.push({ x0, y0, x1: x0 + cellSize, y1: y0 + cellSize, assembly: a });
+    }
+    appState.coreHitCells = hits;
+
+    // Barra de cores
+    const cbX = ox + gridW + 14;
+    const cbW = 14;
+    for (let py = 0; py < Math.floor(gridH); py++) {
+      const frac = 1.0 - py / Math.max(gridH - 1, 1);
+      ctx.fillStyle = sampleColormap(appState.mapCmap || "turbo", frac).css;
+      ctx.fillRect(cbX, oy + py, cbW, 1.5);
+    }
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cbX, oy, cbW, gridH);
+    ctx.fillStyle = "#334155";
+    ctx.font = "11px monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(vmax.toFixed(2), cbX + cbW + 5, oy + 6);
+    ctx.fillText(((vmin + vmax) * 0.5).toFixed(2), cbX + cbW + 5, oy + gridH * 0.5);
+    ctx.fillText(vmin.toFixed(2), cbX + cbW + 5, oy + gridH - 6);
+  }
+
+  function renderCoreDrilldown() {
+    const dd = appState.coreDrilldown;
+    const canvas = $("core-drill-canvas");
+    const titleEl = $("core-drill-title");
+    const metaEl = $("core-drill-meta");
+    const inspEl = $("core-inspector");
+    if (!dd || !canvas) return;
+
+    if (titleEl) titleEl.textContent = `Drill-Down: Elemento (${dd.ay}, ${dd.ax})`;
+    if (metaEl) metaEl.textContent = `${dd.fidelity} · ${dd.ny}×${dd.nx} canais`;
+
+    const field = appState.coreDrillField || "t_out_c";
+    const mat = dd[field];
+    if (!Array.isArray(mat) || mat.length === 0) return;
+
+    const { ctx, w, h } = prepCanvas(canvas);
+    const ny = dd.ny;
+    const nx = dd.nx;
+    let vmin = Infinity;
+    let vmax = -Infinity;
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const v = mat[iy][ix];
+        if (v !== null && Number.isFinite(v)) {
+          if (v < vmin) vmin = v;
+          if (v > vmax) vmax = v;
+        }
+      }
+    }
+    if (!Number.isFinite(vmin)) {
+      vmin = 0;
+      vmax = 1;
+    }
+    if (Math.abs(vmax - vmin) < 1e-12) vmax = vmin + 1e-6;
+
+    const pad = 20;
+    const padR = 64;
+    const cw = Math.max(4, Math.min((w - pad - padR) / nx, (h - 2 * pad) / ny));
+    const ox = pad + (w - pad - padR - cw * nx) * 0.5;
+    const oy = pad + (h - 2 * pad - cw * ny) * 0.5;
+
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const v = mat[iy][ix];
+        const t = v !== null && Number.isFinite(v) ? (v - vmin) / (vmax - vmin) : 0;
+        const col = sampleColormap(appState.mapCmap || "turbo", t);
+        const x0 = ox + ix * cw;
+        const y0 = oy + (ny - 1 - iy) * cw;
+        ctx.fillStyle = col.css;
+        ctx.fillRect(x0, y0, cw, cw);
+        ctx.strokeStyle = "rgba(15,23,42,0.22)";
+        ctx.lineWidth = nx > 10 ? 0.5 : 1.0;
+        ctx.strokeRect(x0, y0, cw, cw);
+
+        // Marca visual de bloqueio total na entrada/saída
+        const inB = dd.inlet_blocked && dd.inlet_blocked[iy][ix];
+        const outB = dd.outlet_blocked && dd.outlet_blocked[iy][ix];
+        if (inB || outB) {
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(x0 + 1, y0 + 1);
+          ctx.lineTo(x0 + cw - 1, y0 + cw - 1);
+          ctx.moveTo(x0 + cw - 1, y0 + 1);
+          ctx.lineTo(x0 + 1, y0 + cw - 1);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Barra de cores do drill-down
+    const cbX = ox + cw * nx + 10;
+    const cbH = cw * ny;
+    for (let py = 0; py < Math.floor(cbH); py++) {
+      ctx.fillStyle = sampleColormap(appState.mapCmap || "turbo", 1 - py / Math.max(cbH - 1, 1)).css;
+      ctx.fillRect(cbX, oy + py, 10, 1.5);
+    }
+    ctx.fillStyle = "#334155";
+    ctx.font = "10.5px monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(vmax.toFixed(2), cbX + 14, oy + 5);
+    ctx.fillText(vmin.toFixed(2), cbX + 14, oy + cbH - 5);
+
+    if (inspEl && appState.result && appState.result.core) {
+      const info = appState.result.core.assemblies.find((a) => a.ay === dd.ay && a.ax === dd.ax);
+      if (info) {
+        inspEl.innerHTML =
+          `<div><strong>Elemento (${info.ay}, ${info.ax})</strong> · Fidelidade: <code>${info.fidelity}</code></div>` +
+          `<div>Potência: <strong>${info.power_MW.toFixed(2)} MW</strong> · Vazão: <strong>${info.mass_flow_out_kg_s.toFixed(1)} kg/s</strong></div>` +
+          `<div>T saída máx/méd: <strong>${info.t_out_max_K.toFixed(2)} / ${info.t_out_avg_K.toFixed(2)} K</strong> · α máx: <strong>${info.max_void.toFixed(4)}</strong></div>` +
+          `<div>DNBR mín: <strong>${info.min_dnbr ?? "—"}</strong> · F_ΔH: <strong>${info.f_delta_h_max.toFixed(3)}</strong> · ΔP: <strong>${info.delta_p_kPa.toFixed(2)} kPa</strong></div>` +
+          `<div>T_centro UO₂: <strong>${info.max_t_fuel_centerline_K.toFixed(1)} K</strong> · Aranha RCCA: <strong>${(info.spider_insertion * 100).toFixed(0)}%</strong></div>`;
+      }
+    }
+  }
+
+  function handleCoreMapMouseMove(ev) {
+    const canvas = $("core-map-canvas");
+    const tt = $("core-map-tooltip");
+    if (!canvas || !tt) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const hit = appState.coreHitCells.find(
+      (c) => mx >= c.x0 && mx <= c.x1 && my >= c.y0 && my <= c.y1
+    );
+    if (!hit) {
+      tt.classList.add("hidden");
+      return;
+    }
+    const a = hit.assembly;
+    const html =
+      `<strong>Elemento (${a.ay}, ${a.ax})</strong> [${a.fidelity}]<br>` +
+      `Potência: <strong>${a.power_MW.toFixed(2)} MW</strong> · Vazão: <strong>${a.mass_flow_out_kg_s.toFixed(1)} kg/s</strong><br>` +
+      `T<sub>out,max</sub>: <strong>${a.t_out_max_K.toFixed(2)} K</strong> · DNBR: <strong>${a.min_dnbr ?? "—"}</strong><br>` +
+      `ΔP: <strong>${a.delta_p_kPa.toFixed(2)} kPa</strong> · Aranha: <strong>${(a.spider_insertion * 100).toFixed(0)}%</strong>`;
+    placeTooltip(tt, mx, my, rect.width, rect.height, html);
+  }
+
+  async function handleCoreMapClick(ev) {
+    const canvas = $("core-map-canvas");
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const hit = appState.coreHitCells.find(
+      (c) => mx >= c.x0 && mx <= c.x1 && my >= c.y0 && my <= c.y1
+    );
+    if (!hit) return;
+    const { ay, ax } = hit.assembly;
+    appState.coreSelectedAssembly = [ay, ax];
+    renderCoreView();
+    try {
+      const resp = await fetch(`/api/core/assembly?ay=${ay}&ax=${ax}`);
+      const dd = await resp.json();
+      if (resp.ok) {
+        appState.coreDrilldown = dd;
+        renderCoreDrilldown();
+      }
+    } catch (err) {
+      showError(`Erro ao carregar drill-down (${ay},${ax}): ${err.message}`);
+    }
   }
 
   // Inicia o aplicativo

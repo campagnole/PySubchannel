@@ -4,13 +4,29 @@ Todas as mudanças relevantes de física, solver numérico, arquitetura e valida
 
 ---
 
-## [Unreleased] — Próxima Versão (`0.3.0+`)
+## [Unreleased] — Próxima Versão (`0.4.0+`)
 
-> **Fronteira de versão:** A tag **`v0.2.5`** marca a linha de base validada dos novos fechamentos físicos estacionários (`validation/psbt/results/v0.2.5/`), preservando intocada a linha de base histórica **`v0.2.0`** (`validation/psbt/results/v0.2.0/`).  
+> **Fronteira de versão:** A tag **`v0.3.0`** consolida a **Onda 3 (Análise Multi-Escala de Núcleo Completo, Bocais, Bloqueios & Aranha RCCA)** com verificação completa de regressão zero na campanha OECD/NEA PSBT (`validation/psbt/results/v0.3.0/`), preservando intocadas as linhas de base **`v0.2.5`** (`validation/psbt/results/v0.2.5/`) e **`v0.2.0`** (`validation/psbt/results/v0.2.0/`).  
 > **Regra obrigatória:** Qualquer futuro aprimoramento físico, numérico ou funcional deve avançar a versão em `pyproject.toml` e `src/pysubchannel/__init__.py` e executar `validation/psbt/run_psbt_validation.bat` (ou `.sh`) para registrar e comparar a nova linha de base em `validation/psbt/results/v<nova_versao>/`.
 
-### Aprimoramentos Planejados (`0.3.0+`)
+### Aprimoramentos Planejados (`0.4.0+`)
 - Implementar solver transiente implícito acoplado à condução na vareta (**Onda 4**, `dt > 0`).
+
+---
+
+## [0.3.0] — 2026-12-13 *(Onda 3 — Análise Multi-Escala de Núcleo PWR, Bocais, Bloqueios & Aranha RCCA)*
+
+### Adicionado
+- **Construtor Multi-Escala de Núcleo (`src/pysubchannel/core/core_map.py`):** `ReactorCoreBuilder` e `CoreModel` com suporte a mapas 2D arbitrários e preset **Westinghouse 17×17 VERA/BEAVRS (193 elementos)** em simetria **`360°` (`full`)** e **`1/4` (`quarter`)** (com preservação exata de centroide físico para equivalência 1/4 vs. 360°), fidelidades **`lumped_1ch`**, **`lumped_4ch`**, **Zooming 2-way monolítico** e **Full-Core `pin_by_pin`** (~14.076 subcanais em 1/4 BEAVRS), fronteiras inter-elemento `shared` (padrão CTF/SUBCHANFLOW) e `split`, canal de **bypass** paralelo auto-calibrado (`CoreBypassSpec`) e agregação sem dupla contagem (`summarize_by_assembly`).
+- **Bocais Inferior/Superior, Bloqueios Parciais/Totais e Posição da Aranha RCCA (`src/pysubchannel/closures/nozzles.py`, `core/geometry.py`, `core/core_map.py`, `backends/numba_cpu.py`):**
+  - Fechamentos puros `@njit(cache=True)` em SI: `blockage_loss_coefficient` (Idelchik / Borda-Carnot) e `spider_proximity_factor` (decaimento exponencial normalizado entre ARO=0 e ARI=1).
+  - Especificações `LowerNozzleSpec`, `UpperNozzleSpec` e `SpiderSpec` para perdas localizadas nos bocais, *orificing*, bloqueios locais **parciais** ($\varepsilon \in (0, 1)$) ou **totais** ($\varepsilon = 1 \Rightarrow \dot{m}_{\text{in},i}=0$ ou $\dot{m}_{\text{out},i}=0$ com 100% de redistribuição lateral conservativa e validação topológica de bloqueio total inválido), além de perda de carga adicional no topo devida à proximidade da aranha de barras de controle.
+- **Pleno Inferior de Pressão Uniforme e Solver Escalável Paralelo (`src/pysubchannel/backends/linear_solvers.py`, `backends/numba_cpu.py`, `backends/base.py`):**
+  - Modo `inlet_bc_mode="uniform_pressure"` com nó de pressão de pleno acoplado implicitamente ao sistema SPD de $P'$, equalizando a pressão de entrada entre elementos ativos e *bypass* com conservação exata da vazão total.
+  - Kernels Numba paralelos (`@njit(cache=True, parallel=True)`) ativados automaticamente para `n_ch >= 64`, energia Gauss-Seidel paralela por coloração de grafo, PCG matrix-free com pré-condicionador simétrico V-cycle de 2 níveis (`Line-TDMA` axial + espaço grosso de Galerkin, `linear_solver="pcg_2level"`), integração opcional MIT com **`pyamg`** (`pip install -e ".[fullcore]"`, `linear_solver="pcg_pyamg"` com cache de hierarquia AMG) e trava de segurança `direct_solver_max_unknowns` contra explosão de RAM no `spsolve`.
+- **Condução Radial 1D Generalizada em CSR (`src/pysubchannel/core/fuel.py`, `session.py`):** `solve_core_fuel_rods` paralelo para topologias arbitrárias vareta↔subcanais (pinos reais finos e varetas representativas *coarse*), `SubchannelSession.from_core(...)`, `set_core_power(...)` e contorno termo-estrutural por vareta em `get_structural_boundary()`.
+- **Exportação VTK Binária Base64 & GUI Reorganizada (`src/pysubchannel/io/vtk_export.py`, `gui/`):** `export_core_vtu(..., binary=True)` vetorizado em binário base64 (zero dependências externas, escalável para $>10^5$ células); interface web reorganizada em **3 abas master** (**Subcanal** com módulo Dakota, **Reator Completo** com 5 presets incluindo 1/4 BEAVRS pino-a-pino, controles de bocais/bloqueios/aranha, mapa 2D + *drill-down* via `GET /api/core/assembly`, e **Acoplamento** *Soon*); **aba Console/Terminal em tempo real** (streaming SSE `/api/simulate/start|stream|cancel`, gráfico ao vivo $\log_{10}$ dos resíduos SIMPLE, avisos proativos de instabilidade do `pcg_pyamg` e detecção de oscilações); **botão Parar (`STOP`)** com cancelamento seguro no solver; e exemplo didático `examples/run_core_multiscale.py`.
+- **Especificação, Governança e Testes:** Seção 10 de `docs/PHYSICS_SPEC.md`, atualização de `docs/ARCHITECTURE.md` e `tests/test_architecture.py` (Anel 2 `core_map` e guarda `pyamg`), nova suíte `tests/test_core_multiscale.py` (incluindo caso real 1/4 BEAVRS 17×17 `pin_by_pin` com `n_z=12` e teste `pyamg`) e linha de base congelada `validation/psbt/results/v0.3.0/` confirmando **delta `+0,0000`** em todas as métricas PSBT frente à `v0.2.5`.
 
 ---
 

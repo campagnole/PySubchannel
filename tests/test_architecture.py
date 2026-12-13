@@ -27,6 +27,7 @@ FORBIDDEN_CORE_THIRD_PARTY = frozenset(
         "flask",
         "PyQt5",
         "PySide6",
+        "pyamg",
     }
 )
 
@@ -225,6 +226,16 @@ def test_layer_dag_import_boundaries() -> None:
             "pysubchannel.io",
             "pysubchannel.benchmarks",
         ),
+        "pysubchannel.core.core_map": (
+            "pysubchannel.backends",
+            "pysubchannel.session",
+            "pysubchannel.performance",
+            "pysubchannel.coupling",
+            "pysubchannel.optimization",
+            "pysubchannel.gui",
+            "pysubchannel.io",
+            "pysubchannel.benchmarks",
+        ),
         "pysubchannel.session": (
             "pysubchannel.coupling",
             "pysubchannel.optimization",
@@ -278,14 +289,26 @@ def test_no_forbidden_third_party_dependencies_in_core() -> None:
             if root_pkg not in FORBIDDEN_CORE_THIRD_PARTY:
                 continue
 
-            # Única exceção sancionada: import lazy do CoolProp no construtor offline da tabela 2D
+            # Únicas exceções sancionadas:
+            # 1) import lazy do CoolProp no construtor offline da tabela 2D;
+            # 2) import lazy opcional do pyamg (MIT) no pré-condicionador AMG do backend.
             is_sanctioned_coolprop = (
                 mod_name == "pysubchannel.core.properties"
                 and root_pkg == "CoolProp"
                 and func_name == "build_iapws_table"
                 and not in_njit
             )
-            if not is_sanctioned_coolprop:
+            is_sanctioned_pyamg = (
+                mod_name
+                in (
+                    "pysubchannel.backends.numba_cpu",
+                    "pysubchannel.backends.linear_solvers",
+                )
+                and root_pkg == "pyamg"
+                and func_name is not None
+                and not in_njit
+            )
+            if not (is_sanctioned_coolprop or is_sanctioned_pyamg):
                 violations.append(
                     f"{mod_name} (escopo={func_name or 'top-level'}, njit={in_njit}) "
                     f"importa dependência proibida '{target}'"

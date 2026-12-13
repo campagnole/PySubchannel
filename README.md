@@ -2,9 +2,12 @@
 
 Código aberto e modular de análise termo-hidráulica por subcanal para reatores nucleares refrigerados a água pressurizada (PWR), desenvolvido para **pesquisa científica e ensino**.
 
-## Destaques da Versão 0.2.5 (Fase 1 + Fase 2 Bifásico & Validação PSBT)
+## Destaques da Versão 0.3.0 (Onda 3 — Núcleo Multi-Escala, Bocais & Aranha RCCA + Validação PSBT)
+- **Análise Multi-Escala de Núcleo PWR (`ReactorCoreBuilder` e `SubchannelSession.from_core`):** suporte nativo a mapas 2D arbitrários e preset **Westinghouse 17×17 VERA/BEAVRS (193 elementos)** em simetria `360°` ou `1/4`, com fidelidades **`lumped_1ch`**, **`lumped_4ch`**, **Zooming 2-way monolítico** e **Full-Core `pin_by_pin`** (~14.076 subcanais em 1/4 BEAVRS), fronteiras inter-elemento `shared` (CTF/SUBCHANFLOW) ou `split` e canal de **bypass** paralelo.
+- **Bocais Inferior/Superior, Bloqueios Locais & Posição da Aranha (RCCA):** configuração em SI (`LowerNozzleSpec`, `UpperNozzleSpec`, `SpiderSpec`) de perdas localizadas nos bocais, orificing, bloqueios **parciais** (Idelchik/Borda-Carnot) ou **totais** (`inlet_blocked`/`outlet_blocked` com redistribuição lateral 100% conservativa) por elemento ou subcanal, pleno inferior de pressão uniforme (`inlet_bc_mode="uniform_pressure"`) e sensibilidade à inserção da aranha de barras de controle no bocal superior.
+- **Solver Escalável Paralelo (`prange`) & AMG Opcional:** PCG matrix-free paralelo com pré-condicionador simétrico V-cycle de 2 níveis (`Line-TDMA` axial + espaço grosso de Galerkin, `linear_solver="pcg_2level"`), solver opcional MIT **`pyamg`** (`pip install -e ".[fullcore]"`, `linear_solver="pcg_pyamg"`), energia Gauss-Seidel paralela por coloração de grafo e condução radial 1D generalizada em topologia CSR (`solve_core_fuel_rods`).
 - **Núcleo acessível em Python/Numba:** layout *Structure of Arrays* (SoA) preparado para acoplamento *zero-copy* com futuros backends de alta performance em C++ ou Rust.
-- **Solver Acoplado SIMPLE (Monofásico e Bifásico):** malha deslocada com matriz esparsa SPD de correção de pressão, garantindo conservação exata de massa e energia ($< 10^{-11}$) mesmo em escoamento bifásico com alto gradiente de potência e grades espaçadoras.
+- **Solver Acoplado SIMPLE (Monofásico e Bifásico):** malha deslocada com matriz esparsa SPD de correção de pressão, garantindo conservação exata de massa ($< 10^{-12}$) e energia ($< 10^{-11}$) mesmo em núcleos multi-escala, bloqueios totais e escoamento bifásico com grades espaçadoras.
 - **Modelagem Bifásica Completa:**
   - Ebulição sub-resfriada (NVG) via **Bowring (1962, HPR-10) + Levy (1967)** (padrão) ou **Saha-Zuber (1974) + Levy**.
   - Fração de vazio via **Chexal-Lellouche (1992)** (padrão), **Drift-Flux (Zuber-Findlay, 1965)** ou **HEM**.
@@ -14,8 +17,8 @@ Código aberto e modular de análise termo-hidráulica por subcanal para reatore
   - Fluxo Crítico de Calor (CHF) e margem **DNBR** via **EPRI-1 / Columbia (Reddy & Fighetti, 1983)** (faixa ampla, padrão) ou **Westinghouse W-3 (Tong, 1967) × $F_s$**.
 - **Condução Radial 1D na Vareta:** pastilha de $\text{UO}_2$ (Fink 2000) + *gap* de hélio + revestimento Zircaloy-4 (MATPRO/IAEA), com temperatura efetiva de Rowlands para feedback Doppler.
 - **Benchmark OECD/NEA PSBT:** casos oficiais da Fase I — Exercício 1 (Subcanais S1–S4 com dimensões exatas da Tabela 13) e Exercício 2 (Feixe 5×5 B5 com 17 grades espaçadoras).
-- **Validação OECD/NEA PSBT (Linhas de Base `v0.2.0` e `v0.2.5`):** reprodução completa das Seções 3.1 a 3.6 e Exercício I-4 do artigo de Imke & Sanchez (2012) em `validation/psbt/`, com base experimental autocontida, tabela IAPWS-IF97 comprimida, scripts CLI, lançadores `.bat`/`.sh`, relatórios técnicos e 6 painéis comparativos salvos em `validation/psbt/results/v0.2.5/` (e histórico `v0.2.0/`).
-- **Visualização 3D:** exportação nativa em `.vtu` (XML VTK) sem dependências externas para visualização direta no **ParaView** (incluindo `void_fraction`, `quality_flow` e `dnbr`).
+- **Validação OECD/NEA PSBT (Linhas de Base `v0.2.0`, `v0.2.5` e `v0.3.0`):** reprodução completa das Seções 3.1 a 3.6 e Exercício I-4 do artigo de Imke & Sanchez (2012) em `validation/psbt/`, com base experimental autocontida, tabela IAPWS-IF97 comprimida, scripts CLI, lançadores `.bat`/`.sh`, relatórios técnicos e 6 painéis comparativos salvos em `validation/psbt/results/v0.3.0/` (preservando os históricos `v0.2.5/` e `v0.2.0/`).
+- **Visualização 3D & GUI Multi-Escala:** exportação nativa em `.vtu` (XML VTK **binário base64** vetorizado para núcleos com $>10^5$ células, zero dependências externas) para o **ParaView**, além de interface gráfica web local (`pysubchannel-gui`) com mapa 2D do núcleo, controle de bocais/bloqueios/aranha e *drill-down* interativo por elemento.
 - **Preparado para Multifísica:** contratos desacoplados para integração com **OpenMC** (`openmc.lib`), **OpenFOAM / OFFBEAT** (via **preCICE**) e códigos de sistema (**OpenModelica / FMI**).
 
 ## Instalação Rápida
@@ -26,10 +29,10 @@ source .venv/bin/activate  # No Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
 ```
 
-Para usar propriedades reais **IAPWS-IF97** via CoolProp (recomendado para o benchmark PSBT):
+Para usar propriedades reais **IAPWS-IF97** via CoolProp e o pré-condicionador opcional **AMG** (`pyamg`, MIT) para núcleos completos:
 
 ```bash
-pip install -e ".[dev,thermo]"
+pip install -e ".[dev,thermo,fullcore]"
 ```
 
 ## Execução dos Testes, Exemplos e Interface Gráfica
@@ -37,6 +40,7 @@ pip install -e ".[dev,thermo]"
 ```bash
 pytest -v
 python examples/run_pwr_3x3.py
+python examples/run_core_multiscale.py
 python examples/validate_psbt.py
 ```
 
@@ -65,7 +69,7 @@ validation\psbt\run_psbt_validation.bat quick    :: Execução rápida (~45 s: 3
 ./validation/psbt/run_psbt_validation.sh all
 ```
 
-Consulte o relatório congelado da `v0.2.5` em [`validation/psbt/results/v0.2.5/REPORT.md`](validation/psbt/results/v0.2.5/REPORT.md) (e histórico `v0.2.0` em [`validation/psbt/results/v0.2.0/REPORT.md`](validation/psbt/results/v0.2.0/REPORT.md)), o guia em [`validation/psbt/README.md`](validation/psbt/README.md) e o histórico de versões em [`CHANGELOG.md`](CHANGELOG.md).
+Consulte o relatório congelado da `v0.3.0` em [`validation/psbt/results/v0.3.0/REPORT.md`](validation/psbt/results/v0.3.0/REPORT.md) (e os históricos em [`v0.2.5/REPORT.md`](validation/psbt/results/v0.2.5/REPORT.md) e [`v0.2.0/REPORT.md`](validation/psbt/results/v0.2.0/REPORT.md)), o guia em [`validation/psbt/README.md`](validation/psbt/README.md) e o histórico de versões em [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Estrutura do Projeto
 
@@ -74,17 +78,17 @@ py-subchannel/
 ├── docs/PHYSICS_SPEC.md        # Especificação matemática consolidada (Fase 1, Fase 2 e PSBT)
 ├── AGENTS.md                   # Diretrizes para desenvolvimento assistido por IA
 ├── src/pysubchannel/
-│   ├── core/                   # Geometria SoA, estado, propriedades IAPWS-IF97 e vareta 1D
-│   ├── closures/               # Fechamentos bifásicos (Chexal-Lellouche, Bowring, Beus, EMVD, EPRI-1, W-3)
-│   ├── backends/               # Protocolo de solver e implementação Numba CPU (SIMPLE)
+│   ├── core/                   # Geometria SoA, estado, propriedades IAPWS-IF97, núcleo multi-escala e vareta CSR
+│   ├── closures/               # Fechamentos bifásicos (Chexal-Lellouche, Bowring, Beus, EMVD, EPRI-1, W-3) e bocais/aranha
+│   ├── backends/               # Protocolo de solver, PCG 2-níveis/pyamg e implementação Numba CPU (SIMPLE paralelo)
 │   ├── benchmarks/             # Geometrias e casos oficiais OECD/NEA PSBT (S1–S4 e B5)
 │   ├── coupling/               # Contratos para OpenMC, preCICE e FMI
-│   ├── gui/                    # Interface gráfica web local (servidor HTTP + visualizações)
-│   └── io/                     # Exportação 3D VTK (.vtu)
-├── tests/                      # Suíte de verificação física (monofásico, vareta, bifásico, PSBT, GUI)
-├── validation/psbt/            # Suíte reprodutível PSBT, lançadores .bat/.sh e baselines v0.2.0 / v0.2.5
-├── examples/                   # Scripts didáticos (feixe 3x3, validação PSBT, Dakota e GUI)
-└── CHANGELOG.md                # Histórico de versões e fronteiras v0.2.0 / v0.2.5
+│   ├── gui/                    # Interface gráfica web local (feixes, núcleo 2D + drill-down, otimização)
+│   └── io/                     # Exportação 3D VTK (.vtu ASCII e binário base64)
+├── tests/                      # Suíte de verificação física (monofásico, vareta, bifásico, PSBT, núcleo multi-escala, GUI)
+├── validation/psbt/            # Suíte reprodutível PSBT, lançadores .bat/.sh e baselines v0.2.0 / v0.2.5 / v0.3.0
+├── examples/                   # Scripts didáticos (feixe 3x3, núcleo BEAVRS multi-escala, PSBT, Dakota e GUI)
+└── CHANGELOG.md                # Histórico de versões e fronteiras v0.2.0 / v0.2.5 / v0.3.0
 ```
 
 ## Licença

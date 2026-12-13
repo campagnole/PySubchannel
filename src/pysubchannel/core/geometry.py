@@ -10,6 +10,18 @@ def _empty_2d() -> NDArray[np.float64]:
     return np.empty((0, 0), dtype=np.float64)
 
 
+def _empty_1d_f64() -> NDArray[np.float64]:
+    return np.empty(0, dtype=np.float64)
+
+
+def _empty_1d_i8() -> NDArray[np.int8]:
+    return np.empty(0, dtype=np.int8)
+
+
+def _empty_1d_i32() -> NDArray[np.int32]:
+    return np.empty(0, dtype=np.int32)
+
+
 @dataclass(frozen=True)
 class SubchannelGeometry:
     """Representação SoA da geometria axial e conectividade lateral de um feixe PWR."""
@@ -54,6 +66,22 @@ class SubchannelGeometry:
     # Override explícito do multiplicador CHF de grade (<= 0 indica usar F_s de Tong): (n_z, n_ch)
     f_chf_grid_override: NDArray[np.float64] = field(default_factory=_empty_2d)
 
+    # Campos SoA multi-escala, bocais inferior/superior, bloqueios e agregação (Onda 3)
+    # Multiplicador de perda lateral K_G por gap (1.0 no pino-a-pino; >= 1.0 em gaps coarse): (n_gap,)
+    gap_k_mult: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
+    # Multiplicador de mistura turbulenta beta por gap (1.0 no pino-a-pino; P_pin/l_g em coarse): (n_gap,)
+    gap_beta_mult: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
+    # Perda localizada de entrada (bocal inferior + orificing + bloqueio parcial): (n_ch,)
+    inlet_k_loss: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
+    # Perda localizada de saída (bocal superior + aranha RCCA + bloqueio parcial): (n_ch,)
+    outlet_k_loss: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
+    # Máscara de bloqueio total na entrada (0=aberto, 1=bloqueado totalmente): (n_ch,)
+    inlet_blocked: NDArray[np.int8] = field(default_factory=_empty_1d_i8)
+    # Máscara de bloqueio total na saída (0=aberto, 1=bloqueado totalmente): (n_ch,)
+    outlet_blocked: NDArray[np.int8] = field(default_factory=_empty_1d_i8)
+    # Índice de grupo grosso por subcanal para pré-condicionador de 2 níveis (vazio = agregação automática): (n_ch,)
+    coarse_group: NDArray[np.int32] = field(default_factory=_empty_1d_i32)
+
     def __post_init__(self) -> None:
         n_z = int(self.dz.shape[0])
         n_ch = int(self.area.shape[0])
@@ -92,6 +120,63 @@ class SubchannelGeometry:
                         f"Campo '{name}' deve ter shape ({n_z}, {n_gap}), recebido {arr.shape}."
                     )
                 object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
+
+        gap_1d_fields: tuple[tuple[str, float], ...] = (
+            ("gap_k_mult", 1.0),
+            ("gap_beta_mult", 1.0),
+        )
+        for name, fill_val in gap_1d_fields:
+            arr = getattr(self, name)
+            if arr.size == 0 and arr.shape == (0,):
+                filled_1d = (
+                    np.ones(n_gap, dtype=np.float64)
+                    if fill_val == 1.0
+                    else np.zeros(n_gap, dtype=np.float64)
+                )
+                object.__setattr__(self, name, filled_1d)
+            else:
+                if arr.shape != (n_gap,):
+                    raise ValueError(
+                        f"Campo '{name}' deve ter shape ({n_gap},), recebido {arr.shape}."
+                    )
+                object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
+
+        ch_1d_f64_fields = ("inlet_k_loss", "outlet_k_loss")
+        for name in ch_1d_f64_fields:
+            arr = getattr(self, name)
+            if arr.size == 0 and arr.shape == (0,):
+                object.__setattr__(self, name, np.zeros(n_ch, dtype=np.float64))
+            else:
+                if arr.shape != (n_ch,):
+                    raise ValueError(
+                        f"Campo '{name}' deve ter shape ({n_ch},), recebido {arr.shape}."
+                    )
+                object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
+
+        ch_1d_i8_fields = ("inlet_blocked", "outlet_blocked")
+        for name in ch_1d_i8_fields:
+            arr = getattr(self, name)
+            if arr.size == 0 and arr.shape == (0,):
+                object.__setattr__(self, name, np.zeros(n_ch, dtype=np.int8))
+            else:
+                if arr.shape != (n_ch,):
+                    raise ValueError(
+                        f"Campo '{name}' deve ter shape ({n_ch},), recebido {arr.shape}."
+                    )
+                object.__setattr__(
+                    self, name, np.ascontiguousarray(arr != 0, dtype=np.int8)
+                )
+
+        if self.coarse_group.size == 0 and self.coarse_group.shape == (0,):
+            object.__setattr__(self, "coarse_group", np.empty(0, dtype=np.int32))
+        else:
+            if self.coarse_group.shape != (n_ch,):
+                raise ValueError(
+                    f"Campo 'coarse_group' deve ter shape ({n_ch},), recebido {self.coarse_group.shape}."
+                )
+            object.__setattr__(
+                self, "coarse_group", np.ascontiguousarray(self.coarse_group, dtype=np.int32)
+            )
 
     @property
     def n_z(self) -> int:

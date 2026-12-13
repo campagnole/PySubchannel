@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.state import FluidTable2D, SubchannelState
+
+
+class SimulationCancelledError(RuntimeError):
+    """Exceção lançada quando a simulação é interrompida pelo usuário."""
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,12 @@ class SolverConfig:
     epri_grid_factor: bool = False   # Fator de grade EPRI F_g = 1.3 - 0.3*K_g
     # Controles de aletas misturadoras das grades espaçadoras (Onda 1)
     vane_crossflow_mode: str = "momentum"  # "momentum" (SIMPLE) ou "thermal" (didático)
+    # Controles multi-escala, pleno inferior e solver linear escalável (Onda 3)
+    inlet_bc_mode: str = "mass_flow"       # "mass_flow" ou "uniform_pressure"
+    relax_inlet_flow: float = 0.5          # Sub-relaxação da redistribuição de entrada em uniform_pressure
+    linear_solver: str = "auto"            # "auto", "direct", "pcg_ssor", "pcg_2level", "pcg_pyamg"
+    parallel: bool = True                  # Ativa kernels Numba prange acima de n_ch >= 64
+    direct_solver_max_unknowns: int = 12000  # Teto seguro contra explosão de RAM com spsolve direto
 
 
 class SolverBackend(Protocol):
@@ -44,6 +56,9 @@ class SolverBackend(Protocol):
         state: SubchannelState,
         fluid: FluidTable2D,
         config: SolverConfig,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, float]:
         """Resolve o estado estacionário in-place em `state` e retorna métricas de convergência."""
         ...

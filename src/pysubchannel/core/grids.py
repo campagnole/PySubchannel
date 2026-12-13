@@ -331,11 +331,8 @@ def project_divergence_free_swirl(
 ) -> NDArray[np.float64]:
     """Projeta `vane_coeff(n_z, n_gap) * gap_width` no subespaço de divergência nula `ker(B)`.
 
-    Retorna o campo em unidades de comprimento `[m]` satisfazendo exatamente
-    `sum_{g in G(i)} S_{i,g} C_swirl[n, g] == 0` em todos os subcanais (inclusive bordas e
-    cantos). Multiplicado pela vazão mássica específica média do plano `G_plane`, garante
-    advecção direcional de vórtice no modo térmico didático com preservação exata de entalpia
-    uniforme e dominância diagonal estrita.
+    Suporta grafos com múltiplos componentes desconexos (ex.: núcleo ativo + canal de bypass),
+    fixando exatamente um nó de referência em cada componente conexo com aletas ativas.
     """
     n_z, n_gap = vane_coeff.shape
     if n_gap == 0 or geom.n_ch <= 1 or not np.any(vane_coeff != 0.0):
@@ -348,14 +345,41 @@ def project_divergence_free_swirl(
     vals = np.concatenate([np.ones(n_gap, dtype=np.float64), -np.ones(n_gap, dtype=np.float64)])
     inc = csc_matrix((vals, (rows, cols)), shape=(n_ch, n_gap))
 
-    # Laplaciano do grafo com nó de referência 0 fixado (phi_0 = 0)
-    lap = (inc @ inc.T).tocsc()
-    lap_red = lap[1:, 1:].tocsc()
-    lu = splu(lap_red)
-
+    # Identifica componentes conexos (evita singularidade se houver canais isolados como bypass)
+    visited = np.zeros(n_ch, dtype=np.bool_)
     div = inc @ flux_s.T  # shape (n_ch, n_z)
     phi = np.zeros((n_ch, n_z), dtype=np.float64)
-    phi[1:, :] = lu.solve(div[1:, :])
+    lap = (inc @ inc.T).tocsc()
+
+    for seed in range(n_ch):
+        if visited[seed]:
+            continue
+        if geom.ch_gap_ptr[seed] == geom.ch_gap_ptr[seed + 1]:
+            visited[seed] = True
+            continue
+        comp: list[int] = [seed]
+        visited[seed] = True
+        head = 0
+        while head < len(comp):
+            u = comp[head]
+            head += 1
+            for idx in range(int(geom.ch_gap_ptr[u]), int(geom.ch_gap_ptr[u + 1])):
+                g = int(geom.ch_gap_indices[idx])
+                ii = int(geom.gap_from[g])
+                jj = int(geom.gap_to[g])
+                nb = jj if u == ii else ii
+                if not visited[nb]:
+                    visited[nb] = True
+                    comp.append(nb)
+        if len(comp) <= 1:
+            continue
+        comp_arr = np.asarray(comp, dtype=np.int32)
+        if not np.any(div[comp_arr, :] != 0.0):
+            continue
+        free_nodes = comp_arr[1:]
+        lap_sub = lap[free_nodes, :][:, free_nodes].tocsc()
+        lu = splu(lap_sub)
+        phi[free_nodes, :] = lu.solve(div[free_nodes, :])
 
     grad_phi = inc.T @ phi  # shape (n_gap, n_z)
     swirl = flux_s - grad_phi.T
@@ -595,6 +619,250 @@ def compile_spacer_grids_into_geometry(
         htc_grid_mult=htc_grid_mult,
         grid_tdc_eff=grid_tdc_eff,
         f_chf_grid_override=f_chf_grid_override,
+        gap_k_mult=geom.gap_k_mult,
+        gap_beta_mult=geom.gap_beta_mult,
+        inlet_k_loss=geom.inlet_k_loss,
+        outlet_k_loss=geom.outlet_k_loss,
+        inlet_blocked=geom.inlet_blocked,
+        outlet_blocked=geom.outlet_blocked,
+        coarse_group=geom.coarse_group,
+    )
+
+
+def compile_core_spacer_grids(
+    geom: SubchannelGeometry,
+    spacer_grids: Sequence[SpacerGridSpec],
+    placements: Sequence[GridPlacement],
+    *,
+    channel_active_mask: NDArray[np.bool_],
+    channel_labels: Sequence[str],
+    gap_active_mask: NDArray[np.bool_],
+    gap_swirl_signs: NDArray[np.float64],
+    decay_superposition: str = "max",
+    compute_divfree_swirl: bool = False,
+) -> SubchannelGeometry:
+    """Compila grades espaçadoras em grafos multi-escala de núcleo (respeitando bypass e coarse)."""
+    sup = decay_superposition.strip().lower()
+    if sup not in VALID_DECAY_SUPERPOSITIONS:
+        raise ValueError(
+            f"decay_superposition inválido: '{decay_superposition}'. "
+            f"Use um de {sorted(VALID_DECAY_SUPERPOSITIONS)}."
+        )
+    if not spacer_grids:
+        return geom
+
+    n_z = geom.n_z
+    n_ch = geom.n_ch
+    n_gap = geom.n_gap
+    z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
+    active_ch = np.asarray(channel_active_mask, dtype=np.bool_)
+    active_gap = np.asarray(gap_active_mask, dtype=np.bool_)
+
+    k_grid = geom.k_grid.copy()
+    grid_rehme_eps2 = geom.grid_rehme_eps2.copy()
+    beta_grid_add = np.zeros((n_z, n_gap), dtype=np.float64)
+    vane_force_coeff = np.zeros((n_z, n_gap), dtype=np.float64)
+    htc_grid_mult = np.ones((n_z, n_ch), dtype=np.float64)
+    grid_tdc_eff = np.zeros((n_z, n_ch), dtype=np.float64)
+    f_chf_grid_override = np.zeros((n_z, n_ch), dtype=np.float64)
+
+    dh_gap = (
+        0.5 * (geom.dh[geom.gap_from] + geom.dh[geom.gap_to])
+        if n_gap > 0
+        else np.empty(0, dtype=np.float64)
+    )
+
+    ordered = sorted(placements, key=lambda p: p.z_bottom)
+    n_grids = len(ordered)
+    grid_spacings = np.full(n_grids, 0.6604, dtype=np.float64)
+    if n_grids >= 2:
+        centers = [0.5 * (p.z_bottom + p.z_top) for p in ordered]
+        for idx_g in range(n_grids):
+            if idx_g == 0:
+                grid_spacings[idx_g] = centers[1] - centers[0]
+            elif idx_g == n_grids - 1:
+                grid_spacings[idx_g] = centers[-1] - centers[-2]
+            else:
+                grid_spacings[idx_g] = 0.5 * (centers[idx_g + 1] - centers[idx_g - 1])
+
+    vane_patterns: list[NDArray[np.float64]] = []
+    blockage_per_grid: list[NDArray[np.float64]] = []
+    vane_eps_per_grid: list[NDArray[np.float64]] = []
+
+    for idx_g, plc in enumerate(ordered):
+        grid = spacer_grids[plc.grid_index]
+        factors_map = {k.strip().lower(): float(v) for k, v in grid.channel_type_factors}
+        lm = grid.loss_model.strip().lower()
+        cell = plc.cell_index
+
+        if lm == "direct":
+            k_vec = _resolve_channel_vector(
+                grid.k_loss, n_ch, channel_labels, factors_map, grid.per_channel_values
+            )
+            k_vec = np.where(active_ch, np.maximum(k_vec, 0.0), 0.0)
+            k_grid[cell, :] += k_vec
+            eps_vec = np.where(active_ch, grid.effective_blockage, 0.0)
+        elif lm == "rehme":
+            eps_vec = _resolve_channel_vector(
+                grid.blockage_ratio, n_ch, channel_labels, factors_map, grid.per_channel_values
+            )
+            eps_vec = np.where(active_ch, np.clip(eps_vec, 0.0, 0.89), 0.0)
+            grid_rehme_eps2[cell, :] += eps_vec * eps_vec
+        else:
+            scale_vec = _resolve_channel_vector(
+                1.0, n_ch, channel_labels, factors_map, grid.per_channel_values
+            )
+            eps_vec = np.zeros(n_ch, dtype=np.float64)
+            for i in range(n_ch):
+                if not active_ch[i]:
+                    continue
+                sc = max(float(scale_vec[i]), 0.0)
+                es = min(grid.eps_strap * sc, 0.60)
+                esp = min(grid.eps_spring * sc, 0.30)
+                ev = min(grid.effective_vane_eps * sc, 0.30)
+                eps_vec[i] = min(0.85, es + esp + ev)
+                k_grid[cell, i] += in_detailed_grid_k(
+                    es,
+                    esp,
+                    ev,
+                    grid.strap_height,
+                    float(geom.dh[i]),
+                    grid.cd_strap,
+                    grid.cd_spring,
+                    grid.cd_vane,
+                    grid.f_strap,
+                )
+
+        blockage_per_grid.append(eps_vec)
+        vane_eps_per_grid.append(np.where(active_ch, grid.effective_vane_eps, 0.0))
+
+        vp = grid.vane_pattern.strip().lower()
+        if vp == "checkerboard_swirl" and n_gap > 0:
+            pat = np.where(active_gap, gap_swirl_signs, 0.0)
+        elif vp == "custom" and grid.vane_pattern_custom is not None:
+            pat = build_vane_pattern(geom, "custom", custom=grid.vane_pattern_custom)
+            pat = np.where(active_gap, pat, 0.0)
+        else:
+            pat = np.zeros(n_gap, dtype=np.float64)
+        vane_patterns.append(pat)
+
+        if grid.tdc > 0.0 or grid.f_chf_override > 0.0:
+            z_next = ordered[idx_g + 1].z_bottom if idx_g + 1 < n_grids else float(geom.z_nodes[-1])
+            g_sp = max(0.10, min(float(grid_spacings[idx_g]), 1.50))
+            tdc_eff_val = grid.tdc * ((0.6604 / g_sp) ** 0.8) if grid.tdc > 0.0 else 0.0
+            for n in range(cell, n_z):
+                if z_mid[n] > z_next + 1.0e-9:
+                    break
+                if grid.f_chf_override > 0.0:
+                    f_chf_grid_override[n, active_ch] = grid.f_chf_override
+                elif tdc_eff_val > 0.0:
+                    grid_tdc_eff[n, active_ch] = np.maximum(
+                        grid_tdc_eff[n, active_ch], tdc_eff_val
+                    )
+
+    # Decaimento axial vetorizado (rápido para 10^4–10^5 canais)
+    dh_safe = np.maximum(geom.dh, 1.0e-6)
+    dh_gap_safe = np.maximum(dh_gap, 1.0e-6) if n_gap > 0 else np.empty(0, dtype=np.float64)
+    beta_scale = geom.gap_beta_mult
+
+    for n in range(n_z):
+        zn = float(z_mid[n])
+        upstream: list[int] = [
+            idx_g
+            for idx_g, plc in enumerate(ordered)
+            if n >= plc.cell_index and zn >= plc.z_bottom - 1.0e-9
+        ]
+        if not upstream:
+            continue
+        active_indices = [upstream[-1]] if sup == "nearest" else upstream
+
+        for idx_g in active_indices:
+            plc = ordered[idx_g]
+            grid = spacer_grids[plc.grid_index]
+            dz_down = max(0.0, zn - plc.z_top)
+
+            # 1. HTC vetorizado (Yao-Hochreiter-Leech)
+            theta_rad = math.radians(grid.vane_angle_deg)
+            tan_th2 = math.tan(theta_rad) ** 2
+            eps_ch = blockage_per_grid[idx_g]
+            ev_ch = vane_eps_per_grid[idx_g]
+            z_over_dh = dz_down / dh_safe
+            f_blk = 1.0 + 5.55 * (eps_ch * eps_ch) * np.exp(-0.13 * z_over_dh)
+            if tan_th2 > 0.0:
+                f_vn = np.power(
+                    1.0 + (ev_ch * ev_ch) * tan_th2 * np.exp(-0.34 * z_over_dh), 0.4
+                )
+            else:
+                f_vn = np.ones_like(f_blk)
+            mult_vec = np.where(active_ch, f_blk * f_vn, 1.0)
+            if sup == "sum":
+                htc_grid_mult[n, :] += mult_vec - 1.0
+            else:
+                htc_grid_mult[n, :] = np.maximum(htc_grid_mult[n, :], mult_vec)
+
+            # 2. Mistura turbulenta e força de aleta vetorizadas nos gaps ativos
+            if n_gap > 0 and (grid.delta_beta_mv > 0.0 or grid.effective_vane_force_0 > 0.0):
+                if grid.delta_beta_mv > 0.0:
+                    db_vec = (
+                        grid.delta_beta_mv
+                        * beta_scale
+                        * np.exp(-dz_down / (grid.decay_length_mix_dh * dh_gap_safe))
+                    )
+                    db_vec = np.where(active_gap, db_vec, 0.0)
+                    if sup == "sum":
+                        beta_grid_add[n, :] += db_vec
+                    else:
+                        beta_grid_add[n, :] = np.maximum(beta_grid_add[n, :], db_vec)
+
+                c_vane_0 = grid.effective_vane_force_0
+                pat = vane_patterns[idx_g]
+                if c_vane_0 > 0.0 and np.any(pat != 0.0):
+                    cv_vec = (
+                        pat
+                        * c_vane_0
+                        * np.exp(-dz_down / (grid.decay_length_vane_dh * dh_gap_safe))
+                    )
+                    if sup == "sum":
+                        vane_force_coeff[n, :] += cv_vec
+                    else:
+                        take = np.abs(cv_vec) > np.abs(vane_force_coeff[n, :])
+                        vane_force_coeff[n, take] = cv_vec[take]
+
+    vane_swirl_divfree = (
+        project_divergence_free_swirl(geom, vane_force_coeff)
+        if compute_divfree_swirl
+        else np.zeros((n_z, n_gap), dtype=np.float64)
+    )
+
+    return SubchannelGeometry(
+        z_nodes=geom.z_nodes,
+        dz=geom.dz,
+        area=geom.area,
+        wetted_perim=geom.wetted_perim,
+        heated_perim=geom.heated_perim,
+        dh=geom.dh,
+        gap_from=geom.gap_from,
+        gap_to=geom.gap_to,
+        gap_width=geom.gap_width,
+        gap_length=geom.gap_length,
+        ch_gap_ptr=geom.ch_gap_ptr,
+        ch_gap_indices=geom.ch_gap_indices,
+        ch_gap_sign=geom.ch_gap_sign,
+        k_grid=k_grid,
+        grid_rehme_eps2=grid_rehme_eps2,
+        beta_grid_add=beta_grid_add,
+        vane_force_coeff=vane_force_coeff,
+        vane_swirl_divfree=vane_swirl_divfree,
+        htc_grid_mult=htc_grid_mult,
+        grid_tdc_eff=grid_tdc_eff,
+        f_chf_grid_override=f_chf_grid_override,
+        gap_k_mult=geom.gap_k_mult,
+        gap_beta_mult=geom.gap_beta_mult,
+        inlet_k_loss=geom.inlet_k_loss,
+        outlet_k_loss=geom.outlet_k_loss,
+        inlet_blocked=geom.inlet_blocked,
+        outlet_blocked=geom.outlet_blocked,
+        coarse_group=geom.coarse_group,
     )
 
 

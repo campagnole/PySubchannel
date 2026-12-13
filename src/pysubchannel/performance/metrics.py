@@ -143,7 +143,8 @@ def evaluate_performance(
     # 2. Hidráulica, velocidade, perda de carga e potência de bombeamento
     m_in_safe = max(m_in_tot, 1e-30)
     m_out_safe = max(m_out_tot, 1e-30)
-    p_in_mixed = float(np.sum(m_in * state.pressure[0, :])) / m_in_safe
+    p_in_plenum = state.pressure[0, :] + state.pressure_drop_total[0, :]
+    p_in_mixed = float(np.sum(m_in * p_in_plenum)) / m_in_safe
     p_out_mixed = float(np.sum(m_out * state.pressure[-1, :])) / m_out_safe
     delta_p_core_pa = p_in_mixed - p_out_mixed
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pysubchannel"
-version = "0.2.5"
+version = "0.3.0"
 description = "Modular open-source subchannel analysis code for PWR research and education"
 readme = "README.md"
 license = { text = "MIT" }
@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 thermo = ["CoolProp>=6.6"]
+fullcore = ["pyamg>=5.0"]
 viz = ["pyvista>=0.43", "h5py>=3.10"]
 coupling = ["pyprecice>=3.0", "fmpy>=0.3"]
 dev = ["pytest>=8.0", "ruff>=0.4", "mypy>=1.10"]
@@ -50,6 +51,7 @@ module = [
     "pyprecice.*",
     "fmpy.*",
     "openmc.*",
+    "pyamg.*",
 ]
 ignore_missing_imports = true
 
