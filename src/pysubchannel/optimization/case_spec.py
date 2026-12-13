@@ -12,6 +12,7 @@ import yaml
 VALID_VARIABLE_ROLES = frozenset({"design", "uncertain"})
 VALID_RESPONSE_KINDS = frozenset({"objective", "constraint", "response"})
 VALID_SENSES = frozenset({"minimize", "maximize"})
+VALID_PARETO_SELECTIONS = frozenset({"utopia", "topsis", "knee", "weighted_sum"})
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class ResponseSpec:
     sense: str = "minimize"  # "minimize" ou "maximize" (para objetivos)
     lower_bound: float | None = None
     upper_bound: float | None = None
+    weight: float = 1.0  # Peso relativo (> 0) na seleção do ótimo de compromisso / escalarização
 
     def __post_init__(self) -> None:
         if not self.name.strip() or not self.metric.strip():
@@ -72,6 +74,10 @@ class ResponseSpec:
         if self.sense.strip().lower() not in VALID_SENSES:
             raise ValueError(
                 f"ResponseSpec.sense inválido: '{self.sense}'. Use {sorted(VALID_SENSES)}."
+            )
+        if not math.isfinite(self.weight) or self.weight <= 0.0:
+            raise ValueError(
+                f"ResponseSpec.weight para '{self.name}' deve ser finito e > 0 (recebido {self.weight})."
             )
 
 
@@ -86,6 +92,27 @@ class OptimizationCaseSpec:
     warm_start: bool = True
     log_csv: str | None = None
     log_jsonl: str | None = None
+    pareto_selection: str = "utopia"  # "utopia", "topsis", "knee", "weighted_sum"
+
+    def __post_init__(self) -> None:
+        if self.pareto_selection.strip().lower() not in VALID_PARETO_SELECTIONS:
+            raise ValueError(
+                f"OptimizationCaseSpec.pareto_selection inválido: '{self.pareto_selection}'. "
+                f"Use {sorted(VALID_PARETO_SELECTIONS)}."
+            )
+
+    @property
+    def objectives(self) -> tuple[ResponseSpec, ...]:
+        objs = tuple(r for r in self.responses if r.kind == "objective")
+        return objs if objs else self.responses[:1]
+
+    @property
+    def constraints(self) -> tuple[ResponseSpec, ...]:
+        return tuple(r for r in self.responses if r.kind == "constraint")
+
+    @property
+    def is_multi_objective(self) -> bool:
+        return len(self.objectives) >= 2
 
 
 def _default_base_config() -> dict[str, Any]:
@@ -201,6 +228,7 @@ def case_spec_from_dict(data: Mapping[str, Any]) -> OptimizationCaseSpec:
             sense=str(r.get("sense", "minimize")).strip().lower(),
             lower_bound=None if r.get("lower_bound") is None else float(r["lower_bound"]),
             upper_bound=None if r.get("upper_bound") is None else float(r["upper_bound"]),
+            weight=float(r.get("weight", 1.0)),
         )
         for r in raw_resps
     )
@@ -220,6 +248,7 @@ def case_spec_from_dict(data: Mapping[str, Any]) -> OptimizationCaseSpec:
         warm_start=bool(data.get("warm_start", True)),
         log_csv=None if data.get("log_csv") in (None, "") else str(data["log_csv"]),
         log_jsonl=None if data.get("log_jsonl") in (None, "") else str(data["log_jsonl"]),
+        pareto_selection=str(data.get("pareto_selection", "utopia")).strip().lower(),
     )
 
 
@@ -228,6 +257,7 @@ def case_spec_to_dict(spec: OptimizationCaseSpec) -> dict[str, Any]:
     return {
         "name": spec.name,
         "warm_start": spec.warm_start,
+        "pareto_selection": spec.pareto_selection,
         "log_csv": spec.log_csv,
         "log_jsonl": spec.log_jsonl,
         "base_config": copy.deepcopy(spec.base_config),
@@ -251,6 +281,7 @@ def case_spec_to_dict(spec: OptimizationCaseSpec) -> dict[str, Any]:
                 "sense": r.sense,
                 "lower_bound": r.lower_bound,
                 "upper_bound": r.upper_bound,
+                "weight": r.weight,
             }
             for r in spec.responses
         ],

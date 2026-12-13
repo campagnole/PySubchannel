@@ -23,6 +23,8 @@ env/
 
 # Saídas de simulação e visualização
 output_vtk/
+validation/psbt/cache/
+validation/psbt/results/local_run/
 *.vtu
 *.vtk
 *.h5

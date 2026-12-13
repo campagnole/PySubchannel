@@ -46,6 +46,7 @@ from pysubchannel.optimization.case_spec import (
     save_case_spec,
 )
 from pysubchannel.optimization.dakota_io import generate_dakota_deck
+from pysubchannel.optimization.pareto import compute_pareto_analysis, write_pareto_csv
 from pysubchannel.optimization.study_runner import (
     StudyResult,
     StudyRunner,
@@ -765,6 +766,7 @@ class _StudyJob:
     spec: OptimizationCaseSpec
     method: str
     dakota_method: str
+    pareto_selection: str
     total: int
     n_workers: int
     status: str = "running"  # "running", "done", "cancelled", "error"
@@ -1573,8 +1575,40 @@ class SimulationService:
                 )
             )
 
-        obj_metric = str(payload.get("objective", "min_dnbr")).strip()
-        obj_sense = str(payload.get("sense", "maximize")).strip().lower()
+        raw_objectives = payload.get("objectives")
+        responses: list[ResponseSpec] = []
+        seen_obj_names: set[str] = set()
+        if isinstance(raw_objectives, list) and len(raw_objectives) > 0:
+            if len(raw_objectives) > 4:
+                raise ValueError("Limite de 4 objetivos simultâneos pela interface web.")
+            for obj_item in raw_objectives:
+                m_name = str(obj_item.get("metric") or obj_item.get("name") or "").strip()
+                if not m_name:
+                    continue
+                if m_name in seen_obj_names:
+                    raise ValueError(f"Objetivo duplicado na configuração: '{m_name}'.")
+                seen_obj_names.add(m_name)
+                o_sense = str(obj_item.get("sense", "minimize")).strip().lower()
+                o_weight = float(obj_item.get("weight", 1.0))
+                responses.append(
+                    ResponseSpec(
+                        name=m_name,
+                        metric=m_name,
+                        kind="objective",
+                        sense=o_sense,
+                        weight=o_weight,
+                    )
+                )
+        if not responses:
+            # Retrocompatibilidade com payload de objetivo único (`objective` + `sense`)
+            obj_metric = str(payload.get("objective", "min_dnbr")).strip()
+            obj_sense = str(payload.get("sense", "maximize")).strip().lower()
+            seen_obj_names.add(obj_metric)
+            responses.append(
+                ResponseSpec(name=obj_metric, metric=obj_metric, kind="objective", sense=obj_sense)
+            )
+
+        pareto_selection = str(payload.get("pareto_selection", "utopia")).strip().lower()
         lim_raw = payload.get("limits") or {}
         dnbr_min = float(lim_raw.get("dnbr_min", 1.30))
         t_fuel_max = float(lim_raw.get("t_fuel_centerline_max_k", 2800.0))
@@ -1583,15 +1617,12 @@ class SimulationService:
         void_max = float(lim_raw.get("max_void_limit", 0.70))
         vel_max = float(lim_raw.get("max_velocity_m_s", 8.0))
 
-        responses: list[ResponseSpec] = [
-            ResponseSpec(name=obj_metric, metric=obj_metric, kind="objective", sense=obj_sense)
-        ]
         for cname, cmetric, clb, cub in (
             ("min_dnbr", "min_dnbr", dnbr_min, None),
             ("delta_p_core_pa", "delta_p_core_pa", None, dp_max_pa),
             ("max_t_clad_outer_k", "max_t_clad_outer_k", None, t_clad_max),
         ):
-            if cname != obj_metric:
+            if cname not in seen_obj_names:
                 responses.append(
                     ResponseSpec(
                         name=cname,
@@ -1681,21 +1712,25 @@ class SimulationService:
             variables=tuple(variables),
             responses=tuple(responses),
             warm_start=bool(payload.get("warm_start", True)),
+            pareto_selection=pareto_selection,
         )
 
     def start_study(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Inicia um estudo paramétrico/otimização em thread de fundo com eventos em tempo real."""
+        """Inicia um estudo paramétrico/multi-objetivo em thread de fundo com SSE em tempo real."""
         spec = self.build_case_spec_from_gui(payload)
-        method = str(payload.get("method", "lhs")).strip().lower()
-        dakota_method = str(payload.get("dakota_method", "lhs")).strip().lower()
-        n_samples = max(2, min(int(payload.get("n_samples", 12)), 200))
+        method = str(payload.get("method", "nsga2" if spec.is_multi_objective else "lhs")).strip().lower()
+        dakota_method = str(
+            payload.get("dakota_method", "moga" if spec.is_multi_objective else "lhs")
+        ).strip().lower()
+        pareto_selection = spec.pareto_selection
+        n_samples = max(2, min(int(payload.get("n_samples", 16)), 200))
         n_workers = max(1, min(int(payload.get("n_workers", 1)), 8))
         seed = int(payload.get("seed", 42))
 
         if method == "dakota_external" and not is_dakota_available():
             raise ValueError(
                 "Executável externo 'dakota' não encontrado no PATH. "
-                "Use 'sweep_1d', 'grid_2d', 'lhs' ou 'scipy_opt', ou exporte o deck .in."
+                "Use 'nsga2', 'lhs', 'grid_2d', 'sweep_1d' ou 'scipy_opt', ou exporte o deck .in."
             )
 
         fluid_source = str(spec.base_config.get("fluid", {}).get("source", "analytic"))
@@ -1707,6 +1742,7 @@ class SimulationService:
             spec=spec,
             method=method,
             dakota_method=dakota_method,
+            pareto_selection=pareto_selection,
             total=n_samples,
             n_workers=n_workers,
         )
@@ -1730,6 +1766,7 @@ class SimulationService:
                     on_progress=_push,
                     cancel_event=job.cancel_event,
                     dakota_method=dakota_method,
+                    pareto_selection=pareto_selection,
                 )
                 with job.cond:
                     job.result = res
@@ -1748,6 +1785,7 @@ class SimulationService:
                                 if res.best_record is not None
                                 else None
                             ),
+                            "pareto": res.pareto.to_dict(),
                         }
                     )
                     job.cond.notify_all()
@@ -1764,6 +1802,12 @@ class SimulationService:
             "job_id": job_id,
             "method": method,
             "total": n_samples,
+            "is_multi_objective": spec.is_multi_objective,
+            "objectives": [
+                {"name": o.name, "metric": o.metric, "sense": o.sense, "weight": o.weight}
+                for o in spec.objectives
+            ],
+            "pareto_selection": pareto_selection,
             "dakota_available": is_dakota_available(),
         }
 
@@ -1783,12 +1827,18 @@ class SimulationService:
         with job.cond:
             recs = [ev["record"] for ev in job.events if ev.get("type") == "evaluation"]
             best = None
-            if job.result is not None and job.result.best_record is not None:
-                best = _record_to_dict(job.result.best_record)
+            pareto_dict = None
+            if job.result is not None:
+                if job.result.best_record is not None:
+                    best = _record_to_dict(job.result.best_record)
+                pareto_dict = job.result.pareto.to_dict()
             elif job.events:
                 for ev in reversed(job.events):
-                    if ev.get("best") is not None:
+                    if best is None and ev.get("best") is not None:
                         best = ev["best"]
+                    if pareto_dict is None and ev.get("pareto") is not None:
+                        pareto_dict = ev["pareto"]
+                    if best is not None and pareto_dict is not None:
                         break
             return {
                 "job_id": job.job_id,
@@ -1803,6 +1853,7 @@ class SimulationService:
                 ),
                 "records": recs,
                 "best": best,
+                "pareto": pareto_dict,
                 "error": job.error,
                 "elapsed_s": round(job.result.elapsed_s, 3) if job.result is not None else None,
             }
@@ -1891,6 +1942,10 @@ class SimulationService:
         if job is not None:
             snap = self.get_study_status(job.job_id)
             recs = snap["records"]
+            pareto_info = snap.get("pareto") or {}
+            front_id_set = set(pareto_info.get("front_eval_ids") or [])
+            rec_id = pareto_info.get("recommended_eval_id")
+            utopia_dists = pareto_info.get("utopia_distances") or {}
             if recs:
                 csv_name = f"{safe_stem}_history.csv"
                 csv_path = self._output_dir / csv_name
@@ -1908,6 +1963,9 @@ class SimulationService:
                     "eval_id",
                     "status",
                     "all_constraints_satisfied",
+                    "is_pareto",
+                    "is_recommended",
+                    "utopia_distance",
                     "wall_time_s",
                     *var_cols,
                     *metric_cols,
@@ -1917,10 +1975,14 @@ class SimulationService:
                     writer = csv.DictWriter(fh, fieldnames=header)
                     writer.writeheader()
                     for r in recs:
+                        eid = str(r["eval_id"])
                         row: dict[str, Any] = {
-                            "eval_id": r["eval_id"],
+                            "eval_id": eid,
                             "status": r["status"],
                             "all_constraints_satisfied": int(r["all_constraints_satisfied"]),
+                            "is_pareto": int(eid in front_id_set),
+                            "is_recommended": int(eid == rec_id),
+                            "utopia_distance": utopia_dists.get(eid, ""),
                             "wall_time_s": r["wall_time_s"],
                             "failure_reason": r["failure_reason"],
                         }
@@ -1937,5 +1999,51 @@ class SimulationService:
                         "download_url": f"/api/download-study/{csv_name}",
                     }
                 )
+
+            if job.result is not None and job.result.pareto.n_front > 0:
+                pareto_name = f"{safe_stem}_pareto.csv"
+                pareto_path = write_pareto_csv(
+                    self._output_dir / pareto_name,
+                    spec,
+                    job.result.pareto,
+                )
+                files.append(
+                    {
+                        "kind": "pareto_csv",
+                        "filename": pareto_name,
+                        "path": str(pareto_path.resolve()),
+                        "download_url": f"/api/download-study/{pareto_name}",
+                    }
+                )
+            elif recs and job.result is None:
+                from pysubchannel.optimization.evaluator import EvaluationRecord
+
+                tmp_recs = [
+                    EvaluationRecord(
+                        eval_id=str(r["eval_id"]),
+                        status=str(r["status"]),
+                        failure_reason=str(r.get("failure_reason", "")),
+                        variables=dict(r.get("variables") or {}),
+                        responses=r.get("responses"),
+                        metrics=dict(r.get("metrics") or {}),
+                        all_constraints_satisfied=bool(r.get("all_constraints_satisfied", False)),
+                        wall_time_s=float(r.get("wall_time_s", 0.0)),
+                    )
+                    for r in recs
+                ]
+                p_live = compute_pareto_analysis(
+                    spec, tmp_recs, selection_method=job.pareto_selection
+                )
+                if p_live.n_front > 0:
+                    pareto_name = f"{safe_stem}_pareto.csv"
+                    pareto_path = write_pareto_csv(self._output_dir / pareto_name, spec, p_live)
+                    files.append(
+                        {
+                            "kind": "pareto_csv",
+                            "filename": pareto_name,
+                            "path": str(pareto_path.resolve()),
+                            "download_url": f"/api/download-study/{pareto_name}",
+                        }
+                    )
 
         return {"output_dir": str(self._output_dir.resolve()), "files": files}

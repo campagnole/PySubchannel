@@ -1,13 +1,24 @@
-# Deck Dakota gerado automaticamente pelo PySubchannel — estudo: spacer_grid_mv_optimization
+# Deck Dakota Multi-Objetivo (MOGA) gerado pelo PySubchannel — estudo: spacer_grid_mv_optimization
 environment
   tabular_data
     tabular_data_file = 'dakota_tabular.dat'
 
 method
-  coliny_pattern_search
-    max_function_evaluations = 40
-    initial_delta = 0.25
-    threshold_delta = 1.0e-3
+  moga
+    seed = 42
+    population_size = 16
+    max_function_evaluations = 80
+    initialization_type unique_random
+    crossover_type shuffle_random
+      num_offspring = 2 num_parents = 2
+      crossover_rate = 0.8
+    mutation_type replace_uniform
+      mutation_rate = 0.1
+    fitness_type domination_count
+    replacement_type below_limit = 6
+      shrinkage_percentage = 0.9
+    convergence_type metric_tracker
+      percent_change = 0.05 num_generations = 10
 
 variables
   continuous_design = 3
@@ -26,11 +37,11 @@ interface
     batch
 
 responses
-  objective_functions = 1
-  sense 'maximize'
-  nonlinear_inequality_constraints = 2
-  lower_bounds -1.0e30 -1.0e30
-  upper_bounds 120000 645
+  objective_functions = 2
+  sense 'maximize' 'minimize'
+  nonlinear_inequality_constraints = 1
+  lower_bounds -1.0e30
+  upper_bounds 645
   descriptors 'min_dnbr' 'delta_p_core_pa' 'max_t_clad_outer_k'
   no_gradients
   no_hessians

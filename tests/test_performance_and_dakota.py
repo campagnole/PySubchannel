@@ -18,6 +18,7 @@ from pysubchannel.core.properties import build_analytic_pwr_table
 from pysubchannel.gui.server import create_server
 from pysubchannel.optimization.case_spec import (
     OptimizationCaseSpec,
+    ResponseSpec,
     case_spec_from_dict,
     load_case_spec,
     save_case_spec,
@@ -28,7 +29,13 @@ from pysubchannel.optimization.dakota_io import (
     parse_dakota_params,
     write_dakota_results,
 )
-from pysubchannel.optimization.evaluator import DakotaEvaluator
+from pysubchannel.optimization.evaluator import DakotaEvaluator, EvaluationRecord
+from pysubchannel.optimization.pareto import (
+    compute_normalized_hypervolume,
+    compute_pareto_analysis,
+    dominates,
+    write_pareto_csv,
+)
 from pysubchannel.optimization.study_runner import StudyRunner
 from pysubchannel.performance.metrics import (
     DesignLimits,
@@ -272,7 +279,7 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
     assert (tmp_path / "history.jsonl").is_file()
 
     # Gerador de decks Dakota para todos os métodos
-    for dmethod in ("lhs", "multidim", "pattern_search", "moga", "optpp"):
+    for dmethod in ("lhs", "multidim", "pattern_search", "moga", "pareto_set", "optpp"):
         deck = generate_dakota_deck(loaded, method=dmethod, samples=12, concurrency=2)
         assert "failure_capture recover" in deck
         assert "evaluation_concurrency = 2" in deck
@@ -295,11 +302,16 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
     assert "min_dnbr" in out_txt
     assert "# evaluation 2\nFAIL" in out_txt
 
-    # Exemplo oficial em examples/dakota/ carrega sem erros
-    example_yaml = Path(__file__).resolve().parent.parent / "examples" / "dakota" / "spacer_grid_study.yaml"
-    ex_spec = load_case_spec(example_yaml)
+    # Exemplo oficial em examples/dakota/ carrega sem erros e é multi-objetivo (MOGA)
+    example_dir = Path(__file__).resolve().parent.parent / "examples" / "dakota"
+    ex_spec = load_case_spec(example_dir / "spacer_grid_study.yaml")
     assert ex_spec.name == "spacer_grid_mv_optimization"
     assert len(ex_spec.variables) == 3
+    assert ex_spec.is_multi_objective is True
+    assert len(ex_spec.objectives) == 2
+    ex_deck = (example_dir / "dakota_spacer_opt.in").read_text(encoding="utf-8")
+    assert "moga" in ex_deck
+    assert "objective_functions = 2" in ex_deck
 
 
 def test_study_runner_sweep_lhs_scipy_and_mocked_dakota_binary(tmp_path: Path) -> None:
@@ -396,9 +408,9 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
             assert sim_res["performance"]["pumping_power_w"] > 0.0
             assert sim_res["performance"]["pec_index"] > 0.0
 
-        # 3. Inicia varredura 1D de 3 pontos via POST /api/study/start
+        # 3. Inicia estudo multi-objetivo NSGA-II via POST /api/study/start
         study_payload = {
-            "name": "gui_http_test",
+            "name": "gui_http_moo_test",
             "base_request": {
                 "preset": "pwr_3x3",
                 "n_rods": 2,
@@ -408,13 +420,16 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
                 "fluid_source": "analytic",
                 "solve_fuel": False,
             },
-            "method": "sweep_1d",
-            "dakota_method": "lhs",
-            "n_samples": 3,
+            "method": "nsga2",
+            "dakota_method": "moga",
+            "pareto_selection": "utopia",
+            "n_samples": 6,
             "n_workers": 1,
-            "objective": "min_dnbr",
-            "sense": "maximize",
-            "variables": [{"name": "mass_flux", "lower": 2800.0, "upper": 3600.0}],
+            "objectives": [
+                {"metric": "delta_p_core_pa", "sense": "minimize", "weight": 1.0},
+                {"metric": "min_dnbr", "sense": "maximize", "weight": 1.0},
+            ],
+            "variables": [{"name": "mass_flux", "lower": 2400.0, "upper": 3800.0}],
         }
         start_req = Request(
             f"{base}/api/study/start",
@@ -425,6 +440,8 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
         with urlopen(start_req) as resp:
             started = json.loads(resp.read().decode("utf-8"))
             job_id = started["job_id"]
+            assert started["is_multi_objective"] is True
+            assert len(started["objectives"]) == 2
 
         # 4. Consome streaming SSE real em GET /api/study/stream/<job_id>
         sse_events: list[dict[str, object]] = []
@@ -440,11 +457,15 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
 
         eval_evs = [e for e in sse_events if e.get("type") == "evaluation"]
         done_evs = [e for e in sse_events if e.get("type") == "done"]
-        assert len(eval_evs) == 3
+        assert len(eval_evs) == 6
         assert len(done_evs) == 1
-        assert done_evs[0]["n_ok"] == 3
+        assert done_evs[0]["n_ok"] == 6
+        pareto_payload = done_evs[0]["pareto"]
+        assert isinstance(pareto_payload, dict)
+        assert pareto_payload["n_front"] >= 2
+        assert pareto_payload["recommended_eval_id"] in pareto_payload["front_eval_ids"]
 
-        # 5. Exporta e baixa .yaml, .in e .csv
+        # 5. Exporta e baixa .yaml, _dakota.in (MOGA), _history.csv e _pareto.csv
         exp_req = Request(
             f"{base}/api/study/export",
             data=json.dumps({"job_id": job_id}).encode("utf-8"),
@@ -453,12 +474,192 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
         )
         with urlopen(exp_req) as resp:
             exp_data = json.loads(resp.read().decode("utf-8"))
-            assert len(exp_data["files"]) == 3
+            kinds = {item["kind"] for item in exp_data["files"]}
+            assert {"yaml", "dakota_deck", "csv", "pareto_csv"}.issubset(kinds)
             for item in exp_data["files"]:
                 with urlopen(f"{base}{item['download_url']}") as dl:
                     assert dl.status == 200
-                    assert len(dl.read()) > 20
+                    body_txt = dl.read().decode("utf-8")
+                    assert len(body_txt) > 20
+                    if item["kind"] == "dakota_deck":
+                        assert "moga" in body_txt
+                        assert "objective_functions = 2" in body_txt
+                    if item["kind"] == "pareto_csv":
+                        assert "is_recommended" in body_txt
     finally:
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=3.0)
+
+
+def test_pareto_analysis_dominance_selection_criteria_and_hypervolume(tmp_path: Path) -> None:
+    """Valida dominância Pareto, prioridade de viabilidade, utopia/topsis/knee/pesos e HV exato."""
+    spec = case_spec_from_dict(
+        {
+            "name": "analytical_pareto",
+            "variables": [{"name": "x", "target": "operating.mass_flux", "lower": 1.0, "upper": 5.0}],
+            "responses": [
+                {"name": "delta_p_core_pa", "metric": "delta_p_core_pa", "kind": "objective", "sense": "minimize", "weight": 1.0},
+                {"name": "min_dnbr", "metric": "min_dnbr", "kind": "objective", "sense": "maximize", "weight": 1.0},
+            ],
+        }
+    )
+
+    def _rec(eid: str, dp: float, dnbr: float, feasible: bool = True) -> EvaluationRecord:
+        return EvaluationRecord(
+            eval_id=eid,
+            status="OK",
+            failure_reason="",
+            variables={"x": float(eid)},
+            responses={"delta_p_core_pa": dp, "min_dnbr": dnbr},
+            metrics={"delta_p_core_pa": dp, "min_dnbr": dnbr},
+            all_constraints_satisfied=feasible,
+            wall_time_s=0.01,
+        )
+
+    # Frente exata em espaço normalizado:
+    # #1 -> (0.0, 1.0) [dp=100, dnbr=1.5]
+    # #2 -> (0.2, 0.2) [dp=120, dnbr=2.3]  <-- joelho & compromisso ótimo!
+    # #3 -> (1.0, 0.0) [dp=200, dnbr=2.5]
+    # #4 -> dominado por #2 [dp=150, dnbr=2.0]
+    # #5 -> inviável super-bom [dp=50, dnbr=4.0] -> deve ser ignorado pela regra de viabilidade!
+    recs = [
+        _rec("1", 100.0, 1.5, feasible=True),
+        _rec("2", 120.0, 2.3, feasible=True),
+        _rec("3", 200.0, 2.5, feasible=True),
+        _rec("4", 150.0, 2.0, feasible=True),
+        _rec("5", 50.0, 4.0, feasible=False),
+    ]
+
+    for crit in ("utopia", "topsis", "knee", "weighted_sum"):
+        pa = compute_pareto_analysis(spec, recs, selection_method=crit)
+        assert pa.uses_infeasible_fallback is False
+        assert pa.front_eval_ids == ("1", "2", "3")
+        assert pa.recommended is not None
+        assert pa.recommended.eval_id == "2"
+        assert math.isclose(pa.utopia_point["delta_p_core_pa"], 100.0, rel_tol=1e-12)
+        assert math.isclose(pa.utopia_point["min_dnbr"], 2.5, rel_tol=1e-12)
+        assert math.isclose(pa.nadir_point["delta_p_core_pa"], 200.0, rel_tol=1e-12)
+        assert math.isclose(pa.nadir_point["min_dnbr"], 1.5, rel_tol=1e-12)
+        # HV exato em [0, 1]^2 de {(0,1), (0.2,0.2), (1,0)} = (1-0.2)*(1-0.2) = 0.64
+        assert math.isclose(pa.hypervolume_norm, 0.64, rel_tol=1e-12)
+
+    # Pesos deslocam o ótimo indicado na frente
+    spec_pref_dp = replace(
+        spec,
+        responses=(
+            ResponseSpec(name="delta_p_core_pa", metric="delta_p_core_pa", kind="objective", sense="minimize", weight=20.0),
+            ResponseSpec(name="min_dnbr", metric="min_dnbr", kind="objective", sense="maximize", weight=1.0),
+        ),
+    )
+    pa_dp = compute_pareto_analysis(spec_pref_dp, recs, selection_method="weighted_sum")
+    assert pa_dp.recommended is not None and pa_dp.recommended.eval_id == "1"
+
+    # Hipervolume 3D exato de vértices + ponto interior (0.2, 0.2, 0.2) = 0.8^3 = 0.512
+    pts_3d = np.array(
+        [[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.2, 0.2, 0.2]],
+        dtype=np.float64,
+    )
+    assert math.isclose(compute_normalized_hypervolume(pts_3d), 0.512, rel_tol=1e-12)
+
+    # Exportação CSV da frente de Pareto
+    p_csv = write_pareto_csv(tmp_path / "pareto.csv", spec, pa)
+    csv_lines = p_csv.read_text(encoding="utf-8").strip().splitlines()
+    assert len(csv_lines) == 4  # cabeçalho + 3 pontos Pareto
+    assert sum(1 for ln in csv_lines[1:] if ln.split(",")[1] == "1") == 1
+
+
+def test_multiobjective_nsga2_dakota_decks_and_cli_pareto(tmp_path: Path) -> None:
+    """Valida NSGA-II multi-objetivo físico (DNBR vs ΔP), decks MOGA/pareto_set e CLI --out-pareto."""
+    base_spec = _make_fast_study_spec(tmp_path)
+    moo_spec = replace(
+        base_spec,
+        name="moo_pwr_test",
+        log_csv=None,
+        log_jsonl=None,
+        pareto_selection="utopia",
+        variables=(
+            base_spec.variables[0],
+            replace(
+                base_spec.variables[1],
+                name="mass_flux",
+                target="operating.mass_flux",
+                lower=2400.0,
+                upper=3800.0,
+                initial=3100.0,
+            ),
+        ),
+        responses=(
+            ResponseSpec(name="delta_p_core_pa", metric="delta_p_core_pa", kind="objective", sense="minimize", weight=1.0),
+            ResponseSpec(name="min_dnbr", metric="min_dnbr", kind="objective", sense="maximize", weight=1.0),
+            ResponseSpec(name="max_t_clad_outer_k", metric="max_t_clad_outer_k", kind="constraint", upper_bound=650.0),
+            ResponseSpec(name="pec_index", metric="pec_index", kind="response"),
+        ),
+    )
+
+    # 1. Decks Dakota multi-objetivo (MOGA, pareto_set e pattern_search com pesos automáticos)
+    moga_deck = generate_dakota_deck(moo_spec, method="moga", samples=30)
+    assert "objective_functions = 2" in moga_deck
+    assert "sense 'minimize' 'maximize'" in moga_deck
+    assert "fitness_type domination_count" in moga_deck
+
+    pset_deck = generate_dakota_deck(moo_spec, method="pareto_set", samples=40)
+    assert "top_method_pointer = 'PARETO'" in pset_deck
+    assert "multi_objective_weight_sets" in pset_deck
+    assert "opt_method_pointer = 'SUB_OPT'" in pset_deck
+
+    ps_deck = generate_dakota_deck(moo_spec, method="pattern_search", samples=20)
+    assert "weights = 0.5 0.5" in ps_deck
+
+    # 2. Otimizador multi-objetivo nativo NSGA-II com conflito físico real (↑G => ↑DNBR e ↑ΔP)
+    runner = StudyRunner(fluid=build_analytic_pwr_table())
+    ev_list: list[dict[str, object]] = []
+    res = runner.run(
+        moo_spec,
+        method="nsga2",
+        n_samples=10,
+        seed=42,
+        on_progress=ev_list.append,
+        pareto_selection="utopia",
+    )
+    assert res.n_total == 10
+    assert res.n_ok == 10
+    assert len(ev_list) == 10
+    assert res.pareto.n_front >= 2
+    assert res.recommended_record is not None
+    assert res.best_record == res.recommended_record
+    assert 0.0 <= res.pareto.hypervolume_norm <= 1.0
+
+    # Verificação matemática estrita: nenhum ponto da Frente de Pareto domina outro da frente
+    front = res.pareto.front
+    for i in range(len(front)):
+        a = np.array([front[i].metrics["delta_p_core_pa"], -front[i].metrics["min_dnbr"]])
+        for j in range(len(front)):
+            if i == j:
+                continue
+            b = np.array([front[j].metrics["delta_p_core_pa"], -front[j].metrics["min_dnbr"]])
+            assert not dominates(a, b)
+
+    # 3. CLI --run-study com --method nsga2, --pareto-selection topsis e --out-pareto
+    yaml_path = save_case_spec(moo_spec, tmp_path / "moo_case.yaml")
+    pareto_csv = tmp_path / "cli_pareto.csv"
+    rc = dakota_cli_main(
+        [
+            "--case",
+            str(yaml_path),
+            "--run-study",
+            "--method",
+            "nsga2",
+            "--samples",
+            "6",
+            "--pareto-selection",
+            "topsis",
+            "--out-pareto",
+            str(pareto_csv),
+        ]
+    )
+    assert rc == 0
+    assert pareto_csv.is_file()
+    lines = pareto_csv.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) >= 2
+    assert sum(1 for ln in lines[1:] if ln.split(",")[1] == "1") == 1

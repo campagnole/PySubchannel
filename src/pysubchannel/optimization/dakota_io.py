@@ -181,10 +181,34 @@ def write_dakota_results(
     return dst
 
 
+def _generate_pareto_weight_sets(n_obj: int, n_sets: int) -> list[tuple[float, ...]]:
+    """Gera conjuntos de pesos normalizados no simplex para o meta-iterador `pareto_set`."""
+    if n_obj <= 1:
+        return [(1.0,)]
+    if n_obj == 2:
+        k = max(3, min(n_sets, 15))
+        return [(round(1.0 - i / (k - 1), 6), round(i / (k - 1), 6)) for i in range(k)]
+
+    # M >= 3: vértices extremos + baricentro + pares intermediários
+    sets: list[tuple[float, ...]] = []
+    for i in range(n_obj):
+        w = [0.0] * n_obj
+        w[i] = 1.0
+        sets.append(tuple(w))
+    sets.append(tuple(round(1.0 / n_obj, 6) for _ in range(n_obj)))
+    for i in range(n_obj):
+        for j in range(i + 1, n_obj):
+            w = [0.0] * n_obj
+            w[i] = 0.5
+            w[j] = 0.5
+            sets.append(tuple(w))
+    return sets[: max(n_obj + 1, n_sets)]
+
+
 def generate_dakota_deck(
     spec: OptimizationCaseSpec,
     *,
-    method: str = "lhs",
+    method: str = "moga",
     samples: int = 20,
     concurrency: int = 1,
     batch: bool = True,
@@ -195,6 +219,10 @@ def generate_dakota_deck(
 ) -> str:
     """Gera um arquivo de entrada `.in` válido do Dakota a partir de `OptimizationCaseSpec`."""
     mkey = method.strip().lower()
+    objs = list(spec.objectives)
+    cons = list(spec.constraints)
+    env_extra = ""
+
     if mkey == "lhs":
         method_block = (
             "method\n"
@@ -217,13 +245,45 @@ def generate_dakota_deck(
             "    threshold_delta = 1.0e-3\n"
         )
     elif mkey == "moga":
-        pop = max(8, min(40, int(samples) // 3))
+        pop = max(8, min(40, max(int(samples) // 3, 8)))
+        max_fev = max(int(samples), pop * 2)
         method_block = (
             "method\n"
             "  moga\n"
             f"    seed = {int(seed)}\n"
             f"    population_size = {pop}\n"
-            f"    max_function_evaluations = {max(int(samples), pop * 2)}\n"
+            f"    max_function_evaluations = {max_fev}\n"
+            "    initialization_type unique_random\n"
+            "    crossover_type shuffle_random\n"
+            "      num_offspring = 2 num_parents = 2\n"
+            "      crossover_rate = 0.8\n"
+            "    mutation_type replace_uniform\n"
+            "      mutation_rate = 0.1\n"
+            "    fitness_type domination_count\n"
+            "    replacement_type below_limit = 6\n"
+            "      shrinkage_percentage = 0.9\n"
+            "    convergence_type metric_tracker\n"
+            "      percent_change = 0.05 num_generations = 10\n"
+        )
+    elif mkey == "pareto_set":
+        n_weights = max(5, min(11, max(int(samples) // 8, 5)))
+        weight_sets = _generate_pareto_weight_sets(len(objs), n_weights)
+        sub_evals = max(8, int(samples) // max(len(weight_sets), 1))
+        w_lines = "\n".join("      " + " ".join(f"{w:.4g}" for w in ws) for ws in weight_sets)
+        env_extra = "  top_method_pointer = 'PARETO'\n"
+        method_block = (
+            "method\n"
+            "  id_method = 'PARETO'\n"
+            "  pareto_set\n"
+            "    opt_method_pointer = 'SUB_OPT'\n"
+            "    multi_objective_weight_sets =\n"
+            f"{w_lines}\n\n"
+            "method\n"
+            "  id_method = 'SUB_OPT'\n"
+            "  coliny_pattern_search\n"
+            f"    max_function_evaluations = {sub_evals}\n"
+            "    initial_delta = 0.25\n"
+            "    threshold_delta = 1.0e-3\n"
         )
     elif mkey == "optpp":
         method_block = (
@@ -235,7 +295,7 @@ def generate_dakota_deck(
     else:
         raise ValueError(
             f"Método Dakota desconhecido: '{method}'. "
-            "Use 'lhs', 'multidim', 'pattern_search', 'moga' ou 'optpp'."
+            "Use 'lhs', 'multidim', 'pattern_search', 'moga', 'pareto_set' ou 'optpp'."
         )
 
     # Bloco de variáveis
@@ -286,12 +346,12 @@ def generate_dakota_deck(
         resp_lines.append(f"  response_functions = {len(spec.responses)}")
         resp_lines.append("  descriptors " + " ".join(f"'{r.name}'" for r in spec.responses))
     else:
-        objs = [r for r in spec.responses if r.kind == "objective"]
-        cons = [r for r in spec.responses if r.kind == "constraint"]
-        if not objs:
-            objs = list(spec.responses[:1])
         resp_lines.append(f"  objective_functions = {len(objs)}")
         resp_lines.append("  sense " + " ".join(f"'{r.sense}'" for r in objs))
+        if len(objs) >= 2 and mkey in ("pattern_search", "optpp"):
+            w_sum = sum(r.weight for r in objs)
+            w_str = " ".join(f"{r.weight / w_sum:.6g}" for r in objs)
+            resp_lines.append(f"  weights = {w_str}")
         if cons:
             resp_lines.append(f"  nonlinear_inequality_constraints = {len(cons)}")
             lbs = [
@@ -315,6 +375,7 @@ def generate_dakota_deck(
     env_block = (
         f"# Deck Dakota gerado automaticamente pelo PySubchannel — estudo: {spec.name}\n"
         "environment\n"
+        f"{env_extra}"
         "  tabular_data\n"
         f"    tabular_data_file = '{tabular_file}'\n"
     )

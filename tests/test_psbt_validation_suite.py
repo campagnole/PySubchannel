@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+from pysubchannel.core.state import FluidTable2D
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PSBT_VAL_ROOT = REPO_ROOT / "validation" / "psbt"
+BASELINE_V020 = PSBT_VAL_ROOT / "results" / "v0.2.0"
+
+
+def test_psbt_reference_dataset_integrity() -> None:
+    """Verifica presença e completude da base experimental PSBT + SUBCHANFLOW salva no repo."""
+    ds_path = PSBT_VAL_ROOT / "data" / "psbt_reference_dataset.json"
+    assert ds_path.is_file(), f"Base de referência ausente: {ds_path}"
+
+    ds = json.loads(ds_path.read_text(encoding="utf-8"))
+    assert ds["meta"]["schema_version"] == 1
+    vol1 = ds["vol1"]
+
+    expected_counts = {
+        "S1": 43,
+        "S2": 43,
+        "S3": 20,
+        "S4": 20,
+        "A1": 59,
+        "B5": 73,
+        "A0": 70,
+        "A2": 76,
+        "A3": 57,
+        "A4": 76,
+        "A8": 93,
+        "A13": 60,
+    }
+    for key, n_exp in expected_counts.items():
+        assert len(vol1[key]) == n_exp, f"Série {key}: esperado {n_exp}, obtido {len(vol1[key])}"
+
+    # A1: 59 testes x 36 subcanais (2.124 termopares)
+    assert all(len(r["t_exp_36"]) == 36 and len(r["t_scf_36"]) == 36 for r in vol1["A1"])
+    # A3: 47 rodadas não recortadas <= 8 MW alinhadas + 10 recortadas > 8 MW
+    a3_non_clipped = [r for r in vol1["A3"] if r.get("q_crit_exp_mw") is not None]
+    assert len(a3_non_clipped) == 47
+    # Transientes B7 (7T) e DNB transiente (Tabela 10)
+    assert set(ds["transient_b7_svg"].keys()) == {"7T_PI", "7T_FR", "7T_DP", "7T_TI"}
+    assert len(ds["transient_dnb_table10"]) == 8
+
+
+def test_psbt_offline_iapws_table_loads() -> None:
+    """Garante que a tabela IAPWS-IF97 comprimida carrega sem CoolProp e cobre toda a faixa PSBT."""
+    npz_path = PSBT_VAL_ROOT / "data" / "iapws_psbt_full.npz"
+    assert npz_path.is_file(), f"Tabela IAPWS comprimida ausente: {npz_path}"
+
+    fluid = FluidTable2D.load_npz(npz_path)
+    assert fluid.p_min <= 4.5e6
+    assert fluid.p_max >= 17.5e6
+    assert fluid.h_min <= 0.30e6
+    assert fluid.h_max >= 2.90e6
+    assert fluid.rho.shape == (66, 261)
+
+
+def test_psbt_v020_frozen_baseline_and_runners() -> None:
+    """Garante integridade da linha de base congelada v0.2.0, gráficos, batch e scripts CLI."""
+    assert (REPO_ROOT / "CHANGELOG.md").is_file()
+    assert (PSBT_VAL_ROOT / "README.md").is_file()
+    assert (PSBT_VAL_ROOT / "run_psbt_validation.bat").is_file()
+    assert (PSBT_VAL_ROOT / "run_psbt_validation.sh").is_file()
+
+    # Scripts Python parseiam sem erros de sintaxe
+    for script in ("run_validation.py", "plot_validation.py"):
+        sp = PSBT_VAL_ROOT / "scripts" / script
+        assert sp.is_file(), f"Script ausente: {sp}"
+        ast.parse(sp.read_text(encoding="utf-8"), filename=str(sp))
+
+    # Linha de base v0.2.0 congelada
+    assert (BASELINE_V020 / "REPORT.md").is_file()
+    assert (BASELINE_V020 / "validation_results.json").is_file()
+    summary = json.loads((BASELINE_V020 / "summary.json").read_text(encoding="utf-8"))
+    assert summary["pysubchannel_version"] == "0.2.0"
+
+    # Conservação de massa (< 1e-12) e energia (< 1e-11) na linha de base v0.2.0
+    cons = summary["conservation"]
+    assert cons["a1_beta006_max_mass_err"] < 1e-12
+    assert cons["a1_beta006_max_energy_err"] < 1e-11
+    assert cons["b5_max_mass_err"] < 1e-12
+    assert cons["b5_max_energy_err"] < 1e-11
+
+    # Todas as 6 figuras (PNG + SVG) presentes na linha de base v0.2.0
+    fig_dir = BASELINE_V020 / "figures"
+    for stem in (
+        "fig1_single_subchannel_void",
+        "fig2_mixing_a1_calibration",
+        "fig3_bundle_b5_void",
+        "fig4_transient_b7_void",
+        "fig5_steady_dnb_chf",
+        "fig6_transient_dnb_and_summary",
+    ):
+        assert (fig_dir / f"{stem}.png").is_file()
+        assert (fig_dir / f"{stem}.svg").is_file()

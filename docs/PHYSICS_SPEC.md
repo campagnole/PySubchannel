@@ -103,6 +103,23 @@ No módulo `performance/` (Anel 2), todos os indicadores escalares para avaliaç
   (Na ausência de referência explícita, adota a razão média $\overline{\text{htc\_grid\_mult}}$ no numerador e $\overline{K}_{\text{tot}} / \overline{K}_{\text{wall}}$ no denominador, reduzindo exatamente a $1.0$ para feixe liso sem grades.)
 - **Margens de Segurança Assinadas (`DesignLimits`):** positivas quando viáveis e negativas quando violadas ($M_{\text{DNBR}} = \text{DNBR}_{\min} - \text{DNBR}_{\text{lim}}$, $M_{T,\text{fuel}} = T_{\text{fuel,lim}} - T_{\text{center,max}}$, $M_{T,\text{clad}} = T_{\text{clad,lim}} - T_{\text{clad,max}}$, $M_{\Delta P} = \Delta P_{\text{lim}} - \Delta P_{\text{core}}$, $M_\alpha = \alpha_{\text{lim}} - \alpha_{\max}$, $M_u = u_{\text{lim}} - u_{\max}$).
 
+### 5.9 Otimização Multi-Objetivo, Frente de Pareto e Indicação do Ótimo (Onda 2)
+No pacote `optimization/` (Anel 3), a otimização multi-objetivo suporta $M \ge 2$ objetivos conflitantes $f_1(\mathbf{x}), \dots, f_M(\mathbf{x})$ (cada qual com sentido `minimize` ou `maximize` e peso $w_k > 0$) sujeitos às restrições de `DesignLimits` e `ResponseSpec(kind="constraint")`:
+- **Forma Canônica de Minimização:**
+  $$\tilde{f}_k(\mathbf{x}) = \begin{cases} -f_k(\mathbf{x}) & \text{se } \text{sense}_k = \text{maximize} \\ +f_k(\mathbf{x}) & \text{se } \text{sense}_k = \text{minimize} \end{cases}$$
+- **Dominância de Pareto com Prioridade de Viabilidade (Deb, 2002):**
+  Entre soluções válidas (`status == "OK"`), a Frente de Pareto $\mathcal{P}$ é extraída preferencialmente do conjunto viável ($\mathcal{F}$, onde todas as margens de projeto e restrições explícitas são satisfeitas; recorrendo a todas as avaliações válidas somente se $\mathcal{F} = \emptyset$). Um ponto $\mathbf{a}$ domina $\mathbf{b}$ ($\mathbf{a} \prec \mathbf{b}$) se e somente se:
+  $$\forall k \in \{1, \dots, M\},\; \tilde{f}_k(\mathbf{a}) \le \tilde{f}_k(\mathbf{b}) + \epsilon \quad \text{e} \quad \exists k,\; \tilde{f}_k(\mathbf{a}) < \tilde{f}_k(\mathbf{b}) - \epsilon$$
+  com $\epsilon = 10^{-12}$. No algoritmo evolutivo nativo NSGA-II, soluções viáveis dominam sempre inviáveis; entre duas inviáveis, vence a de menor violação quadrática normalizada $V(\mathbf{x}) \ge 0$.
+- **Normalização Utopia–Nadir:** sobre a frente não-dominada $\mathcal{P}$, definem-se o ponto **Utopia (Ideal)** $u_k^* = \min_{p \in \mathcal{P}} \tilde{f}_k(p)$ e o ponto **Nadir** $n_k^* = \max_{p \in \mathcal{P}} \tilde{f}_k(p)$, obtendo coordenadas adimensionais invariantes a escala:
+  $$\hat{f}_k(p) = \begin{cases} \dfrac{\tilde{f}_k(p) - u_k^*}{n_k^* - u_k^*} & \text{se } n_k^* - u_k^* > 10^{-12} \\ 0 & \text{caso contrário} \end{cases}, \qquad \bar{w}_k = \frac{w_k}{\sum_{j=1}^{M} w_j}$$
+- **Critérios de Indicação do Ótimo de Compromisso ($p^* \in \mathcal{P}$):**
+  1. **`utopia` (padrão — Compromisso $L_2$ ao Ponto Utopia):** $p^* = \arg\min_{p \in \mathcal{P}} \sqrt{\sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)^2}$.
+  2. **`topsis` (Proximidade Relativa Utopia vs. Nadir):** maximiza $C(p) = D^-(p) / \big(D^+(p) + D^-(p)\big)$, com $D^+(p) = \sqrt{\sum_k \bar{w}_k \hat{f}_k(p)^2}$ e $D^-(p) = \sqrt{\sum_k \bar{w}_k (1 - \hat{f}_k(p))^2}$.
+  3. **`knee` (Joelho da Frente):** maximiza a distância perpendicular ao hiperplano (ou segmento em 2D) que une os pontos âncora extremos de $\mathcal{P}$ no espaço normalizado (reduzindo a `utopia` para $|\mathcal{P}| < 3$).
+  4. **`weighted_sum` (Soma Ponderada Normalizada):** $p^* = \arg\min_{p \in \mathcal{P}} \sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)$.
+- **Indicador de Hipervolume Normalizado ($\text{HV}_{\text{norm}} \in [0, 1]$):** volume dominado por $\mathcal{P}$ no cubo normalizado $[0, 1]^M$ em relação ao ponto de referência nadir $(1, \dots, 1)$ (calculado exatamente em 2D pela soma de retângulos disjuntos e por inclusão-exclusão/amostragem determinística em $M \ge 3$).
+
 ## 6. Modelagem de Grades Espaçadoras (Onda 1)
 
 ### 6.1 Malha Axial Alinhada às Grades

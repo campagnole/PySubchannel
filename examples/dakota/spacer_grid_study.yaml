@@ -1,5 +1,6 @@
 name: spacer_grid_mv_optimization
 warm_start: true
+pareto_selection: utopia
 log_csv: examples/dakota/spacer_study_history.csv
 log_jsonl: examples/dakota/spacer_study_history.jsonl
 
@@ -75,13 +76,15 @@ responses:
     metric: min_dnbr
     kind: objective
     sense: maximize
+    weight: 1.0
+  - name: delta_p_core_pa
+    metric: delta_p_core_pa
+    kind: objective
+    sense: minimize
+    weight: 1.0
   - name: pec_index
     metric: pec_index
     kind: response
-  - name: delta_p_core_pa
-    metric: delta_p_core_pa
-    kind: constraint
-    upper_bound: 120000.0
   - name: max_t_clad_outer_k
     metric: max_t_clad_outer_k
     kind: constraint

@@ -101,8 +101,10 @@
     optEventSource: null,
     optRecords: [],
     optBest: null,
-    optMethod: "lhs",
-    optObjective: "min_dnbr",
+    optPareto: null,
+    optMethod: "nsga2",
+    optObjectives: [],
+    optParetoOnly: false,
     optHitGeometry: null,
     guideTubeSet: new Set(),
     pinMapHover: null,
@@ -173,10 +175,11 @@
 
   const optMethodSel = $("opt-method");
   const optDakotaMethodSel = $("opt-dakota-method");
+  const optParetoSel = $("opt-pareto-selection");
   const optSamplesInp = $("opt-samples");
   const optWorkersInp = $("opt-workers");
-  const optObjectiveSel = $("opt-objective");
-  const optSenseSel = $("opt-sense");
+  const optObjsList = $("opt-objs-list");
+  const optAddObjBtn = $("opt-add-obj-btn");
   const optVarsList = $("opt-vars-list");
   const optAddVarBtn = $("opt-add-var-btn");
   const optRunBtn = $("opt-run-btn");
@@ -185,6 +188,8 @@
   const optExportLinks = $("opt-export-links");
   const optProgressFill = $("opt-progress-fill");
   const optStatusBadge = $("opt-status-badge");
+  const optParetoBanner = $("opt-pareto-banner");
+  const optParetoOnlyChk = $("opt-pareto-only");
   const optBestBadge = $("opt-best-badge");
   const optCanvas = $("opt-canvas");
   const optTooltip = $("opt-tooltip");
@@ -218,6 +223,7 @@
           dakOpt.disabled = true;
         }
       }
+      initOptimizationObjectivesUI();
       initOptimizationVariablesUI();
 
       const iapwsOpt = $("fluid_source").querySelector('option[value="iapws"]');
@@ -884,19 +890,20 @@
     exportVtkBtn.addEventListener("click", exportVtk);
 
     // Aba Otimização & Dakota
+    if (optAddObjBtn) optAddObjBtn.addEventListener("click", () => addOptimizationObjRow());
     if (optAddVarBtn) optAddVarBtn.addEventListener("click", () => addOptimizationVarRow());
     if (optRunBtn) optRunBtn.addEventListener("click", startOptimizationStudy);
     if (optCancelBtn) optCancelBtn.addEventListener("click", cancelOptimizationStudy);
     if (optExportBtn) optExportBtn.addEventListener("click", exportDakotaDeckFromGui);
+    if (optParetoOnlyChk) {
+      optParetoOnlyChk.addEventListener("change", () => {
+        appState.optParetoOnly = optParetoOnlyChk.checked;
+        renderOptTable();
+      });
+    }
     if (optCanvas) {
       optCanvas.addEventListener("mousemove", handleOptMouseMove);
       optCanvas.addEventListener("mouseleave", () => optTooltip && optTooltip.classList.add("hidden"));
-    }
-    if (optObjectiveSel && optSenseSel) {
-      optObjectiveSel.addEventListener("change", () => {
-        const v = optObjectiveSel.value;
-        optSenseSel.value = v === "min_dnbr" || v === "pec_index" ? "maximize" : "minimize";
-      });
     }
 
     // Interações nos canvases
@@ -2334,7 +2341,85 @@
     el.style.top = `${top}px`;
   }
 
-  // ==================== VIEW 5: OTIMIZAÇÃO & DAKOTA ====================
+  // ==================== VIEW 5: OTIMIZAÇÃO & DAKOTA (MULTI-OBJETIVO + PARETO) ====================
+  const OPT_OBJECTIVE_CATALOG = [
+    { metric: "delta_p_core_pa", label: "Queda de Pressão ΔP", unit: "kPa", scale: 1e-3, digits: 2, defaultSense: "minimize" },
+    { metric: "min_dnbr", label: "DNBR Mínimo", unit: "-", scale: 1, digits: 3, defaultSense: "maximize" },
+    { metric: "pumping_power_w", label: "Potência Bombeamento W_pump", unit: "kW", scale: 1e-3, digits: 3, defaultSense: "minimize" },
+    { metric: "pec_index", label: "Índice PEC (Webb)", unit: "-", scale: 1, digits: 4, defaultSense: "maximize" },
+    { metric: "max_t_clad_outer_k", label: "T_clad Máxima", unit: "K", scale: 1, digits: 1, defaultSense: "minimize" },
+    { metric: "max_t_fuel_centerline_k", label: "T_centro UO₂ Máx.", unit: "K", scale: 1, digits: 1, defaultSense: "minimize" },
+    { metric: "f_delta_h", label: "Fator F_ΔH", unit: "-", scale: 1, digits: 3, defaultSense: "minimize" },
+    { metric: "max_void", label: "Fração de Vazio Máx. α", unit: "-", scale: 1, digits: 4, defaultSense: "minimize" },
+    { metric: "thermal_to_pumping_ratio", label: "Razão Térmica Q/W_pump", unit: "-", scale: 1, digits: 1, defaultSense: "maximize" },
+  ];
+
+  function getObjectiveMeta(metric) {
+    return (
+      OPT_OBJECTIVE_CATALOG.find((c) => c.metric === metric) || {
+        metric,
+        label: metric,
+        unit: "",
+        scale: 1,
+        digits: 4,
+        defaultSense: "minimize",
+      }
+    );
+  }
+
+  function formatObjectiveVal(metric, rawVal) {
+    if (rawVal === undefined || rawVal === null || !Number.isFinite(Number(rawVal))) return "—";
+    const meta = getObjectiveMeta(metric);
+    const val = Number(rawVal) * meta.scale;
+    return `${val.toFixed(meta.digits)}${meta.unit && meta.unit !== "-" ? " " + meta.unit : ""}`;
+  }
+
+  function initOptimizationObjectivesUI() {
+    if (!optObjsList) return;
+    optObjsList.innerHTML = "";
+    // Par clássico conflitante PWR: minimizar ΔP (eixo X) × maximizar DNBR (eixo Y)
+    addOptimizationObjRow("delta_p_core_pa", "minimize", 1.0);
+    addOptimizationObjRow("min_dnbr", "maximize", 1.0);
+  }
+
+  function addOptimizationObjRow(defaultMetric = null, defaultSense = null, defaultWeight = 1.0) {
+    if (!optObjsList) return;
+    if (optObjsList.children.length >= 3) return;
+    const used = new Set(
+      Array.from(optObjsList.querySelectorAll(".opt-obj-sel")).map((s) => s.value)
+    );
+    const chosen =
+      OPT_OBJECTIVE_CATALOG.find((c) => c.metric === defaultMetric) ||
+      OPT_OBJECTIVE_CATALOG.find((c) => !used.has(c.metric)) ||
+      OPT_OBJECTIVE_CATALOG[0];
+    const sense = defaultSense || chosen.defaultSense;
+
+    const row = document.createElement("div");
+    row.className = "opt-obj-row";
+    const optsHtml = OPT_OBJECTIVE_CATALOG.map(
+      (c) => `<option value="${c.metric}" ${c.metric === chosen.metric ? "selected" : ""}>${c.label}</option>`
+    ).join("");
+    row.innerHTML = `
+      <select class="opt-obj-sel">${optsHtml}</select>
+      <select class="opt-obj-sense">
+        <option value="maximize" ${sense === "maximize" ? "selected" : ""}>Maximizar ↑</option>
+        <option value="minimize" ${sense === "minimize" ? "selected" : ""}>Minimizar ↓</option>
+      </select>
+      <input class="opt-obj-weight" type="number" min="0.1" max="100" step="0.1" value="${defaultWeight}" title="Peso relativo" />
+      <button type="button" class="btn-mini opt-obj-rm" title="Remover objetivo">×</button>
+    `;
+    const sel = row.querySelector(".opt-obj-sel");
+    const senseSel = row.querySelector(".opt-obj-sense");
+    sel.addEventListener("change", () => {
+      const meta = getObjectiveMeta(sel.value);
+      senseSel.value = meta.defaultSense;
+    });
+    row.querySelector(".opt-obj-rm").addEventListener("click", () => {
+      if (optObjsList.children.length > 1) row.remove();
+    });
+    optObjsList.appendChild(row);
+  }
+
   function initOptimizationVariablesUI() {
     if (!optVarsList || appState.optimizationVariables.length === 0) return;
     optVarsList.innerHTML = "";
@@ -2391,15 +2476,20 @@
       lower: parseFloat(row.querySelector(".opt-var-lo").value),
       upper: parseFloat(row.querySelector(".opt-var-hi").value),
     }));
+    const objectives = Array.from(optObjsList.querySelectorAll(".opt-obj-row")).map((row) => ({
+      metric: row.querySelector(".opt-obj-sel").value,
+      sense: row.querySelector(".opt-obj-sense").value,
+      weight: Math.max(0.01, parseFloat(row.querySelector(".opt-obj-weight").value) || 1.0),
+    }));
     return {
       name: `gui_${presetSelect.value}_study`,
       base_request: collectFormPayload(),
       method: optMethodSel.value,
       dakota_method: optDakotaMethodSel.value,
-      n_samples: parseInt(optSamplesInp.value, 10) || 10,
+      pareto_selection: optParetoSel ? optParetoSel.value : "utopia",
+      n_samples: parseInt(optSamplesInp.value, 10) || 16,
       n_workers: parseInt(optWorkersInp.value, 10) || 1,
-      objective: optObjectiveSel.value,
-      sense: optSenseSel.value,
+      objectives,
       limits: {
         dnbr_min: parseFloat($("opt-lim-dnbr").value) || 1.3,
         delta_p_max_kpa: parseFloat($("opt-lim-dp").value) || 300.0,
@@ -2423,6 +2513,8 @@
     optExportLinks.innerHTML = "";
     appState.optRecords = [];
     appState.optBest = null;
+    appState.optPareto = null;
+    renderOptParetoBanner();
     renderOptTable();
     renderOptChart();
 
@@ -2435,7 +2527,7 @@
     }
 
     appState.optMethod = payload.method;
-    appState.optObjective = payload.objective;
+    appState.optObjectives = payload.objectives;
     optRunBtn.disabled = true;
     optCancelBtn.classList.remove("hidden");
     optProgressFill.style.width = "0%";
@@ -2451,6 +2543,7 @@
       if (!resp.ok) throw new Error(data.error || "Falha ao iniciar estudo.");
 
       appState.optJobId = data.job_id;
+      if (data.objectives) appState.optObjectives = data.objectives;
       const es = new EventSource(`/api/study/stream/${encodeURIComponent(data.job_id)}`);
       appState.optEventSource = es;
 
@@ -2460,20 +2553,26 @@
         if (msg.type === "evaluation") {
           appState.optRecords.push(msg.record);
           if (msg.best) appState.optBest = msg.best;
+          if (msg.pareto) appState.optPareto = msg.pareto;
           const pct = Math.min(100, Math.round((100 * msg.completed) / Math.max(msg.total, 1)));
+          const nFront = msg.pareto ? msg.pareto.n_front : 0;
           optProgressFill.style.width = `${pct}%`;
           optStatusBadge.textContent =
-            `${msg.completed}/${msg.total} · OK:${msg.n_ok} FAIL:${msg.n_fail} Viáveis:${msg.n_feasible}`;
+            `${msg.completed}/${msg.total} · OK:${msg.n_ok} FAIL:${msg.n_fail} Viáveis:${msg.n_feasible} · Pareto:${nFront}`;
+          renderOptParetoBanner();
           renderOptTable();
           renderOptChart();
         } else if (msg.type === "done") {
           if (msg.best) appState.optBest = msg.best;
+          if (msg.pareto) appState.optPareto = msg.pareto;
+          const nFront = msg.pareto ? msg.pareto.n_front : 0;
           optProgressFill.style.width = "100%";
           optStatusBadge.textContent =
-            `Concluído (${msg.status}) · OK:${msg.n_ok} FAIL:${msg.n_fail} Viáveis:${msg.n_feasible} · ${msg.elapsed_s}s`;
+            `Concluído (${msg.status}) · OK:${msg.n_ok} FAIL:${msg.n_fail} Viáveis:${msg.n_feasible} · Pareto:${nFront} · ${msg.elapsed_s}s`;
           optRunBtn.disabled = false;
           optCancelBtn.classList.add("hidden");
           closeOptStream();
+          renderOptParetoBanner();
           renderOptTable();
           renderOptChart();
         } else if (msg.type === "error") {
@@ -2535,19 +2634,71 @@
     }
   }
 
+  function renderOptParetoBanner() {
+    if (!optParetoBanner) return;
+    const p = appState.optPareto;
+    const b = appState.optBest;
+    if (!p || !b || !b.metrics) {
+      optParetoBanner.classList.add("hidden");
+      optParetoBanner.innerHTML = "";
+      return;
+    }
+    const selLabels = {
+      utopia: "Utopia (L₂)",
+      topsis: "TOPSIS",
+      knee: "Joelho",
+      weighted_sum: "Soma Ponderada",
+    };
+    const crit = selLabels[p.selection_method] || p.selection_method;
+    const dist = p.utopia_distances ? p.utopia_distances[b.eval_id] : null;
+    const varsStr = Object.entries(b.variables || {})
+      .map(([k, v]) => `<code>${k}=${Number(v).toPrecision(4)}</code>`)
+      .join(" · ");
+    const objsStr = (p.objectives || [])
+      .map((o) => `<strong>${getObjectiveMeta(o.metric).label}</strong>=${formatObjectiveVal(o.metric, b.metrics[o.metric])}`)
+      .join(" · ");
+    const hvStr =
+      (p.objectives || []).length >= 2
+        ? ` · HV<sub>norm</sub>=<strong>${Number(p.hypervolume_norm || 0).toFixed(3)}</strong>`
+        : "";
+    const fbWarn = p.uses_infeasible_fallback
+      ? ' <span class="badge-warn">(sem ponto 100% viável)</span>'
+      : "";
+    optParetoBanner.innerHTML =
+      `<span class="badge-optimum">★ Ótimo Indicado (#${b.eval_id})</span>` +
+      `<span>Critério: <strong>${crit}</strong>${dist !== null && dist !== undefined ? ` (d<sub>utopia</sub>=${Number(dist).toFixed(3)})` : ""}</span>` +
+      `<span>Frente de Pareto: <strong>${p.n_front} pts</strong>${hvStr}${fbWarn}</span>` +
+      `<span>${objsStr}</span>` +
+      `<span>Vars: ${varsStr}</span>`;
+    optParetoBanner.classList.remove("hidden");
+  }
+
   function renderOptTable() {
     if (!optTbody) return;
-    const bestId = appState.optBest ? appState.optBest.eval_id : null;
+    const pareto = appState.optPareto;
+    const frontIds = new Set(pareto ? pareto.front_eval_ids || [] : []);
+    const bestId = pareto && pareto.recommended_eval_id
+      ? pareto.recommended_eval_id
+      : appState.optBest
+        ? appState.optBest.eval_id
+        : null;
+
     if (optBestBadge) {
       if (appState.optBest && appState.optBest.metrics) {
         const bm = appState.optBest.metrics;
+        const pTxt = pareto ? `Pareto=${pareto.n_front} · ` : "";
         optBestBadge.textContent =
-          `Melhor #${bestId}: DNBR=${(bm.min_dnbr || 0).toFixed(3)} · ΔP=${((bm.delta_p_core_pa || 0) * 1e-3).toFixed(1)} kPa · PEC=${(bm.pec_index || 0).toFixed(3)}`;
+          `${pTxt}★ #${bestId}: DNBR=${(bm.min_dnbr || 0).toFixed(3)} · ΔP=${((bm.delta_p_core_pa || 0) * 1e-3).toFixed(1)} kPa`;
       } else {
         optBestBadge.textContent = "—";
       }
     }
-    optTbody.innerHTML = appState.optRecords
+
+    const rows = appState.optParetoOnly && frontIds.size > 0
+      ? appState.optRecords.filter((r) => frontIds.has(r.eval_id))
+      : appState.optRecords;
+
+    optTbody.innerHTML = rows
       .map((r) => {
         const m = r.metrics || {};
         const vStr = Object.entries(r.variables || {})
@@ -2560,10 +2711,18 @@
             : r.all_constraints_satisfied
               ? '<span class="badge-ok">✓</span>'
               : '<span class="badge-warn">✗</span>';
-        const rowCls = r.eval_id === bestId ? "selected-row" : "";
+        const isOpt = r.eval_id === bestId;
+        const isPareto = frontIds.has(r.eval_id);
+        const paretoCell = isOpt
+          ? '<span class="badge-optimum">★ Ótimo</span>'
+          : isPareto
+            ? '<span class="badge-pareto">Pareto</span>'
+            : "—";
+        const rowCls = isOpt ? "optimum-row" : isPareto ? "pareto-row" : "";
         return `
           <tr class="${rowCls}" title="${r.failure_reason || ""}">
-            <td>#${r.eval_id}${r.eval_id === bestId ? " ★" : ""}</td>
+            <td>#${r.eval_id}</td>
+            <td>${paretoCell}</td>
             <td class="${stCls}">${r.status}</td>
             <td>${feas}</td>
             <td style="text-align:left;font-size:11px">${vStr}</td>
@@ -2577,6 +2736,20 @@
       .join("");
   }
 
+  function drawStarMarker(ctx, cx, cy, spikes, outerR, innerR) {
+    let rot = (Math.PI / 2) * 3;
+    const step = Math.PI / spikes;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - outerR);
+    for (let i = 0; i < spikes; i++) {
+      ctx.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+      rot += step;
+      ctx.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+      rot += step;
+    }
+    ctx.closePath();
+  }
+
   function renderOptChart() {
     if (!optCanvas || optCanvas.offsetParent === null) return;
     const { ctx, w, h } = prepCanvas(optCanvas);
@@ -2588,7 +2761,7 @@
       ctx.font = "13px 'Segoe UI', sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(
-        "Configure as variáveis acima e clique em 'Executar Estudo' para visualizar os resultados em tempo real.",
+        "Configure objetivos e variáveis acima e clique em 'Executar Estudo' para visualizar a Frente de Pareto em tempo real.",
         w * 0.5,
         h * 0.5
       );
@@ -2596,79 +2769,212 @@
       return;
     }
 
-    const pad = { left: 68, right: 24, top: 34, bottom: 48 };
+    const pad = { left: 72, right: 28, top: 44, bottom: 48 };
     const pw = Math.max(80, w - pad.left - pad.right);
     const ph = Math.max(80, h - pad.top - pad.bottom);
 
+    const pareto = appState.optPareto;
+    const objs = (pareto && pareto.objectives && pareto.objectives.length)
+      ? pareto.objectives
+      : appState.optObjectives;
     const varNames = Object.keys(okRecs[0].variables || {});
-    const is1D = appState.optMethod === "sweep_1d" || varNames.length === 1;
-    const objKey = appState.optObjective || "min_dnbr";
+    const isMultiObj = objs.length >= 2 && appState.optMethod !== "sweep_1d";
+    const is1D = !isMultiObj && (appState.optMethod === "sweep_1d" || varNames.length === 1);
+
+    let objX = null;
+    let objY = null;
+    let xLabel = "";
+    let yLabel = "";
+
+    if (isMultiObj) {
+      objX = objs[0];
+      objY = objs[1];
+      const mx = getObjectiveMeta(objX.metric);
+      const my = getObjectiveMeta(objY.metric);
+      const ax = objX.sense === "maximize" ? "↑ max" : "↓ min";
+      const ay = objY.sense === "maximize" ? "↑ max" : "↓ min";
+      xLabel = `${mx.label}${mx.unit && mx.unit !== "-" ? " [" + mx.unit + "]" : ""} (${ax})`;
+      yLabel = `${my.label}${my.unit && my.unit !== "-" ? " [" + my.unit + "]" : ""} (${ay})`;
+    } else {
+      objY = objs[0] || { metric: "min_dnbr", sense: "maximize" };
+      const my = getObjectiveMeta(objY.metric);
+      xLabel = is1D ? varNames[0] : "Queda de Pressão ΔP [kPa]";
+      yLabel = `${my.label}${my.unit && my.unit !== "-" ? " [" + my.unit + "]" : ""}`;
+    }
+
+    const metaX = objX ? getObjectiveMeta(objX.metric) : null;
+    const metaY = getObjectiveMeta(objY.metric);
 
     const pts = okRecs.map((r) => {
       const m = r.metrics;
-      const x = is1D ? Number(r.variables[varNames[0]]) : Number(m.delta_p_core_pa || 0) * 1e-3;
-      const yRaw = Number(m[objKey] ?? m.min_dnbr ?? 0);
-      const y = objKey === "delta_p_core_pa" ? yRaw * 1e-3 : yRaw;
+      const x = isMultiObj
+        ? Number(m[objX.metric] ?? 0) * metaX.scale
+        : is1D
+          ? Number(r.variables[varNames[0]])
+          : Number(m.delta_p_core_pa || 0) * 1e-3;
+      const y = Number(m[objY.metric] ?? m.min_dnbr ?? 0) * metaY.scale;
       return { x, y, rec: r };
     });
     if (is1D) pts.sort((a, b) => a.x - b.x);
 
-    let xmin = Math.min(...pts.map((p) => p.x));
-    let xmax = Math.max(...pts.map((p) => p.x));
-    let ymin = Math.min(...pts.map((p) => p.y));
-    let ymax = Math.max(...pts.map((p) => p.y));
+    const frontIds = new Set(pareto ? pareto.front_eval_ids || [] : []);
+    const bestId = pareto && pareto.recommended_eval_id
+      ? pareto.recommended_eval_id
+      : appState.optBest
+        ? appState.optBest.eval_id
+        : null;
+
+    // Inclui ponto Utopia na escala do gráfico multi-objetivo
+    let utopiaPt = null;
+    if (isMultiObj && pareto && pareto.utopia_point && pareto.n_front >= 2) {
+      const uxRaw = pareto.utopia_point[objX.name || objX.metric];
+      const uyRaw = pareto.utopia_point[objY.name || objY.metric];
+      if (Number.isFinite(uxRaw) && Number.isFinite(uyRaw)) {
+        utopiaPt = { x: uxRaw * metaX.scale, y: uyRaw * metaY.scale };
+      }
+    }
+
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    if (utopiaPt) {
+      xs.push(utopiaPt.x);
+      ys.push(utopiaPt.y);
+    }
+    let xmin = Math.min(...xs);
+    let xmax = Math.max(...xs);
+    let ymin = Math.min(...ys);
+    let ymax = Math.max(...ys);
     if (xmax - xmin < 1e-9) { xmin -= 0.5; xmax += 0.5; }
     if (ymax - ymin < 1e-9) { ymin -= 0.5; ymax += 0.5; }
-    const xPad = 0.08 * (xmax - xmin);
-    const yPad = 0.10 * (ymax - ymin);
+    const xPad = 0.09 * (xmax - xmin);
+    const yPad = 0.11 * (ymax - ymin);
     xmin -= xPad; xmax += xPad; ymin -= yPad; ymax += yPad;
 
     const x2px = (v) => pad.left + ((v - xmin) / (xmax - xmin)) * pw;
     const y2px = (v) => pad.top + ph - ((v - ymin) / (ymax - ymin)) * ph;
 
-    const xLabel = is1D ? varNames[0] : "Queda de Pressão ΔP [kPa]";
-    const yLabel = objKey === "delta_p_core_pa" ? "ΔP [kPa]" : objKey;
-    drawCartesianAxes(ctx, { pad, pw, ph, xmin, xmax, ymin, ymax, xLabel, yLabel, yDigits: 3 });
+    drawCartesianAxes(ctx, { pad, pw, ph, xmin, xmax, ymin, ymax, xLabel, yLabel, yDigits: metaY.digits });
 
+    // 1. Linha de curva 1D ou Polilinha da Frente de Pareto (2D+)
     if (is1D && pts.length > 1) {
       ctx.strokeStyle = "#1d4ed8";
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       pts.forEach((p, idx) => {
-        const px = x2px(p.x);
-        const py = y2px(p.y);
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+        if (idx === 0) ctx.moveTo(x2px(p.x), y2px(p.y));
+        else ctx.lineTo(x2px(p.x), y2px(p.y));
       });
+      ctx.stroke();
+    } else if (isMultiObj && frontIds.size >= 2) {
+      const paretoPts = pts.filter((p) => frontIds.has(p.rec.eval_id));
+      paretoPts.sort((a, b) => a.x - b.x || a.y - b.y);
+      ctx.save();
+      ctx.strokeStyle = "#2563eb";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      paretoPts.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(x2px(p.x), y2px(p.y));
+        else ctx.lineTo(x2px(p.x), y2px(p.y));
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Pontos dominados (fundo)
+    for (const p of pts) {
+      if (frontIds.has(p.rec.eval_id) || p.rec.eval_id === bestId) continue;
+      ctx.fillStyle = p.rec.all_constraints_satisfied
+        ? "rgba(16, 185, 129, 0.52)"
+        : "rgba(217, 119, 6, 0.55)";
+      ctx.beginPath();
+      ctx.arc(x2px(p.x), y2px(p.y), 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Pontos da Frente de Pareto (exceto ótimo indicado que ganha estrela)
+    for (const p of pts) {
+      if (!frontIds.has(p.rec.eval_id) || p.rec.eval_id === bestId) continue;
+      const px = x2px(p.x);
+      const py = y2px(p.y);
+      ctx.fillStyle = "#2563eb";
+      ctx.beginPath();
+      ctx.arc(px, py, 5.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.6;
       ctx.stroke();
     }
 
-    const bestId = appState.optBest ? appState.optBest.eval_id : null;
-    for (const p of pts) {
-      const px = x2px(p.x);
-      const py = y2px(p.y);
-      const isBest = p.rec.eval_id === bestId;
-      ctx.fillStyle = p.rec.all_constraints_satisfied ? "#059669" : "#d97706";
-      ctx.beginPath();
-      ctx.arc(px, py, isBest ? 6.5 : 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      if (isBest) {
-        ctx.strokeStyle = "#1d4ed8";
-        ctx.lineWidth = 2.2;
+    // 4. Ponto Utopia + linha tracejada até o Ótimo Indicado
+    const bestPt = pts.find((p) => p.rec.eval_id === bestId) || null;
+    if (utopiaPt) {
+      const ux = x2px(utopiaPt.x);
+      const uy = y2px(utopiaPt.y);
+      if (bestPt) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(124, 58, 237, 0.65)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ux, uy);
+        ctx.lineTo(x2px(bestPt.x), y2px(bestPt.y));
         ctx.stroke();
+        ctx.restore();
       }
+      // Losango roxo (Utopia)
+      ctx.save();
+      ctx.fillStyle = "#7c3aed";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(ux, uy - 7);
+      ctx.lineTo(ux + 7, uy);
+      ctx.lineTo(ux, uy + 7);
+      ctx.lineTo(ux - 7, uy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#5b21b6";
+      ctx.font = "700 10.5px 'Segoe UI', sans-serif";
+      ctx.textAlign = ux > pad.left + pw * 0.7 ? "right" : "left";
+      ctx.fillText("Utopia", ux + (ux > pad.left + pw * 0.7 ? -10 : 10), uy + 4);
+      ctx.restore();
     }
 
+    // 5. Estrela do Ótimo Indicado
+    if (bestPt) {
+      const bx = x2px(bestPt.x);
+      const by = y2px(bestPt.y);
+      ctx.save();
+      drawStarMarker(ctx, bx, by, 5, 10.5, 4.8);
+      ctx.fillStyle = "#e11d48";
+      ctx.fill();
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+      ctx.fillStyle = "#9f1239";
+      ctx.font = "700 11px 'Segoe UI', sans-serif";
+      ctx.textAlign = bx > pad.left + pw * 0.72 ? "right" : "left";
+      ctx.fillText(
+        `★ #${bestPt.rec.eval_id}`,
+        bx + (bx > pad.left + pw * 0.72 ? -13 : 13),
+        by - 4
+      );
+      ctx.restore();
+    }
+
+    // Título e legenda compacta
     ctx.fillStyle = "#1e293b";
     ctx.font = "600 12px 'Segoe UI', sans-serif";
     ctx.textAlign = "left";
-    ctx.fillText(
-      is1D ? `Varredura 1D: ${yLabel} × ${xLabel}` : `Trade-off: ${yLabel} × ΔP [kPa] (verde=viável, âmbar=violado, anel azul=melhor)`,
-      pad.left,
-      20
-    );
+    const title = isMultiObj
+      ? `Frente de Pareto (${frontIds.size} pts${pareto ? " · HV=" + Number(pareto.hypervolume_norm || 0).toFixed(3) : ""}) — Azul=Pareto · ★=Ótimo Indicado · ◆=Utopia`
+      : is1D
+        ? `Varredura 1D: ${yLabel} × ${xLabel}`
+        : `Trade-off: ${yLabel} × ΔP [kPa] (★ = melhor candidato)`;
+    ctx.fillText(title, pad.left, 22);
 
-    appState.optHitGeometry = { pts, x2px, y2px, xLabel, yLabel };
+    appState.optHitGeometry = { pts, x2px, y2px, xLabel, yLabel, frontIds, bestId };
   }
 
   function handleOptMouseMove(ev) {
@@ -2693,14 +2999,25 @@
       return;
     }
     const r = best.rec;
+    const p = appState.optPareto;
+    const isOpt = r.eval_id === hit.bestId;
+    const isPar = hit.frontIds && hit.frontIds.has(r.eval_id);
+    const pTag = isOpt
+      ? " · <strong>★ ÓTIMO INDICADO</strong>"
+      : isPar
+        ? " · <strong>Frente de Pareto</strong>"
+        : "";
+    const dU = p && p.utopia_distances && p.utopia_distances[r.eval_id] !== undefined
+      ? `<br>d<sub>utopia</sub> = <strong>${Number(p.utopia_distances[r.eval_id]).toFixed(4)}</strong>`
+      : "";
     const varsHtml = Object.entries(r.variables)
       .map(([k, v]) => `${k} = ${Number(v).toPrecision(4)}`)
       .join("<br>");
     const html =
-      `<strong>Avaliação #${r.eval_id}</strong> (${r.all_constraints_satisfied ? "Viável ✓" : "Restrição violada"})<br>` +
+      `<strong>Avaliação #${r.eval_id}</strong> (${r.all_constraints_satisfied ? "Viável ✓" : "Restrição violada"})${pTag}<br>` +
       `${varsHtml}<br>` +
       `${hit.xLabel}: <strong>${best.x.toFixed(3)}</strong><br>` +
-      `${hit.yLabel}: <strong>${best.y.toFixed(4)}</strong>`;
+      `${hit.yLabel}: <strong>${best.y.toFixed(4)}</strong>${dU}`;
     placeTooltip(optTooltip, mx, my, rect.width, rect.height, html);
   }
 

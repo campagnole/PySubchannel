@@ -530,48 +530,41 @@
               <div class="field">
                 <label for="opt-method">Método de Execução</label>
                 <select id="opt-method">
+                  <option value="nsga2" selected>Multi-Objetivo (NSGA-II)</option>
+                  <option value="lhs">Amostragem LHS (+ Pareto)</option>
+                  <option value="grid_2d">Grade 2D (+ Pareto)</option>
                   <option value="sweep_1d">Varredura 1D</option>
-                  <option value="grid_2d">Grade 2D</option>
-                  <option value="lhs" selected>Amostragem LHS</option>
-                  <option value="scipy_opt">Otimização (SciPy)</option>
+                  <option value="scipy_opt">Otimização Escalar (SciPy)</option>
                   <option value="dakota_external">Dakota (binário externo)</option>
                 </select>
               </div>
               <div class="field">
                 <label for="opt-dakota-method">Deck Dakota (.in)</label>
                 <select id="opt-dakota-method">
+                  <option value="moga" selected>moga (Multi-Objetivo / Pareto)</option>
+                  <option value="pareto_set">pareto_set (Pesos Pareto)</option>
                   <option value="lhs">sampling (LHS)</option>
                   <option value="pattern_search">coliny_pattern_search</option>
-                  <option value="moga">moga (Multi-Objetivo)</option>
                   <option value="multidim">multidim_parameter_study</option>
                   <option value="optpp">optpp_q_newton</option>
                 </select>
               </div>
               <div class="field">
+                <label for="opt-pareto-selection">Critério Ótimo Indicado</label>
+                <select id="opt-pareto-selection">
+                  <option value="utopia" selected>Utopia (Compromisso L₂)</option>
+                  <option value="topsis">TOPSIS (Utopia vs. Nadir)</option>
+                  <option value="knee">Joelho da Frente (Curvatura)</option>
+                  <option value="weighted_sum">Soma Ponderada</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="opt-samples">Amostras / Máx. Aval.</label>
-                <input id="opt-samples" type="number" min="2" max="200" step="1" value="10" />
+                <input id="opt-samples" type="number" min="4" max="200" step="1" value="16" />
               </div>
               <div class="field">
                 <label for="opt-workers">Workers</label>
                 <input id="opt-workers" type="number" min="1" max="8" step="1" value="1" />
-              </div>
-              <div class="field">
-                <label for="opt-objective">Objetivo Primário</label>
-                <select id="opt-objective">
-                  <option value="min_dnbr">DNBR Mínimo</option>
-                  <option value="pec_index">Índice PEC (Webb)</option>
-                  <option value="delta_p_core_pa">Queda de Pressão ΔP [Pa]</option>
-                  <option value="pumping_power_w">Potência Bombeamento [W]</option>
-                  <option value="max_t_clad_outer_k">T_clad Máxima [K]</option>
-                  <option value="max_t_fuel_centerline_k">T_centro UO₂ Máx. [K]</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="opt-sense">Sentido</label>
-                <select id="opt-sense">
-                  <option value="maximize">Maximizar</option>
-                  <option value="minimize">Minimizar</option>
-                </select>
               </div>
               <div class="field">
                 <label for="opt-lim-dnbr">Limite DNBR mín.</label>
@@ -587,24 +580,37 @@
               </div>
             </div>
 
-            <div class="opt-vars-header">
-              <strong>Variáveis Parametrizadas (1–3)</strong>
-              <div class="opt-actions-inline">
-                <button type="button" id="opt-add-var-btn" class="btn-mini">+ Variável</button>
-                <button type="button" id="opt-run-btn" class="btn-secondary btn-run-opt">Executar Estudo</button>
-                <button type="button" id="opt-cancel-btn" class="btn-secondary hidden">Cancelar</button>
-                <button type="button" id="opt-export-btn" class="btn-secondary">Exportar Deck Dakota (.yaml + .in)</button>
+            <div class="opt-config-split">
+              <div class="opt-subpanel">
+                <div class="opt-vars-header">
+                  <strong>Objetivos (1–3 — Frente de Pareto)</strong>
+                  <button type="button" id="opt-add-obj-btn" class="btn-mini">+ Objetivo</button>
+                </div>
+                <div id="opt-objs-list" class="opt-vars-list"></div>
+              </div>
+              <div class="opt-subpanel">
+                <div class="opt-vars-header">
+                  <strong>Variáveis Parametrizadas (1–3)</strong>
+                  <button type="button" id="opt-add-var-btn" class="btn-mini">+ Variável</button>
+                </div>
+                <div id="opt-vars-list" class="opt-vars-list"></div>
               </div>
             </div>
-            <div id="opt-vars-list" class="opt-vars-list"></div>
 
             <div class="opt-progress-row">
+              <div class="opt-actions-inline">
+                <button type="button" id="opt-run-btn" class="btn-secondary btn-run-opt">Executar Estudo</button>
+                <button type="button" id="opt-cancel-btn" class="btn-secondary hidden">Cancelar</button>
+                <button type="button" id="opt-export-btn" class="btn-secondary">Exportar Dakota (.yaml + .in + Pareto)</button>
+              </div>
               <div class="opt-progress-bar-wrap">
                 <div id="opt-progress-fill" class="opt-progress-fill" style="width: 0%"></div>
               </div>
               <span id="opt-status-badge" class="mono-badge">Pronto (0/0)</span>
               <div id="opt-export-links" class="vtk-links hidden"></div>
             </div>
+
+            <div id="opt-pareto-banner" class="opt-pareto-banner hidden"></div>
           </div>
 
           <div class="opt-results-layout">
@@ -614,14 +620,21 @@
             </div>
             <div class="data-card opt-table-card">
               <div class="table-header-row">
-                <h3>Avaliações (Tempo Real)</h3>
-                <span id="opt-best-badge" class="mono-badge">—</span>
+                <h3>Avaliações &amp; Frente de Pareto</h3>
+                <div class="opt-table-controls">
+                  <label class="ctrl-check">
+                    <input id="opt-pareto-only" type="checkbox" />
+                    <span>Apenas Pareto</span>
+                  </label>
+                  <span id="opt-best-badge" class="mono-badge">—</span>
+                </div>
               </div>
               <div class="table-scroll">
                 <table class="data-table">
                   <thead>
                     <tr>
                       <th>#</th>
+                      <th>Pareto</th>
                       <th>Status</th>
                       <th>Viável</th>
                       <th>Variáveis</th>

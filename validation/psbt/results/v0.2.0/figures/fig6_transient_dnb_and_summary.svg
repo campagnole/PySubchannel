@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1420" height="640" viewBox="0 0 1420 640" style="font-family:'Segoe UI', Arial, Helvetica, sans-serif;background:#FFFFFF">
+
+<rect x="0" y="0" width="1420" height="640" fill="#FFFFFF"/>
+<text x="710.00" y="30.00" text-anchor="middle" font-size="19" font-weight="700" fill="#0F172A">Seção 3.6 &amp; Síntese Global — DNB Transiente (Tabela 10), Queda de Pressão (Ex. I-4) e Comparativo Geral</text>
+<text x="710.00" y="51.00" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569">Comparação direta entre PSBT Experimental, SUBCHANFLOW (Imke &amp; Sanchez, 2012) e PySubchannel (estado atual)</text>
+<rect x="80.00" y="120.00" width="640.00" height="425.00" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<line x1="75.50" y1="545.00" x2="80.00" y2="545.00" stroke="#475569" stroke-width="1.0"/>
+<text x="71.50" y="549.00" text-anchor="end" font-size="11" fill="#334155">0,0</text>
+<line x1="80.00" y1="450.56" x2="720.00" y2="450.56" stroke="#E5E7EB" stroke-width="0.9"/>
+<line x1="75.50" y1="450.56" x2="80.00" y2="450.56" stroke="#475569" stroke-width="1.0"/>
+<text x="71.50" y="454.56" text-anchor="end" font-size="11" fill="#334155">1,0</text>
+<line x1="80.00" y1="356.11" x2="720.00" y2="356.11" stroke="#E5E7EB" stroke-width="0.9"/>
+<line x1="75.50" y1="356.11" x2="80.00" y2="356.11" stroke="#475569" stroke-width="1.0"/>
+<text x="71.50" y="360.11" text-anchor="end" font-size="11" fill="#334155">2,0</text>
+<line x1="80.00" y1="261.67" x2="720.00" y2="261.67" stroke="#E5E7EB" stroke-width="0.9"/>
+<line x1="75.50" y1="261.67" x2="80.00" y2="261.67" stroke="#475569" stroke-width="1.0"/>
+<text x="71.50" y="265.67" text-anchor="end" font-size="11" fill="#334155">3,0</text>
+<line x1="80.00" y1="167.22" x2="720.00" y2="167.22" stroke="#E5E7EB" stroke-width="0.9"/>
+<line x1="75.50" y1="167.22" x2="80.00" y2="167.22" stroke="#475569" stroke-width="1.0"/>
+<text x="71.50" y="171.22" text-anchor="end" font-size="11" fill="#334155">4,0</text>
+<text x="400.00" y="109.00" text-anchor="middle" font-size="14" font-weight="700" fill="#0F172A">(a) DNB Transiente — Séries 11T (A4) e 12T (A8) (Tabela 10)</text>
+<text x="36.0" y="332.5" transform="rotate(-90 36.0 332.5)" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">Potência Crítica no DNB [MW]</text>
+<line x1="400.00" y1="120.00" x2="400.00" y2="545.00" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="4,3"/>
+<text x="240.00" y="138.00" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">Conjunto A4 (Série 11T — Típico)</text>
+<text x="560.00" y="138.00" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">Conjunto A8 (Série 12T — Tubo Guia)</text>
+<rect x="90.50" y="185.17" width="18.00" height="359.83" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="99.50" y="181.17" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">107s</text>
+<rect x="111.00" y="199.33" width="18.00" height="345.67" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="120.00" y="195.33" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">102s</text>
+<rect x="131.50" y="204.72" width="18.00" height="340.28" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="140.50" y="200.72" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">100s</text>
+<text x="120.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A4-PI</text>
+<text x="120.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">-5,4%</text>
+<rect x="170.50" y="308.89" width="18.00" height="236.11" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="179.50" y="304.89" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">53s</text>
+<rect x="191.00" y="308.89" width="18.00" height="236.11" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="200.00" y="304.89" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">52s</text>
+<rect x="211.50" y="309.83" width="18.00" height="235.17" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="220.50" y="305.83" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">48s</text>
+<text x="200.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A4-FR</text>
+<text x="200.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">-0,4%</text>
+<rect x="250.50" y="205.94" width="18.00" height="339.06" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="259.50" y="201.94" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">89s</text>
+<rect x="271.00" y="223.89" width="18.00" height="321.11" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="280.00" y="219.89" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">83s</text>
+<rect x="291.50" y="220.77" width="18.00" height="324.23" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="300.50" y="216.77" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">83s</text>
+<text x="280.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A4-DP</text>
+<text x="280.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">-4,4%</text>
+<rect x="330.50" y="246.56" width="18.00" height="298.44" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="339.50" y="242.56" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">141s</text>
+<rect x="351.00" y="247.50" width="18.00" height="297.50" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="360.00" y="243.50" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">141s</text>
+<rect x="371.50" y="263.93" width="18.00" height="281.07" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="380.50" y="259.93" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">129s</text>
+<text x="360.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A4-TI</text>
+<text x="360.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">-5,8%</text>
+<rect x="410.50" y="185.17" width="18.00" height="359.83" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="419.50" y="181.17" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">87s</text>
+<rect x="431.00" y="177.61" width="18.00" height="367.39" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="440.00" y="173.61" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">90s</text>
+<rect x="451.50" y="190.93" width="18.00" height="354.07" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="460.50" y="186.93" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">85s</text>
+<text x="440.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A8-PI</text>
+<text x="440.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">-1,6%</text>
+<rect x="490.50" y="310.78" width="18.00" height="234.22" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="499.50" y="306.78" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">55s</text>
+<rect x="511.00" y="309.83" width="18.00" height="235.17" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="520.00" y="305.83" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">52s</text>
+<rect x="531.50" y="309.83" width="18.00" height="235.17" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="540.50" y="305.83" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">51s</text>
+<text x="520.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A8-FR</text>
+<text x="520.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">+0,4%</text>
+<rect x="570.50" y="226.72" width="18.00" height="318.28" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="579.50" y="222.72" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">144s</text>
+<rect x="591.00" y="226.72" width="18.00" height="318.28" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="600.00" y="222.72" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">144s</text>
+<rect x="611.50" y="217.66" width="18.00" height="327.34" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="620.50" y="213.66" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">149s</text>
+<text x="600.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A8-DP</text>
+<text x="600.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">+2,8%</text>
+<rect x="650.50" y="240.89" width="18.00" height="304.11" rx="2" fill="#334155" fill-opacity="0.92"/>
+<text x="659.50" y="236.89" text-anchor="middle" font-size="8.6" font-weight="600" fill="#334155">129s</text>
+<rect x="671.00" y="236.17" width="18.00" height="308.83" rx="2" fill="#EA580C" fill-opacity="0.92"/>
+<text x="680.00" y="232.17" text-anchor="middle" font-size="8.6" font-weight="600" fill="#EA580C">135s</text>
+<rect x="691.50" y="245.80" width="18.00" height="299.20" rx="2" fill="#1D4ED8" fill-opacity="0.92"/>
+<text x="700.50" y="241.80" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1D4ED8">126s</text>
+<text x="680.00" y="562.00" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0F172A">A8-TI</text>
+<text x="680.00" y="577.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">-1,6%</text>
+<text x="400.00" y="595.00" text-anchor="middle" font-size="10.2" fill="#475569">Caso Transiente (rótulo no topo das barras = tempo de DNB [s]; abaixo = desvio relativo de potência PySub vs. Exp)</text>
+<rect x="98.00" y="148.00" width="12.00" height="10.00" rx="2" fill="#334155"/>
+<text x="114.00" y="157.00" font-size="10.4" font-weight="600" fill="#334155">PSBT Experimental</text>
+<rect x="240.00" y="148.00" width="12.00" height="10.00" rx="2" fill="#EA580C"/>
+<text x="256.00" y="157.00" font-size="10.4" font-weight="600" fill="#EA580C">SUBCHANFLOW (Trans./EPRI)</text>
+<rect x="436.00" y="148.00" width="12.00" height="10.00" rx="2" fill="#1D4ED8"/>
+<text x="452.00" y="157.00" font-size="10.4" font-weight="600" fill="#1D4ED8">PySubchannel (QS/W-3)</text>
+<rect x="805.00" y="118.00" width="565.00" height="126.00" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="1087.50" y="107.00" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0F172A">(b) Queda de Pressão — Exercício I-4 (7T-PI, t = 0 s)</text>
+<line x1="1003.00" y1="128.00" x2="1003.00" y2="222.00" stroke="#E5E7EB" stroke-width="0.9"/>
+<text x="1003.00" y="237.00" text-anchor="middle" font-size="10.2" fill="#475569">0,0</text>
+<line x1="1069.67" y1="128.00" x2="1069.67" y2="222.00" stroke="#E5E7EB" stroke-width="0.9"/>
+<text x="1069.67" y="237.00" text-anchor="middle" font-size="10.2" fill="#475569">0,5</text>
+<line x1="1136.33" y1="128.00" x2="1136.33" y2="222.00" stroke="#E5E7EB" stroke-width="0.9"/>
+<text x="1136.33" y="237.00" text-anchor="middle" font-size="10.2" fill="#475569">1,0</text>
+<line x1="1203.00" y1="128.00" x2="1203.00" y2="222.00" stroke="#E5E7EB" stroke-width="0.9"/>
+<text x="1203.00" y="237.00" text-anchor="middle" font-size="10.2" fill="#475569">1,5</text>
+<line x1="1269.67" y1="128.00" x2="1269.67" y2="222.00" stroke="#E5E7EB" stroke-width="0.9"/>
+<text x="1269.67" y="237.00" text-anchor="middle" font-size="10.2" fill="#475569">2,0</text>
+<text x="1163.00" y="259.00" text-anchor="middle" font-size="10.4" font-weight="600" fill="#334155">Queda de Pressão Total ΔP [kg/cm²]</text>
+<text x="995.00" y="149.00" text-anchor="end" font-size="10.6" font-weight="600" fill="#334155">Referência OECD/PSBT</text>
+<rect x="1003.00" y="136.00" width="213.33" height="18.00" rx="3" fill="#334155" fill-opacity="0.90"/>
+<text x="1222.33" y="149.00" font-size="10.4" font-weight="700" fill="#334155">1,60 (Ref,)</text>
+<text x="995.00" y="178.00" text-anchor="end" font-size="10.6" font-weight="600" fill="#1D4ED8">PySubchannel (MSH + McAdams)</text>
+<rect x="1003.00" y="165.00" width="219.99" height="18.00" rx="3" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1228.99" y="178.00" font-size="10.4" font-weight="700" fill="#1D4ED8">1,65 (+3,1%)</text>
+<text x="995.00" y="207.00" text-anchor="end" font-size="10.6" font-weight="600" fill="#EA580C">SUBCHANFLOW (Armand + Blasius)</text>
+<rect x="1003.00" y="194.00" width="269.33" height="18.00" rx="3" fill="#EA580C" fill-opacity="0.90"/>
+<text x="1278.33" y="207.00" font-size="10.4" font-weight="700" fill="#EA580C">2,02 (+26,3%)</text>
+<rect x="805.00" y="312.00" width="565.00" height="233.00" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="1087.50" y="301.00" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0F172A">(c) Painel Comparativo Global de Métricas (RMSE)</text>
+<text x="975.00" y="343.00" text-anchor="end" font-size="10.4" font-weight="600" fill="#0F172A">3.1 Subcanais S1–S4 (α)</text>
+<rect x="983.00" y="328.00" width="199.33" height="11.50" rx="2" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1187.33" y="337.50" font-size="9.6" font-weight="700" fill="#1D4ED8">0,075</text>
+<rect x="983.00" y="341.50" width="132.67" height="11.50" rx="2" fill="#EA580C" fill-opacity="0.88"/>
+<text x="1120.67" y="351.00" font-size="9.6" font-weight="700" fill="#EA580C">0,050</text>
+<text x="975.00" y="379.00" text-anchor="end" font-size="10.4" font-weight="600" fill="#0F172A">3.2 Mistura A1 (T [°C])</text>
+<rect x="983.00" y="364.00" width="184.80" height="11.50" rx="2" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1172.80" y="373.50" font-size="9.6" font-weight="700" fill="#1D4ED8">4,62 °C</text>
+<rect x="983.00" y="377.50" width="193.56" height="11.50" rx="2" fill="#EA580C" fill-opacity="0.88"/>
+<text x="1181.56" y="387.00" font-size="9.6" font-weight="700" fill="#EA580C">4,84 °C</text>
+<text x="975.00" y="415.00" text-anchor="end" font-size="10.4" font-weight="600" fill="#0F172A">3.3 Feixe B5 (α)</text>
+<rect x="983.00" y="400.00" width="196.05" height="11.50" rx="2" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1184.05" y="409.50" font-size="9.6" font-weight="700" fill="#1D4ED8">0,061</text>
+<rect x="983.00" y="413.50" width="151.25" height="11.50" rx="2" fill="#EA580C" fill-opacity="0.88"/>
+<text x="1139.25" y="423.00" font-size="9.6" font-weight="700" fill="#EA580C">0,047</text>
+<text x="975.00" y="451.00" text-anchor="end" font-size="10.4" font-weight="600" fill="#0F172A">3.4 Transiente 7T (α)</text>
+<rect x="983.00" y="436.00" width="173.39" height="11.50" rx="2" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1161.39" y="445.50" font-size="9.6" font-weight="700" fill="#1D4ED8">0,054</text>
+<rect x="983.00" y="449.50" width="138.05" height="11.50" rx="2" fill="#EA580C" fill-opacity="0.88"/>
+<text x="1126.05" y="459.00" font-size="9.6" font-weight="700" fill="#EA580C">0,043</text>
+<text x="975.00" y="487.00" text-anchor="end" font-size="10.4" font-weight="600" fill="#0F172A">3.5 DNB Estac. P≥6,9 (%)</text>
+<rect x="983.00" y="472.00" width="216.01" height="11.50" rx="2" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1204.01" y="481.50" font-size="9.6" font-weight="700" fill="#1D4ED8">14,9%</text>
+<rect x="983.00" y="485.50" width="129.42" height="11.50" rx="2" fill="#EA580C" fill-opacity="0.88"/>
+<text x="1117.42" y="495.00" font-size="9.6" font-weight="700" fill="#EA580C">8,9%</text>
+<text x="975.00" y="523.00" text-anchor="end" font-size="10.4" font-weight="600" fill="#0F172A">3.6 DNB Trans. Q_crit (%)</text>
+<rect x="983.00" y="508.00" width="110.94" height="11.50" rx="2" fill="#1D4ED8" fill-opacity="0.90"/>
+<text x="1098.94" y="517.50" font-size="9.6" font-weight="700" fill="#1D4ED8">3,5%</text>
+<rect x="983.00" y="521.50" width="80.47" height="11.50" rx="2" fill="#EA580C" fill-opacity="0.88"/>
+<text x="1068.47" y="531.00" font-size="9.6" font-weight="700" fill="#EA580C">2,5%</text>
+<rect x="1248.00" y="501.00" width="112.00" height="36.00" rx="4" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="0.9"/>
+<rect x="1256.00" y="509.00" width="10.00" height="9.00" rx="2" fill="#1D4ED8"/>
+<text x="1271.00" y="517.00" font-size="9.8" font-weight="700" fill="#1D4ED8">PySubchannel</text>
+<rect x="1256.00" y="524.00" width="10.00" height="9.00" rx="2" fill="#EA580C"/>
+<text x="1271.00" y="532.00" font-size="9.8" font-weight="700" fill="#EA580C">SUBCHANFLOW</text>
+</svg>
