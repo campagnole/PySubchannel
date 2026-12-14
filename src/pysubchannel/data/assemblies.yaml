@@ -1,0 +1,167 @@
+# Banco de Dados Modular de Elementos Combustiveis e Feixes Experimentais — PySubchannel
+# Todas as dimensoes em unidades SI (metros).
+schema_version: 1
+
+assemblies:
+  westinghouse_17x17:
+    description: "Elemento combustivel padrao Westinghouse 17x17 (VERA/BEAVRS: 264 varetas + 25 tubos)"
+    citation: "VERA Core Physics Benchmark Progression Problem Specifications (CASL-U-2012-0131); BEAVRS Rev. 2."
+    n_rods: 17
+    pitch: 12.60e-3
+    rod_diameter: 9.50e-3
+    guide_tube_diameter: 12.24e-3
+    height: 3.66
+    boundary_condition: wall
+    fuel_rod_preset: westinghouse_17x17
+    default_grid_bank: westinghouse_17x17
+    guide_tube_positions:
+      - [2, 5]
+      - [2, 8]
+      - [2, 11]
+      - [3, 3]
+      - [3, 13]
+      - [5, 2]
+      - [5, 5]
+      - [5, 8]
+      - [5, 11]
+      - [5, 14]
+      - [8, 2]
+      - [8, 5]
+      - [8, 8]
+      - [8, 11]
+      - [8, 14]
+      - [11, 2]
+      - [11, 5]
+      - [11, 8]
+      - [11, 11]
+      - [11, 14]
+      - [13, 3]
+      - [13, 13]
+      - [14, 5]
+      - [14, 8]
+      - [14, 11]
+
+  kwu_16x16:
+    description: "Elemento combustivel padrao Siemens/KWU 16x16-20 (Angra 2 / A2: 236 varetas + 20 tubos)"
+    citation: "Siemens/KWU Konvoi 16x16-20 (Angra 2 FSAR); Faria, E. F. & Sadde, L. M. (2011), INAC 2011, Tabela 1."
+    n_rods: 16
+    pitch: 14.30e-3
+    rod_diameter: 10.75e-3
+    guide_tube_diameter: 13.70e-3
+    height: 3.90
+    boundary_condition: wall
+    fuel_rod_preset: kwu_16x16
+    default_grid_bank: kwu_16x16
+    guide_tube_positions:
+      - [2, 4]
+      - [2, 11]
+      - [4, 2]
+      - [4, 6]
+      - [4, 9]
+      - [4, 13]
+      - [6, 4]
+      - [6, 6]
+      - [6, 9]
+      - [6, 11]
+      - [9, 4]
+      - [9, 6]
+      - [9, 9]
+      - [9, 11]
+      - [11, 2]
+      - [11, 6]
+      - [11, 9]
+      - [11, 13]
+      - [13, 4]
+      - [13, 11]
+
+  westinghouse_16x16:
+    description: "Elemento combustivel Westinghouse 16x16-21 16STD (Angra 1 original / Krsko / Kori-2: 235 varetas + 21 tubos)"
+    citation: "Boone, M. L. et al. (2004), 5th Int. Conf. Nuclear Option, Dubrovnik, pp. 1, 3-5 (16STD: P=0.485 in = 12.319 mm, D=0.374 in = 9.500 mm, Zirc-4, Inconel Mid Grids, sem IFM); Faria, E. F. & Sadde, L. M. (2011), INAC 2011, Tabela 1 & Tabela 8 (A1STD: P=12.32 mm, D=9.500 mm, H=3.6576 m)."
+    n_rods: 16
+    pitch: 12.32e-3
+    rod_diameter: 9.50e-3
+    guide_tube_diameter: 12.01e-3
+    height: 3.6576
+    boundary_condition: wall
+    fuel_rod_preset: westinghouse_16x16_std
+    default_grid_bank: westinghouse_17x17_no_ifm
+    guide_tube_positions:
+      - [2, 4]
+      - [2, 8]
+      - [2, 11]
+      - [4, 2]
+      - [4, 13]
+      - [5, 5]
+      - [5, 8]
+      - [5, 10]
+      - [7, 2]
+      - [7, 5]
+      - [7, 7]
+      - [8, 10]
+      - [8, 13]
+      - [10, 5]
+      - [10, 7]
+      - [10, 10]
+      - [11, 2]
+      - [11, 13]
+      - [13, 4]
+      - [13, 7]
+      - [13, 11]
+
+  westinghouse_16x16_ngf:
+    description: "Elemento combustivel avancado Westinghouse/INB/KNFC 16x16-21 16NGF (Angra 1: 235 varetas ZIRLO D=9.144 mm + 21 tubos + IFMs)"
+    citation: "Boone, M. L. et al. (2004), 5th Int. Conf. Nuclear Option, Dubrovnik, pp. 1-11 (16NGF: P=0.485 in = 12.319 mm, D=0.360 in = 9.144 mm, ZIRLO clad/Mid/IFM, 121 elem. Angra 1); Faria, E. F. & Sadde, L. M. (2011), INAC 2011, Tabela 1 & Tabela 8 (A1NGF: r_f=3.922 mm, r_ci=4.001 mm, r_co=4.572 mm, P=12.32 mm, H=3.6576 m)."
+    n_rods: 16
+    pitch: 12.32e-3
+    rod_diameter: 9.144e-3
+    guide_tube_diameter: 12.01e-3
+    height: 3.6576
+    boundary_condition: wall
+    fuel_rod_preset: westinghouse_16x16_ngf
+    default_grid_bank: westinghouse_17x17
+    guide_tube_positions:
+      - [2, 4]
+      - [2, 8]
+      - [2, 11]
+      - [4, 2]
+      - [4, 13]
+      - [5, 5]
+      - [5, 8]
+      - [5, 10]
+      - [7, 2]
+      - [7, 5]
+      - [7, 7]
+      - [8, 10]
+      - [8, 13]
+      - [10, 5]
+      - [10, 7]
+      - [10, 10]
+      - [11, 2]
+      - [11, 13]
+      - [13, 4]
+      - [13, 7]
+      - [13, 11]
+
+  karoutas_1995_5x5:
+    description: "Feixe experimental 5x5 de Karoutas et al. (1995) com grade aletada AS"
+    citation: "Karoutas et al. (1995); Santos (2012), Sec. 3.2.1 e Tabela III.14."
+    n_rods: 5
+    pitch: 12.70e-3
+    rod_diameter: 9.53e-3
+    guide_tube_diameter: 9.53e-3
+    wall_distance: 8.395e-3   # (67.59 - 4 * 12.70) / 2 mm
+    height: 0.660
+    boundary_condition: wall
+    guide_tube_positions: []
+
+  santos_2012_cdtn_5x5:
+    description: "Secao de testes experimental 5x5 do CDTN com grade prototipo aletada ASC"
+    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Tabela III.1, Fig. 3.2 e Sec. 3.2.2 (feixe experimental 5x5 com grade prototipo ASC, D = 9.20 mm, P = 12.32 mm)."
+    n_rods: 5
+    pitch: 12.32e-3
+    rod_diameter: 9.20e-3
+    guide_tube_diameter: 9.20e-3
+    wall_distance: 9.535e-3   # (68.35 - 4 * 12.32) / 2 mm -> A_free = 3009.8 mm^2, Dh = 12.088 mm
+    height: 1.850
+    boundary_condition: wall
+    guide_tube_positions: []

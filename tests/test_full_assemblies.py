@@ -211,6 +211,7 @@ def test_full_17x17_westinghouse_assembly_conservation_symmetry_and_vtk(tmp_path
     [
         (PWRAssembly.kwu_16x16, 20, 236),
         (PWRAssembly.westinghouse_16x16, 21, 235),
+        (PWRAssembly.westinghouse_16x16_ngf, 21, 235),
     ],
 )
 def test_full_16x16_assemblies_conservation(factory, expected_gt: int, expected_fuel: int):

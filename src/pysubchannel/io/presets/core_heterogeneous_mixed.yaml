@@ -66,8 +66,8 @@ geometry:
   # Catálogo de tipos distintos de elementos combustíveis no mesmo núcleo (v0.3.2):
   assembly_types:
     lta_fino_ifm:
-      description: "Lead Test Assembly com varetas 9,14 mm, filtro anti-detritos no bocal e 3 IFMs extras"
-      rod_diameter: 9.14 mm
+      description: "Lead Test Assembly com varetas 9,144 mm (0,360 in / 16NGF), filtro anti-detritos e 3 IFMs extras"
+      rod_diameter: 9.144 mm
       guide_tube_diameter: 12.04 mm
       lower_nozzle_k: 2.65            # Bocal inferior mais restritivo (filtro anti-detritos)
       upper_nozzle_k: 1.55
@@ -76,9 +76,11 @@ geometry:
         loss_model: rehme
         vane_pattern: checkerboard_swirl
       fuel:
+        fuel_material: uo2_inb
+        clad_material: zirlo
         r_fuel: 3.922 mm
-        r_clad_inner: 4.000 mm
-        r_clad_outer: 4.570 mm
+        r_clad_inner: 4.001 mm
+        r_clad_outer: 4.572 mm
         h_gap: 11000 W/(m^2*K)
 
     anomalo_deformado:
@@ -159,6 +161,8 @@ fluid:
 
 fuel:
   enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
   r_fuel: 4.095 mm
   r_clad_inner: 4.180 mm
   r_clad_outer: 4.750 mm

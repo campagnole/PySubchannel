@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
 from pysubchannel.core.fuel import FuelRodState
 from pysubchannel.core.geometry import SubchannelGeometry
@@ -284,4 +285,87 @@ def evaluate_performance(
         res_enthalpy=res_h,
         iterations=iterations,
         wall_time_s=float(wall_time_s),
+    )
+
+
+@dataclass(frozen=True)
+class SecondaryFlowProfile:
+    """Perfil axial da intensidade de escoamento secundário SF(z) (Santos, 2012, Eq. 3.34/3.60)."""
+
+    z_mid: NDArray[np.float64]       # Elevação média dos volumes axiais [m], shape (n_z,)
+    sf_gap: NDArray[np.float64]      # Média ponderada por gap de |v_lat| / U_0 [-], shape (n_z,)
+    sf_rms: NDArray[np.float64]      # RMS ponderado por gap de |v_lat| / U_0 [-], shape (n_z,)
+    u_bulk_mean: float               # Velocidade axial média de referência U_0 [m/s]
+    v_lat_gap: NDArray[np.float64]   # Velocidade lateral por gap [m/s], shape (n_z, n_gap)
+
+
+def compute_secondary_flow_profile(
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+    *,
+    gap_mask: NDArray[np.bool_] | None = None,
+    u_ref: float | None = None,
+) -> SecondaryFlowProfile:
+    """Calcula o perfil axial de escoamento secundário `SF(z)` sobre um estado convergido.
+
+    Segue a definição de intensidade de escoamento secundário de Santos (2012, Eqs. 3.34 e 3.60),
+    avaliando a velocidade lateral através dos gaps `v_lat = w / (rho_bar * s_g)` normalizada
+    pela velocidade axial média `U_0`.
+    """
+    n_z = geom.n_z
+    n_gap = geom.n_gap
+    z_mid = np.ascontiguousarray(0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:]), dtype=np.float64)
+
+    if u_ref is not None and u_ref > 0.0:
+        u0 = float(u_ref)
+    else:
+        area_tot = max(float(np.sum(geom.area)), 1.0e-12)
+        u_axial_planes = state.mass_flow / np.maximum(state.density * geom.area[None, :], 1.0e-12)
+        u_bulk_z = np.sum(u_axial_planes * geom.area[None, :], axis=1) / area_tot
+        u0 = max(float(np.mean(np.abs(u_bulk_z))), 1.0e-12)
+
+    if n_gap == 0:
+        return SecondaryFlowProfile(
+            z_mid=z_mid,
+            sf_gap=np.zeros(n_z, dtype=np.float64),
+            sf_rms=np.zeros(n_z, dtype=np.float64),
+            u_bulk_mean=u0,
+            v_lat_gap=np.zeros((n_z, 0), dtype=np.float64),
+        )
+
+    if gap_mask is not None:
+        mask = np.asarray(gap_mask, dtype=np.bool_)
+        if mask.shape != (n_gap,):
+            raise ValueError(f"gap_mask deve ter shape ({n_gap},), recebido {mask.shape}.")
+    else:
+        mask = geom.gap_width > 0.0
+
+    # `state.cross_flow[n + 1, g]` armazena a vazão cruzada w [kg/(m.s)] do volume axial n
+    w_vol = state.cross_flow[1:, :]
+    rho_bar = 0.5 * (
+        state.density[1:, geom.gap_from] + state.density[1:, geom.gap_to]
+    )
+    v_lat = w_vol / np.maximum(rho_bar * geom.gap_width[None, :], 1.0e-12)
+
+    if not np.any(mask):
+        return SecondaryFlowProfile(
+            z_mid=z_mid,
+            sf_gap=np.zeros(n_z, dtype=np.float64),
+            sf_rms=np.zeros(n_z, dtype=np.float64),
+            u_bulk_mean=u0,
+            v_lat_gap=np.ascontiguousarray(v_lat, dtype=np.float64),
+        )
+
+    weights = geom.gap_width[mask]
+    w_sum = max(float(np.sum(weights)), 1.0e-12)
+    v_sel = np.abs(v_lat[:, mask])
+    sf_gap = (v_sel @ weights) / (w_sum * u0)
+    sf_rms = np.sqrt(((v_sel * v_sel) @ weights) / w_sum) / u0
+
+    return SecondaryFlowProfile(
+        z_mid=z_mid,
+        sf_gap=np.ascontiguousarray(sf_gap, dtype=np.float64),
+        sf_rms=np.ascontiguousarray(sf_rms, dtype=np.float64),
+        u_bulk_mean=u0,
+        v_lat_gap=np.ascontiguousarray(v_lat, dtype=np.float64),
     )

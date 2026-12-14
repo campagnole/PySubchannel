@@ -16,6 +16,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from pysubchannel import __version__
+from pysubchannel.core.database import (
+    AssemblyDatabase,
+    MaterialDatabase,
+    SpacerGridDatabase,
+    load_santos2012_benchmark_data,
+)
 from pysubchannel.io.input_file import (
     SimulationInput,
     generate_template,
@@ -26,7 +32,9 @@ from pysubchannel.io.presets import list_presets
 from pysubchannel.io.runner import build_simulation, run_simulation_input
 from pysubchannel.io.schema import InputValidationError, describe_schema
 
-_SUBCOMMANDS = frozenset({"run", "validate", "init", "presets", "preset", "schema", "banana", "help-input"})
+_SUBCOMMANDS = frozenset(
+    {"run", "validate", "init", "presets", "preset", "schema", "banana", "help-input", "db", "database"}
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -142,7 +150,134 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Caminho pontilhado opcional (ex.: `solver.void_model`, `geometry.nozzles.upper.spider`).",
     )
 
+    # 6. db / database
+    p_db = sub.add_parser(
+        "db",
+        aliases=["database"],
+        help="Inspeciona os bancos de dados YAML modulares (materials, grids, assemblies, benchmarks).",
+    )
+    p_db.add_argument(
+        "section",
+        nargs="?",
+        default="summary",
+        choices=["summary", "materials", "grids", "assemblies", "benchmarks"],
+        help="Banco a inspecionar: `materials`, `grids`, `assemblies`, `benchmarks` ou `summary`.",
+    )
+    p_db.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        help="Nome opcional de uma entrada específica para exibir detalhes e referências.",
+    )
+    p_db.add_argument(
+        "--db-file",
+        type=str,
+        default=None,
+        help="Arquivo YAML customizado opcional para mesclar sobre o banco padrão.",
+    )
+
     return parser
+
+
+def _format_db_output(section: str, name: str | None, db_file: str | None) -> str:
+    lines: list[str] = []
+    if section == "summary":
+        mdb = MaterialDatabase.default()
+        gdb = SpacerGridDatabase.default()
+        adb = AssemblyDatabase.default()
+        lines.append("=== Bancos de Dados Modulares YAML — PySubchannel ===")
+        lines.append(f"  • materials  ({len(mdb.list_names())} materiais, {len(mdb.list_fuel_rod_presets())} presets de vareta)")
+        lines.append(f"  • grids      ({len(gdb.list_templates())} templates, {len(gdb.list_banks())} bancos axiais, Tabela A.1 Santos 2012)")
+        lines.append(f"  • assemblies ({len(adb.list_names())} arranjos PWR / feixes experimentais)")
+        lines.append("  • benchmarks (Santos 2012 & Karoutas et al. 1995: perda de carga + LDV SF)")
+        lines.append("")
+        lines.append("Use `pysubchannel db materials|grids|assemblies|benchmarks [nome]` para auditar os valores.")
+        return "\n".join(lines)
+
+    if section == "materials":
+        mdb = MaterialDatabase.load(db_file)
+        if name is not None:
+            mat = mdb.get(name)
+            tc = mat.thermal_conductivity
+            lines.append(f"=== Material: {mat.name} ({mat.display_name}) ===")
+            lines.append(f"  Categoria      : {mat.category}")
+            lines.append(f"  Lei k(T)       : {tc.law}  (valido em [{tc.t_min:.1f}, {tc.t_max:.1f}] K)")
+            lines.append(f"  k(600 K)       : {mat.conductivity(600.0):.4f} W/(m·K)")
+            lines.append(f"  k(1200 K)      : {mat.conductivity(1200.0):.4f} W/(m·K)")
+            lines.append(f"  rho_ref / cp   : {mat.density_ref:.1f} kg/m³ | {mat.cp_ref:.1f} J/(kg·K)")
+            lines.append(f"  alpha_linear   : {mat.alpha_linear:.3e} 1/K")
+            lines.append(f"  Fonte          : {mat.citation}")
+            return "\n".join(lines)
+        lines.append("=== Banco de Materiais Sólidos (`materials.yaml`) ===")
+        for mname in mdb.list_names():
+            mat = mdb.get(mname)
+            lines.append(
+                f"  • {mname:<15} [{mat.category:<10}] lei={mat.thermal_conductivity.law:<20} "
+                f"k(600K)={mat.conductivity(600.0):6.2f} W/(m·K) | {mat.display_name}"
+            )
+        lines.append("")
+        lines.append("Presets de vareta combustível:")
+        for pname in mdb.list_fuel_rod_presets():
+            pr = mdb.get_fuel_rod_preset(pname)
+            lines.append(
+                f"  • {pname:<22} r_f={pr.r_fuel * 1e3:.3f} mm, r_ci={pr.r_clad_inner * 1e3:.3f} mm, "
+                f"r_co={pr.r_clad_outer * 1e3:.3f} mm ({pr.fuel_material} / {pr.clad_material})"
+            )
+        return "\n".join(lines)
+
+    if section == "grids":
+        gdb = SpacerGridDatabase.load(db_file)
+        if name is not None:
+            rec = gdb.get_template(name)
+            lines.append(f"=== Template de Grade: {rec.name} ===")
+            lines.append(f"  Descrição : {rec.description}")
+            lines.append(f"  Fonte     : {rec.citation}")
+            for fk, fv in rec.fields.items():
+                lines.append(f"  {fk:<26}: {fv}")
+            return "\n".join(lines)
+        lines.append("=== Banco de Grades Espaçadoras (`spacer_grids.yaml`) ===")
+        lines.append("Tabela A.1 — Coeficientes de Arrasto C_d (Chun & Oh 1998; In et al. 2002; Santos 2012):")
+        for comp, shapes in gdb.list_drag_table().items():
+            pairs = ", ".join(f"{sh}={cd:.2f}" for sh, cd in shapes.items())
+            lines.append(f"  • {comp:<12}: {pairs}")
+        lines.append("")
+        lines.append("Templates de grade:")
+        for tname in gdb.list_templates():
+            rec = gdb.get_template(tname)
+            lines.append(f"  • {tname:<24} — {rec.description}")
+        lines.append("")
+        lines.append("Bancos axiais padrão:")
+        for bname in gdb.list_banks():
+            bk = gdb.get_bank(bname)
+            lines.append(f"  • {bname:<24} ({len(bk.entries) or bk.default_n_grids} grades) — {bk.description}")
+        return "\n".join(lines)
+
+    if section == "assemblies":
+        adb = AssemblyDatabase.load(db_file)
+        if name is not None:
+            a = adb.get(name)
+            lines.append(f"=== Elemento Combustível / Feixe: {a.name} ===")
+            lines.append(f"  Descrição      : {a.description}")
+            lines.append(f"  Grade          : {a.n_rods}x{a.n_rods} | P={a.pitch * 1e3:.2f} mm | d={a.rod_diameter * 1e3:.2f} mm | H={a.height:.3f} m")
+            lines.append(f"  Tubos guia     : {len(a.guide_tube_positions)} (d_gt={a.guide_tube_diameter * 1e3:.2f} mm)")
+            lines.append(f"  Fonte          : {a.citation}")
+            return "\n".join(lines)
+        lines.append("=== Banco de Elementos Combustíveis (`assemblies.yaml`) ===")
+        for aname in adb.list_names():
+            a = adb.get(aname)
+            lines.append(
+                f"  • {aname:<22} {a.n_rods:2d}x{a.n_rods:<2d} P={a.pitch * 1e3:5.2f} mm "
+                f"d={a.rod_diameter * 1e3:5.2f} mm H={a.height:5.3f} m — {a.description}"
+            )
+        return "\n".join(lines)
+
+    bench = load_santos2012_benchmark_data(db_file)
+    lines.append("=== Benchmarks Tese Santos (2012) & Karoutas et al. (1995) ===")
+    for key in ("karoutas_1995_as", "santos_2012_cdtn_asc"):
+        sec_b = bench[key]
+        lines.append(f"  • {key}: {sec_b['description']}")
+        lines.append(f"    Estações LDV SF : {len(sec_b['secondary_flow_ldv']['stations'])} pontos")
+    return "\n".join(lines)
 
 
 def _normalize_argv(argv: Sequence[str]) -> list[str]:
@@ -184,6 +319,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command in ("schema", "banana", "help-input"):
             print(describe_schema(args.path))
+            return 0
+
+        if args.command in ("db", "database"):
+            print(_format_db_output(args.section, args.name, args.db_file))
             return 0
 
         if args.command == "init":

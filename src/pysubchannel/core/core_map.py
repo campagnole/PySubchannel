@@ -10,6 +10,11 @@ from numpy.typing import NDArray
 
 from pysubchannel.closures.nozzles import blockage_loss_coefficient, spider_proximity_factor
 from pysubchannel.core.builders import PWRAssembly
+from pysubchannel.core.database import (
+    CompiledMaterialBank,
+    MaterialDatabase,
+    ThermalConductivitySpec,
+)
 from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr
 from pysubchannel.core.grids import (
@@ -699,6 +704,80 @@ class CoreModel:
             h_gap[r] = hg_v
 
         return r_fuel, r_ci, r_co, h_gap
+
+    def resolve_rod_material_arrays(
+        self, default_spec: FuelRodSpec
+    ) -> tuple[CompiledMaterialBank, NDArray[np.int32], NDArray[np.int32]]:
+        """Resolve `(CompiledMaterialBank, rod_fuel_mat_id, rod_clad_mat_id)` por vareta no núcleo.
+
+        Permite núcleos heterogêneos mistos (ex.: UO2 + MOX ou Zircaloy-4 + FeCrAl no mesmo núcleo)
+        mantendo layout SoA puro para o kernel `@njit`.
+        """
+        topo = self.rod_topology
+        n_rods = topo.n_rods
+        has_custom_specs = any(fs is not None for fs in self.type_fuel_specs)
+        if not has_custom_specs:
+            return (
+                default_spec.resolve_material_bank(),
+                np.zeros(n_rods, dtype=np.int32),
+                np.ones(n_rods, dtype=np.int32),
+            )
+
+        specs_list: list[ThermalConductivitySpec] = []
+        key_to_id: dict[tuple[object, ...], int] = {}
+
+        def _register(fs: FuelRodSpec, is_fuel: bool) -> int:
+            db_path = fs.materials_db_path or default_spec.materials_db_path
+            if fs.constant_k:
+                k_val = fs.k_fuel_const if is_fuel else fs.k_clad_const
+                key: tuple[object, ...] = ("const", float(k_val))
+            else:
+                mat_name = fs.fuel_material if is_fuel else fs.clad_material
+                por = fs.fuel_porosity if is_fuel else None
+                key = ("db", db_path or "", mat_name.strip().lower(), por)
+            if key in key_to_id:
+                return key_to_id[key]
+            db = MaterialDatabase.load(db_path)
+            if is_fuel:
+                tc = db.resolve_conductivity_spec(
+                    fs.fuel_material,
+                    porosity_override=fs.fuel_porosity,
+                    constant_k=fs.constant_k,
+                    k_const=fs.k_fuel_const,
+                )
+            else:
+                tc = db.resolve_conductivity_spec(
+                    fs.clad_material,
+                    constant_k=fs.constant_k,
+                    k_const=fs.k_clad_const,
+                )
+            mid = len(specs_list)
+            specs_list.append(tc)
+            key_to_id[key] = mid
+            return mid
+
+        def_fuel_id = _register(default_spec, True)
+        def_clad_id = _register(default_spec, False)
+        rod_fuel_ids = np.full(n_rods, def_fuel_id, dtype=np.int32)
+        rod_clad_ids = np.full(n_rods, def_clad_id, dtype=np.int32)
+
+        type_ids_map: list[tuple[int, int]] = []
+        for fs in self.type_fuel_specs:
+            if fs is None:
+                type_ids_map.append((def_fuel_id, def_clad_id))
+            else:
+                type_ids_map.append((_register(fs, True), _register(fs, False)))
+
+        rod_assy = topo.rod_assembly_idx
+        for r in range(n_rods):
+            s_idx = int(rod_assy[r])
+            if 0 <= s_idx < len(self.assembly_slots):
+                t_id = self.assembly_slots[s_idx].assembly_type_id
+                if 0 <= t_id < len(type_ids_map):
+                    rod_fuel_ids[r], rod_clad_ids[r] = type_ids_map[t_id]
+
+        bank = MaterialDatabase.default().compile_specs(specs_list)
+        return bank, rod_fuel_ids, rod_clad_ids
 
     @property
     def n_assemblies(self) -> int:

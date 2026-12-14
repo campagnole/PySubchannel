@@ -5,9 +5,15 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+N_CHUN_OH_PARAMS = 10
+
 
 def _empty_2d() -> NDArray[np.float64]:
     return np.empty((0, 0), dtype=np.float64)
+
+
+def _empty_3d_chun_oh() -> NDArray[np.float64]:
+    return np.empty((0, 0, N_CHUN_OH_PARAMS), dtype=np.float64)
 
 
 def _empty_1d_f64() -> NDArray[np.float64]:
@@ -53,6 +59,9 @@ class SubchannelGeometry:
     # Campos SoA pré-compilados de grades espaçadoras (Onda 1)
     # Bloqueio quadrático eps^2 para perda dinâmica de Rehme C_v(Re) * eps^2: (n_z, n_ch)
     grid_rehme_eps2: NDArray[np.float64] = field(default_factory=_empty_2d)
+    # Parâmetros SoA do modelo mecanístico Anexo A (Chun & Oh / In / Santos 2012):
+    # shape (0, 0, 10) quando inativo ou (n_z, n_ch, 10) quando ativo
+    grid_chun_oh_params: NDArray[np.float64] = field(default_factory=_empty_3d_chun_oh)
     # Acréscimo de mistura turbulenta Delta_beta(z, g) com decaimento axial: (n_z, n_gap)
     beta_grid_add: NDArray[np.float64] = field(default_factory=_empty_2d)
     # Coeficiente direcionado de aleta C_vane(z, g) para momento lateral SIMPLE: (n_z, n_gap)
@@ -166,6 +175,24 @@ class SubchannelGeometry:
                 object.__setattr__(
                     self, name, np.ascontiguousarray(arr != 0, dtype=np.int8)
                 )
+
+        if self.grid_chun_oh_params.shape == (0, 0, N_CHUN_OH_PARAMS):
+            object.__setattr__(
+                self,
+                "grid_chun_oh_params",
+                np.empty((0, 0, N_CHUN_OH_PARAMS), dtype=np.float64),
+            )
+        else:
+            if self.grid_chun_oh_params.shape != (n_z, n_ch, N_CHUN_OH_PARAMS):
+                raise ValueError(
+                    f"Campo 'grid_chun_oh_params' deve ter shape ({n_z}, {n_ch}, {N_CHUN_OH_PARAMS}) "
+                    f"ou (0, 0, {N_CHUN_OH_PARAMS}), recebido {self.grid_chun_oh_params.shape}."
+                )
+            object.__setattr__(
+                self,
+                "grid_chun_oh_params",
+                np.ascontiguousarray(self.grid_chun_oh_params, dtype=np.float64),
+            )
 
         if self.coarse_group.size == 0 and self.coarse_group.shape == (0,):
             object.__setattr__(self, "coarse_group", np.empty(0, dtype=np.int32))

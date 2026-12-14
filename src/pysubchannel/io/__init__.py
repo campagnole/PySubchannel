@@ -26,10 +26,15 @@ from pysubchannel.io.input_file import (
     validate_input,
 )
 from pysubchannel.io.presets import (
+    DB_TEMPLATES_DIR,
     PRESETS_DIR,
+    DbTemplateInfo,
     PresetInfo,
+    list_db_templates,
     list_presets,
+    read_db_template_text,
     read_preset_text,
+    resolve_db_template_path,
     resolve_preset_path,
 )
 from pysubchannel.io.runner import (
@@ -56,6 +61,7 @@ from pysubchannel.io.vtk_export import (
 
 __all__ = [
     "BANANA_TOKENS",
+    "DB_TEMPLATES_DIR",
     "PRESETS_DIR",
     "BuiltSimulation",
     "BundleGeometryInput",
@@ -63,6 +69,7 @@ __all__ = [
     "CaseMetadata",
     "CoreAssemblyTypeInput",
     "CoreGeometryInput",
+    "DbTemplateInfo",
     "FieldSpec",
     "FluidInput",
     "FuelInput",
@@ -87,11 +94,14 @@ __all__ = [
     "generate_template",
     "get_preset_path",
     "is_banana_token",
+    "list_db_templates",
     "list_presets",
     "list_templates",
     "load_input",
     "minimal_yaml_snippet",
+    "read_db_template_text",
     "read_preset_text",
+    "resolve_db_template_path",
     "resolve_preset_path",
     "run_input_file",
     "run_simulation_input",

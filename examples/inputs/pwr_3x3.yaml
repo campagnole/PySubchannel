@@ -38,6 +38,8 @@ fluid:
 
 fuel:
   enabled: true
+  fuel_material: uo2_95td     # Banco `materials.yaml`: uo2_95td | mox_95td | u3si2 | ...
+  clad_material: zircaloy_4   # Banco `materials.yaml`: zircaloy_4 | zirlo | m5 | fecral | ...
   h_gap: 10000 W/(m^2*K)
   n_fuel_rings: 10
   n_clad_rings: 3

@@ -14,7 +14,7 @@ flowchart TD
     R2["Anel 2 — Builders, Sessão & Desempenho<br/>core/builders.py | core/grids.py | core/core_map.py | session.py | performance/"]
     R1["Anel 1 — Backends Numéricos<br/>backends/base.py | backends/numba_cpu.py | (futuro C++/Rust)"]
     R0B["Anel 0B — Fechamentos & Física Local<br/>closures/ | core/fuel.py"]
-    R0A["Anel 0A — Estruturas SoA & Propriedades<br/>core/state.py | core/geometry.py | core/properties.py"]
+    R0A["Anel 0A — Estruturas SoA, Propriedades & Bancos<br/>core/state.py | core/geometry.py | core/properties.py | core/database.py | data/*.yaml"]
 
     R3 --> R2
     R3 --> R1
@@ -32,7 +32,7 @@ flowchart TD
 
 | Anel | Módulos | O que pode conter | Proibições rígidas |
 | :--- | :--- | :--- | :--- |
-| **0A** | `core/state.py`, `core/geometry.py`, `core/properties.py` | Arrays SoA (`float64`, `int32`, `int8`), grafo CSR de subcanais/gaps, `FluidTable2D` (`.npz` + interpoladores `@njit`). | Sem física de fechamento, sem solvers, sem objetos de alto nível. `CoolProp` só é permitido em import *lazy* dentro de `build_iapws_table()`. |
+| **0A** | `core/state.py`, `core/geometry.py`, `core/properties.py`, `core/database.py`, `data/*.yaml` | Arrays SoA (`float64`, `int32`, `int8`), grafo CSR de subcanais/gaps, `FluidTable2D` (`.npz` + interpoladores `@njit`) e bancos de dados YAML modulares (materiais sólidos `materials.yaml`, grades espaçadoras e coeficientes de arrasto `spacer_grids.yaml`, elementos padrão `assemblies.yaml` e benchmarks `benchmarks_santos2012.yaml`). | Sem física de fechamento, sem solvers, sem objetos de alto nível. `CoolProp` só é permitido em import *lazy* dentro de `build_iapws_table()`. Nenhuma propriedade física de material ou espessura/coeficiente de grade deve ficar fixa em código. |
 | **0B** | `closures/`, `core/fuel.py` | Correlações físicas bifásicas e condução radial 1D na vareta em funções `@njit(cache=True)` puras no SI. | Sem imports de `backends/`, `core/builders.py`, `session.py`, `coupling/` ou dependências externas. |
 | **1** | `backends/` | Protocolo `SolverBackend` e implementações (SIMPLE/Numba CPU, futuro PCG pré-condicionado, C++/Rust). | Recebe exclusivamente `SubchannelGeometry`, `SubchannelState`, `FluidTable2D` e `SolverConfig`. Nunca conhece OpenMC, Dakota, GUI ou geometrias de alto nível. |
 | **2** | `core/builders.py`, `session.py`, futuros `core/grids.py`, `core/core_map.py`, `performance/` | Especificações amigáveis (`PWRAssembly`, `SpacerGridSpec`, `ReactorCoreBuilder`), compilação para SoA, `SubchannelSession` (implementação concreta de `CouplableThermalHydraulics`) e cálculo de KPIs. | Sem imports de adaptadores externos (`openmc`, `pyprecice`, `fmpy`, `dakota`) nem de `gui/` ou `io/`. |

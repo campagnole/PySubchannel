@@ -1,24 +1,32 @@
 # ==============================================================================
-# PySubchannel v0.3.1 — Preset Oficial: Elemento Westinghouse 16x16-21 (Angra 1)
+# PySubchannel — Preset Oficial: Elemento Westinghouse 16x16-21 16STD (Angra 1)
 # Arquivo: src/pysubchannel/io/presets/westinghouse_16x16.yaml
 # ==============================================================================
-# Elemento combustível Westinghouse 16x16-21 (Angra 1 / Krško):
-#   • 256 posições (16 x 16) = 235 varetas combustíveis UO2 + 20 tubos guias
-#     + 1 tubo de instrumentação em [7, 7] (total: 21 posições frias).
-#   • Passo P = 12.32 mm, D_rod = 9.50 mm, D_gt = 12.01 mm, H = 3.66 m.
+# Elemento combustível Westinghouse 16x16-21 16STD (Angra 1 original / Krško / Kori-2):
+#   • 256 posições (16 x 16) = 235 varetas combustíveis UO2 (Zircaloy-4) + 20 tubos
+#     guias + 1 tubo de instrumentação em [7, 7] (total: 21 posições frias).
+#   • Passo P = 12.32 mm (0.485 in = 12.319 mm), D_rod = 9.500 mm (0.374 in),
+#     r_fuel = 4.096 mm, r_clad_inner = 4.178 mm, r_clad_outer = 4.750 mm,
+#     H = 3.6576 m (365.76 cm), densidade UO2 = 10.55 g/cm³, sem grades IFM.
+#   • Para o projeto avançado 16NGF (D = 9.144 mm, ZIRLO™ + IFMs), use o preset
+#     `westinghouse_16x16_ngf` (aliases: `angra1_16ngf`, `16ngf`).
+#
+# Referências primárias:
+#   - Boone, M. L. et al. (2004), 5th Int. Conf. Nuclear Option, Dubrovnik, pp. 1, 3-5.
+#   - Faria, E. F. & Sadde, L. M. (2011), INAC 2011, Belo Horizonte, Tabela 1 & Tabela 8.
 
 case:
   name: westinghouse_16x16_angra1
-  description: "Elemento Westinghouse 16x16-21 Angra 1 (235 varetas UO2, 21 tubos guias/inst.)"
+  description: "Elemento Westinghouse 16x16-21 16STD Angra 1 (235 varetas D=9,50 mm Zry-4, 21 tubos, sem IFM)"
   schema_version: 1
 
 geometry:
   type: bundle
   n_rods: 16
-  pitch: 12.32 mm
-  rod_diameter: 9.50 mm
+  pitch: 12.32 mm               # 0.485 in = 12.319 mm (Boone et al. 2004); 1.232 cm (Faria & Sadde 2011)
+  rod_diameter: 9.500 mm        # 0.374 in = 9.500 mm (Boone et al. 2004; 2 * 0.4750 cm Faria & Sadde 2011)
   guide_tube_diameter: 12.01 mm
-  height: 3.66 m
+  height: 3.6576 m              # 365.76 cm (Faria & Sadde 2011, Tabela 8, nota 3)
   n_z: 24
   boundary_condition: symmetry
   guide_tube_arrangement: custom
@@ -143,9 +151,12 @@ fluid:
 
 fuel:
   enabled: true
-  r_fuel: 4.095 mm
-  r_clad_inner: 4.180 mm
-  r_clad_outer: 4.750 mm
+  # Dimensões exatas A1STD (Faria & Sadde 2011, INAC 2011, Tabela 1; Boone et al. 2004, Tab. 2):
+  fuel_material: uo2_inb        # UO2 INB rho = 10.55 g/cm³ (~96.26% TD)
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm              # 0.4096 cm
+  r_clad_inner: 4.178 mm        # 0.4178 cm (folga radial He = 82 um)
+  r_clad_outer: 4.750 mm        # 0.4750 cm (D_rod = 9.500 mm = 0.374 in)
   h_gap: 10000 W/(m^2*K)
   n_fuel_rings: 10
   n_clad_rings: 3

@@ -306,7 +306,13 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
     return tbl, "analytic"
 
 
-def _resolve_spacer_grids(sg: SpacerGridsInput, height: float) -> tuple[SpacerGridSpec, ...]:
+def _resolve_spacer_grids(
+    sg: SpacerGridsInput,
+    height: float,
+    *,
+    base_dir: Path | None = None,
+) -> tuple[SpacerGridSpec, ...]:
+    grids_db_path = str(_resolve_path(sg.grids_db, base_dir)) if sg.grids_db else None
     if sg.items:
         return sg.items
     if sg.preset == "uniform_mv":
@@ -316,18 +322,46 @@ def _resolve_spacer_grids(sg: SpacerGridsInput, height: float) -> tuple[SpacerGr
             loss_model=sg.loss_model,
             k_loss=sg.k_loss,
             vane_pattern=sg.vane_pattern,
+            grids_db_path=grids_db_path,
         )
     return get_standard_spacer_grid_bank(
         sg.preset,
         height=height,
         loss_model=sg.loss_model,
         vane_pattern=sg.vane_pattern,
+        grids_db_path=grids_db_path,
     )
 
 
-def _build_fuel_spec_from_input(fu: FuelInput, rod_diameter: float) -> FuelRodSpec | None:
+def _build_fuel_spec_from_input(
+    fu: FuelInput,
+    rod_diameter: float,
+    *,
+    base_dir: Path | None = None,
+) -> FuelRodSpec | None:
     if not fu.enabled:
         return None
+    mat_db_path = str(_resolve_path(fu.materials_db, base_dir)) if fu.materials_db else None
+    if fu.preset is not None:
+        overrides: dict[str, object] = {
+            "h_gap": fu.h_gap,
+            "n_fuel_rings": fu.n_fuel_rings,
+            "n_clad_rings": fu.n_clad_rings,
+            "constant_k": fu.constant_k,
+            "k_fuel_const": fu.k_fuel_const,
+            "k_clad_const": fu.k_clad_const,
+            "fuel_material": fu.fuel_material,
+            "clad_material": fu.clad_material,
+            "fuel_porosity": fu.fuel_porosity,
+        }
+        if fu.r_fuel is not None:
+            overrides["r_fuel"] = fu.r_fuel
+        if fu.r_clad_inner is not None:
+            overrides["r_clad_inner"] = fu.r_clad_inner
+        if fu.r_clad_outer is not None:
+            overrides["r_clad_outer"] = fu.r_clad_outer
+        return FuelRodSpec.from_preset(fu.preset, materials_db_path=mat_db_path, **overrides)
+
     scale = rod_diameter / 9.50e-3
     return FuelRodSpec(
         r_fuel=4.095e-3 * scale if fu.r_fuel is None else fu.r_fuel,
@@ -339,11 +373,15 @@ def _build_fuel_spec_from_input(fu: FuelInput, rod_diameter: float) -> FuelRodSp
         constant_k=fu.constant_k,
         k_fuel_const=fu.k_fuel_const,
         k_clad_const=fu.k_clad_const,
+        fuel_material=fu.fuel_material,
+        clad_material=fu.clad_material,
+        fuel_porosity=fu.fuel_porosity,
+        materials_db_path=mat_db_path,
     )
 
 
 def _build_fuel_spec(sim: SimulationInput, rod_diameter: float) -> FuelRodSpec | None:
-    return _build_fuel_spec_from_input(sim.fuel, rod_diameter)
+    return _build_fuel_spec_from_input(sim.fuel, rod_diameter, base_dir=sim.base_dir)
 
 
 def _build_assembly_from_input(
@@ -466,7 +504,7 @@ def build_simulation(
     if sim.mode == "bundle":
         assert sim.bundle is not None
         b = sim.bundle
-        grids = _resolve_spacer_grids(sim.spacer_grids, height=b.height)
+        grids = _resolve_spacer_grids(sim.spacer_grids, height=b.height, base_dir=sim.base_dir)
         assy = _build_assembly_from_input(b, grids, sim.spacer_grids.decay_superposition)
         fuel_spec = _build_fuel_spec(sim, b.rod_diameter)
 
@@ -541,7 +579,9 @@ def build_simulation(
     if sim.mode == "core":
         assert sim.core is not None
         c: CoreGeometryInput = sim.core
-        grids = _resolve_spacer_grids(sim.spacer_grids, height=c.assembly.height)
+        grids = _resolve_spacer_grids(
+            sim.spacer_grids, height=c.assembly.height, base_dir=sim.base_dir
+        )
         assy = _build_assembly_from_input(c.assembly, grids, sim.spacer_grids.decay_superposition)
 
         bypass_spec = (
@@ -602,7 +642,7 @@ def build_simulation(
         compiled_type_specs: dict[str, CoreAssemblyTypeSpec] = {}
         for at in c.assembly_types:
             grids_t = (
-                _resolve_spacer_grids(at.spacer_grids, at.assembly.height)
+                _resolve_spacer_grids(at.spacer_grids, at.assembly.height, base_dir=sim.base_dir)
                 if at.spacer_grids is not None
                 else None
             )
@@ -612,7 +652,7 @@ def build_simulation(
                 sim.spacer_grids.decay_superposition,
             )
             fuel_spec_t = (
-                _build_fuel_spec_from_input(at.fuel, assy_t.rod_diameter)
+                _build_fuel_spec_from_input(at.fuel, assy_t.rod_diameter, base_dir=sim.base_dir)
                 if at.fuel is not None
                 else None
             )

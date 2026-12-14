@@ -17,6 +17,22 @@ from typing import Any
 import yaml
 
 PRESETS_DIR: Path = Path(__file__).resolve().parent / "presets"
+DB_TEMPLATES_DIR: Path = Path(__file__).resolve().parent.parent / "data" / "templates"
+
+
+@dataclass(frozen=True)
+class DbTemplateInfo:
+    """Metadados de um template YAML para bancos de dados customizados (materiais ou grades)."""
+
+    name: str
+    filename: str
+    kind: str  # "materials_db" ou "grids_db"
+    description: str
+    aliases: tuple[str, ...] = ()
+
+    @property
+    def path(self) -> Path:
+        return DB_TEMPLATES_DIR / self.filename
 
 
 @dataclass(frozen=True)
@@ -43,6 +59,16 @@ _OFFICIAL_PRESETS: tuple[PresetInfo, ...] = (
         aliases=("bundle",),
     ),
     PresetInfo(
+        name="grade_detalhada_materiais",
+        filename="grade_detalhada_materiais.yaml",
+        mode="bundle",
+        description=(
+            "Template completo: grade Anexo A (Santos 2012, chun_oh_in + Yang-Chung 2 escalas) "
+            "e materiais modulares da vareta (U3Si2 + FeCrAl)"
+        ),
+        aliases=("grid_materials", "santos2012_grid", "grade_anexo_a", "atf_grid"),
+    ),
+    PresetInfo(
         name="westinghouse_17x17",
         filename="westinghouse_17x17.yaml",
         mode="bundle",
@@ -58,7 +84,15 @@ _OFFICIAL_PRESETS: tuple[PresetInfo, ...] = (
         name="westinghouse_16x16",
         filename="westinghouse_16x16.yaml",
         mode="bundle",
-        description="Elemento Westinghouse 16×16-21 Angra 1 (235 varetas, 21 tubos guias explícitos)",
+        description="Elemento Westinghouse 16×16-21 16STD Angra 1 original (235 varetas D=9,50 mm Zry-4, 21 tubos)",
+        aliases=("angra1_16std", "16std"),
+    ),
+    PresetInfo(
+        name="westinghouse_16x16_ngf",
+        filename="westinghouse_16x16_ngf.yaml",
+        mode="bundle",
+        description="Elemento avançado Westinghouse/INB 16×16-21 16NGF Angra 1 (235 varetas D=9,144 mm ZIRLO, 21 tubos, IFMs)",
+        aliases=("angra1_16ngf", "16ngf"),
     ),
     PresetInfo(
         name="core_beavrs_17x17",
@@ -118,10 +152,64 @@ for _p in _OFFICIAL_PRESETS:
     for _al in _p.aliases:
         _ALIAS_TO_CANONICAL[_al.lower()] = _p.name
 
+_DB_TEMPLATES: tuple[DbTemplateInfo, ...] = (
+    DbTemplateInfo(
+        name="materials_db",
+        filename="materials_custom_template.yaml",
+        kind="materials_db",
+        description=(
+            "Template de banco YAML customizado de materiais sólidos (leis Fink/Maxwell-Eucken, "
+            "polinomial, tabulada e constante + presets de vareta)"
+        ),
+        aliases=("materials", "materiais", "custom_materials", "propriedades"),
+    ),
+    DbTemplateInfo(
+        name="grids_db",
+        filename="spacer_grids_custom_template.yaml",
+        kind="grids_db",
+        description=(
+            "Template de banco YAML customizado de grades espaçadoras (Tabela A.1 de arrasto, "
+            "espessura/perfis Anexo A Santos 2012, decaimento pós-grade e bancos axiais)"
+        ),
+        aliases=("grids", "spacer_grids", "grades", "custom_grids"),
+    ),
+)
+_DB_TEMPLATES_BY_NAME: dict[str, DbTemplateInfo] = {t.name: t for t in _DB_TEMPLATES}
+_DB_ALIAS_TO_CANONICAL: dict[str, str] = {}
+for _t in _DB_TEMPLATES:
+    _DB_ALIAS_TO_CANONICAL[_t.name.lower()] = _t.name
+    for _al in _t.aliases:
+        _DB_ALIAS_TO_CANONICAL[_al.lower()] = _t.name
+
 
 def list_presets() -> dict[str, PresetInfo]:
     """Retorna todos os presets oficiais mapeados por nome canônico."""
     return dict(_PRESETS_BY_NAME)
+
+
+def list_db_templates() -> dict[str, DbTemplateInfo]:
+    """Retorna os templates YAML de bancos de dados customizados (`materials_db`, `grids_db`)."""
+    return dict(_DB_TEMPLATES_BY_NAME)
+
+
+def resolve_db_template_path(name: str) -> Path | None:
+    """Resolve um nome ou alias de template de banco de dados YAML customizado."""
+    key = name.strip().lower()
+    if not key:
+        return None
+    canonical = _DB_ALIAS_TO_CANONICAL.get(key)
+    if canonical is None:
+        return None
+    path = _DB_TEMPLATES_BY_NAME[canonical].path
+    return path if path.is_file() else None
+
+
+def read_db_template_text(name: str) -> tuple[str, Path]:
+    """Lê o texto YAML comentado de um template de banco de dados (`materials_db` ou `grids_db`)."""
+    path = resolve_db_template_path(name)
+    if path is None or not path.is_file():
+        raise FileNotFoundError(f"Template de banco de dados não encontrado: {name!r}")
+    return path.read_text(encoding="utf-8"), path
 
 
 def list_preset_choices_with_files() -> dict[str, str]:
@@ -138,6 +226,9 @@ def list_template_names_map() -> dict[str, str]:
     for p in _OFFICIAL_PRESETS:
         alias_part = f" (aliases: {', '.join(p.aliases)})" if p.aliases else ""
         out[p.name] = f"{p.description}{alias_part} [io/presets/{p.filename}]"
+    for t in _DB_TEMPLATES:
+        alias_part = f" (aliases: {', '.join(t.aliases)})" if t.aliases else ""
+        out[t.name] = f"{t.description}{alias_part} [data/templates/{t.filename}]"
     return out
 
 

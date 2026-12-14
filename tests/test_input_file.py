@@ -751,7 +751,25 @@ def test_openmc_style_yaml_round_trip_and_all_file_backed_presets(tmp_path: Path
     w16 = load_input(get_preset_path("westinghouse_16x16"))
     assert w16.bundle is not None
     assert w16.bundle.guide_tube_positions == WESTINGHOUSE_16X16_GUIDE_TUBES
+    assert w16.bundle.rod_diameter == pytest.approx(9.500e-3)
+    assert w16.bundle.height == pytest.approx(3.6576)
+    assert w16.fuel.r_fuel == pytest.approx(4.096e-3)
+    assert w16.fuel.r_clad_inner == pytest.approx(4.178e-3)
+    assert w16.fuel.r_clad_outer == pytest.approx(4.750e-3)
     assert len(w16.spacer_grids.items) == 8
+
+    w16_ngf = load_input(get_preset_path("westinghouse_16x16_ngf"))
+    assert w16_ngf.bundle is not None
+    assert w16_ngf.bundle.guide_tube_positions == WESTINGHOUSE_16X16_GUIDE_TUBES
+    assert w16_ngf.bundle.pitch == pytest.approx(12.32e-3)
+    assert w16_ngf.bundle.rod_diameter == pytest.approx(9.144e-3)
+    assert w16_ngf.bundle.height == pytest.approx(3.6576)
+    assert w16_ngf.fuel.fuel_material == "uo2_inb"
+    assert w16_ngf.fuel.clad_material == "zirlo"
+    assert w16_ngf.fuel.r_fuel == pytest.approx(3.922e-3)
+    assert w16_ngf.fuel.r_clad_inner == pytest.approx(4.001e-3)
+    assert w16_ngf.fuel.r_clad_outer == pytest.approx(4.572e-3)
+    assert len(w16_ngf.spacer_grids.items) == 11
 
     beavrs = load_input(get_preset_path("core_beavrs_17x17"))
     assert beavrs.core is not None
@@ -1021,3 +1039,93 @@ def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) 
     assert res_psbt.report.mass_balance_error < 1e-12
     assert res_psbt.report.energy_balance_error < 1e-11
     assert res_psbt.benchmark_comparison is not None
+
+
+def test_grade_detalhada_materiais_preset_and_db_templates_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Valida preset `grade_detalhada_materiais`, exemplo ATF Anexo A e templates `materials_db`/`grids_db`."""
+    from pysubchannel.core.database import MaterialDatabase, SpacerGridDatabase
+
+    # 1. Exemplo executável com Anexo A (Santos 2012) + decaimento Yang-Chung + ATF (U3Si2/FeCrAl)
+    atf_example = REPO_ROOT / "examples" / "inputs" / "grade_anexo_a_e_materiais_atf.yaml"
+    assert atf_example.is_file()
+    res_atf = run_input_file(atf_example, output_dir=tmp_path / "atf_out")
+    assert res_atf.report.converged
+    assert res_atf.report.mass_balance_error < 1e-12
+    assert res_atf.report.energy_balance_error < 1e-11
+    assert res_atf.session.fuel_state is not None
+    assert res_atf.session.geom.grid_chun_oh_params.shape[0] == res_atf.session.geom.n_z
+    assert float(np.max(res_atf.session.geom.grid_chun_oh_params[:, :, 0])) > 0.0
+
+    # 2. Alias do preset oficial
+    sim_tpl = SimulationInput.from_template("santos2012_grid")
+    assert sim_tpl.mode == "bundle"
+    assert sim_tpl.fuel.fuel_material == "u3si2"
+    assert sim_tpl.fuel.clad_material == "fecral"
+    assert len(sim_tpl.spacer_grids.items) == 3
+
+    # 3. `pysubchannel init materials_db` e `pysubchannel init grids_db` geram bancos válidos utilizáveis
+    mat_db_path = tmp_path / "meus_materiais.yaml"
+    grid_db_path = tmp_path / "minhas_grades.yaml"
+    assert cli_main(["init", "materials_db", "-o", str(mat_db_path)]) == 0
+    assert cli_main(["init", "grids_db", "-o", str(grid_db_path)]) == 0
+    _ = capsys.readouterr()
+    assert mat_db_path.is_file() and grid_db_path.is_file()
+
+    mdb = MaterialDatabase.load(mat_db_path)
+    assert "meu_uo2_gd_95td" in mdb.list_names()
+    assert "meu_un_atf" in mdb.list_names()
+    assert "meu_revestimento_cr" in mdb.list_names()
+    assert "minha_vareta_atf_17x17" in mdb.list_fuel_rod_presets()
+
+    gdb = SpacerGridDatabase.load(grid_db_path)
+    assert "minha_grade_aletada_asc" in gdb.list_templates()
+    assert "meu_banco_5_grades" in gdb.list_banks()
+
+    # 4. Execução ponta-a-ponta de um caso consumindo os dois templates de banco gerados
+    custom_case = tmp_path / "caso_bancos_custom.yaml"
+    custom_case.write_text(
+        f"""
+case:
+  name: teste_bancos_templates
+geometry:
+  type: bundle
+  n_rods: 2
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 1.5 m
+  n_z: 10
+  boundary_condition: symmetry
+spacer_grids:
+  grids_db: "{grid_db_path.as_posix()}"
+  items:
+    - z_center: 0.75 m
+      template: minha_grade_aletada_asc
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3200.0
+  t_inlet: 292 C
+  q_rod_avg: 20 kW/m
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+  materials_db: "{mat_db_path.as_posix()}"
+  fuel_material: meu_un_atf
+  clad_material: meu_revestimento_cr
+  n_fuel_rings: 6
+  n_clad_rings: 2
+solver:
+  two_phase: true
+  max_outer_iter: 120
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+""",
+        encoding="utf-8",
+    )
+    res_cust = run_input_file(custom_case, output_dir=tmp_path / "cust_out")
+    assert res_cust.report.converged
+    assert res_cust.report.mass_balance_error < 1e-12
+    assert res_cust.report.energy_balance_error < 1e-11
+    assert res_cust.session.fuel_state is not None

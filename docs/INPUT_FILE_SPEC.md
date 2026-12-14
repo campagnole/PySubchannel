@@ -80,7 +80,7 @@ outputs:                 # Opcional: exportação automática de resultados
 
 ### 3.1 Modo `bundle` (Feixe / Elemento Combustível PWR)
 - **Mínimo com geometria explícita:** `geometry.{type: bundle, n_rods, pitch, rod_diameter, height, n_z}` + `operating.{pressure_out, t_inlet, mass_flux|total_mass_flow, q_rod_avg|total_power}`.
-- **Mínimo com preset de elemento:** `geometry.{type: bundle, preset: westinghouse_17x17 | kwu_16x16 | westinghouse_16x16}` (+ overrides opcionais como `n_z`, `boundary_condition`, `wall_distance`) + `operating.{...}`.
+- **Mínimo com preset de elemento:** `geometry.{type: bundle, preset: westinghouse_17x17 | kwu_16x16 | westinghouse_16x16 | westinghouse_16x16_ngf}` (+ overrides opcionais como `n_z`, `boundary_condition`, `wall_distance`) + `operating.{...}`.
 - Suporta `guide_tube_arrangement` (`none`, `westinghouse_17x17`, `kwu_16x16`, `westinghouse_16x16`, `center`, `custom`), `guide_tube_positions`, `guide_tube_diameter`, `radial_profile` (`uniform`, `cosine`, `custom` + `radial_power_map`) e `axial_profile` (`sine`, `uniform`).
 
 ### 3.2 Modo `core` (Núcleo Completo Multi-Escala & Heterogêneo — Onda 3 / `v0.3.2`)
@@ -103,14 +103,19 @@ outputs:                 # Opcional: exportação automática de resultados
 - `pysubchannel run caso.yaml` (ou atalho direto `pysubchannel caso.yaml`)
 - `pysubchannel validate caso.yaml [--check-build]`
 - `pysubchannel presets [nome]` — lista todos os arquivos `.yaml` de presets oficiais em `src/pysubchannel/io/presets/` (ou imprime o conteúdo legível de um preset)
-- `pysubchannel init [preset] [-o caso.yaml]` — copia um arquivo de preset legível como ponto de partida
+- `pysubchannel init [preset|materials_db|grids_db] [-o arquivo.yaml]` — copia um arquivo de preset legível (ex.: `grade_detalhada_materiais`) ou um template editável de banco de dados customizado (`materials_db` / `grids_db`)
 - `pysubchannel schema [caminho]` (aliases: `banana`, `help-input`)
+- `pysubchannel db [materials|grids|assemblies|benchmarks] [nome] [--db-file arquivo.yaml]` — inspeciona e audita os bancos de dados YAML modulares (materiais de pastilha/revestimento, coeficientes de arrasto Tabela A.1, templates e bancos de grades espaçadoras e elementos padrão)
 - `pysubchannel --version`
 
-### 4.2 Presets Legíveis Baseados em Arquivos (`src/pysubchannel/io/presets/`)
-Todos os 11 presets oficiais (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_heterogeneous_mixed.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são **arquivos YAML reais, autocontidos, comentados e imediatamente executáveis** com todos os diâmetros, passos, posições de tubos guias, grades espaçadoras, mapas de núcleo e condições operacionais declarados à vista.
+### 4.2 Presets Legíveis e Templates de Bancos YAML (`src/pysubchannel/io/presets/` e `data/templates/`)
+Todos os 13 presets oficiais (`pwr_3x3.yaml`, `grade_detalhada_materiais.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `westinghouse_16x16_ngf.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_heterogeneous_mixed.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são **arquivos YAML reais, autocontidos, comentados e imediatamente executáveis** com todos os diâmetros, passos, posições de tubos guias, grades espaçadoras, materiais modulares (`fuel_material`/`clad_material`), mapas de núcleo e condições operacionais declarados à vista (incluindo as dimensões oficiais de Angra 1 16STD/16NGF e Angra 2 de Boone et al., 2004 e Faria & Sadde, 2011).
+- **Templates para definir grades e propriedades customizadas fora do código:**
+  - `pysubchannel init grade_detalhada_materiais -o meu_caso.yaml` — caso executável completo demonstrando perda de carga mecanística Anexo A (`loss_model: chun_oh_in`, espessura da tira, formas Tabela A.1, áreas projetadas, decaimento pós-grade `yang_chung_1996` em 2 escalas) e materiais modulares (`fuel_material`, `clad_material`, `fuel_porosity`).
+  - `pysubchannel init materials_db -o meus_materiais.yaml` (espelho em [`examples/databases/materials_custom_template.yaml`](../examples/databases/materials_custom_template.yaml)) — template completo para declarar novos combustíveis, revestimentos e presets de vareta nas 4 leis (`fink_maxwell_eucken`, `polynomial`, `tabulated`, `constant`), referenciado via `fuel.materials_db`.
+  - `pysubchannel init grids_db -o minhas_grades.yaml` (espelho em [`examples/databases/spacer_grids_custom_template.yaml`](../examples/databases/spacer_grids_custom_template.yaml)) — template completo para customizar coeficientes de arrasto Tabela A.1 (`drag_coefficients`), templates de grades (`grid_templates`) e bancos axiais (`grid_banks`), referenciado via `spacer_grids.grids_db`.
 - Referências `preset: <nome>` (no topo do arquivo ou em `geometry.preset`) ou `preset: ./meu_base.yaml` carregam diretamente os dados desses arquivos YAML e mesclam os overrides do usuário.
-- Consulte [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](../examples/inputs/nucleo_heterogeneo_anomalo.yaml) (núcleo misto 3×3 com elementos distintos + combustível anômalo com *swelling*, *bowing* e bloqueio axial), [`examples/inputs/nuscale_smr.yaml`](../examples/inputs/nuscale_smr.yaml) (reator SMR **NuScale NPM-160**, 37 elementos NuFuel-HTP2™ 17×17 em circulação natural) e [`examples/inputs/reator_customizado_completo.yaml`](../examples/inputs/reator_customizado_completo.yaml) (guia didático completo de criação de um reator do zero, sem usar nenhum preset).
+- Consulte [`examples/inputs/grade_anexo_a_e_materiais_atf.yaml`](../examples/inputs/grade_anexo_a_e_materiais_atf.yaml) (feixe 5×5 com grades Anexo A de Santos 2012 + mistura Yang-Chung + vareta ATF `u3si2`/`fecral`), [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](../examples/inputs/nucleo_heterogeneo_anomalo.yaml), [`examples/inputs/nuscale_smr.yaml`](../examples/inputs/nuscale_smr.yaml) e [`examples/inputs/reator_customizado_completo.yaml`](../examples/inputs/reator_customizado_completo.yaml).
 
 ### 4.3 API Python (`pysubchannel.io`)
 - `sim = SimulationInput.from_file("caso.yaml")` / `load_input("caso.yaml")`

@@ -165,6 +165,21 @@ def test_layer_dag_import_boundaries() -> None:
             "pysubchannel.io",
             "pysubchannel.benchmarks",
         ),
+        "pysubchannel.core.database": (
+            "pysubchannel.closures",
+            "pysubchannel.core.fuel",
+            "pysubchannel.core.builders",
+            "pysubchannel.core.grids",
+            "pysubchannel.core.core_map",
+            "pysubchannel.backends",
+            "pysubchannel.session",
+            "pysubchannel.performance",
+            "pysubchannel.coupling",
+            "pysubchannel.optimization",
+            "pysubchannel.gui",
+            "pysubchannel.io",
+            "pysubchannel.benchmarks",
+        ),
         # Anel 0B: Fechamentos físicos & condução radial 1D
         "pysubchannel.closures": (
             "pysubchannel.core.builders",
@@ -392,3 +407,24 @@ def test_core_governance_documents_exist() -> None:
     """Assegura presença dos documentos normativos de física, arquitetura e diretrizes IA."""
     for rel_path in ("AGENTS.md", "docs/PHYSICS_SPEC.md", "docs/ARCHITECTURE.md"):
         assert (REPO_ROOT / rel_path).is_file(), f"Documento normativo ausente: {rel_path}"
+
+
+def test_no_hardcoded_material_properties_in_fuel_module() -> None:
+    """Garante filosofia modular: propriedades de UO2/Zircaloy vivem apenas em `data/materials.yaml`."""
+    fuel_src = (SRC_ROOT / "core" / "fuel.py").read_text(encoding="utf-8")
+    tree = ast.parse(fuel_src)
+    func_names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert "_k_uo2_fink" not in func_names
+    assert "_k_zircaloy_matpro" not in func_names
+    for forbidden_literal in ("7.5408", "17.692", "3.6142", "16.35", "7.51", "2.09e-2", "1.45e-5", "7.67e-9"):
+        assert forbidden_literal not in fuel_src, (
+            f"Constante de material hardcoded encontrada em core/fuel.py: {forbidden_literal}"
+        )
+
+    for yaml_name in (
+        "materials.yaml",
+        "spacer_grids.yaml",
+        "assemblies.yaml",
+        "benchmarks_santos2012.yaml",
+    ):
+        assert (SRC_ROOT / "data" / yaml_name).is_file(), f"Banco YAML ausente: {yaml_name}"

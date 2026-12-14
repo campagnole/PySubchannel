@@ -103,8 +103,10 @@ fluid:
   source: auto                  # auto (IAPWS via CoolProp ou fallback analítico) | iapws | analytic | file
 
 fuel:
-  enabled: true                 # Condução radial 1D: UO2 (Fink 2000) + gap He + Zircaloy-4 (MATPRO)
-  r_fuel: 4.095 mm              # Raio externo da pastilha de UO2
+  enabled: true                 # Condução radial 1D via banco modular `materials.yaml`
+  fuel_material: uo2_95td       # uo2_95td | uo2_100td | uo2_94td | mox_95td | u3si2 (ou materials_db)
+  clad_material: zircaloy_4     # zircaloy_4 | zirlo | m5 | fecral | ss316 | ss304
+  r_fuel: 4.095 mm              # Raio externo da pastilha combustível
   r_clad_inner: 4.180 mm        # Raio interno do revestimento (gap radial He = 85 um)
   r_clad_outer: 4.750 mm        # Raio externo do revestimento (D_rod / 2 = 9.50 / 2 mm)
   h_gap: 10000 W/(m^2*K)        # Condutância térmica do gap de hélio

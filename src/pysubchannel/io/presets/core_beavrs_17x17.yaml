@@ -116,6 +116,8 @@ fluid:
 
 fuel:
   enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
   r_fuel: 4.095 mm
   r_clad_inner: 4.180 mm
   r_clad_outer: 4.750 mm

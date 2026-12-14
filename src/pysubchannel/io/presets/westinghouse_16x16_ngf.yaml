@@ -1,0 +1,153 @@
+# ==============================================================================
+# PySubchannel — Preset Oficial: Elemento Westinghouse/INB 16x16-21 16NGF (Angra 1)
+# Arquivo: src/pysubchannel/io/presets/westinghouse_16x16_ngf.yaml
+# ==============================================================================
+# Elemento combustível avançado 16x16 Next Generation Fuel (16NGF — Angra 1 /
+# Kori 2 / Krško), desenvolvido conjuntamente por INB, KNFC e Westinghouse:
+#   • 256 posições (16 x 16) = 235 varetas combustíveis UO2 (ZIRLO™) + 20 tubos
+#     guias ZIRLO™ (tube-in-tube) + 1 tubo de instrumentação [7, 7] (21 frias).
+#   • Passo P = 12.32 mm (0.485 in = 12.319 mm), D_rod = 9.144 mm (0.360 in),
+#     r_fuel = 3.922 mm, r_clad_inner = 4.001 mm, r_clad_outer = 4.572 mm,
+#     comprimento ativo H = 3.6576 m (365.76 cm), densidade UO2 = 10.55 g/cm³.
+#   • Grades: extremas + protetora em Inconel; grades intermediárias (Mid) e
+#     grades misturadoras intermediárias (IFM) em ZIRLO™ (ganho DNB > 20%).
+#   • Núcleo de Angra 1: 121 elementos combustíveis (Boone et al. 2004, Tab. 1).
+#
+# Referências primárias:
+#   - Boone, M. L., King, S. J., Pulver, E. F., Jeon, K.-L., Esteves, R., &
+#     Kurinčič, B. (2004), "Development of an Advanced 16x16 Westinghouse Type
+#     PWR Fuel Assembly for Slovenia", 5th Int. Conf. Nuclear Option, Dubrovnik.
+#   - Faria, E. F. & Sadde, L. M. (2011), "Optimum Moderation in Criticality
+#     Safety Evaluations at Nuclear Fuel Fabrication Facility", INAC 2011,
+#     Belo Horizonte, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tab. 8, p. 8).
+#   - Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN (modelo mecanístico
+#     Anexo A `chun_oh_in`; nota: a grade experimental CDTN ASC de Santos 2012 é
+#     uma grade protótipo distinta da 16NGF).
+
+case:
+  name: westinghouse_16x16_ngf_angra1
+  description: "Elemento Westinghouse/INB 16x16-21 16NGF Angra 1 (235 varetas ZIRLO D=9,144 mm, 21 tubos, IFMs)"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 16
+  pitch: 12.32 mm               # 0.485 in = 12.319 mm (Boone et al. 2004); 1.232 cm (Faria & Sadde 2011)
+  rod_diameter: 9.144 mm        # 0.360 in = 9.144 mm (Boone et al. 2004; 2 * 0.4572 cm Faria & Sadde 2011)
+  guide_tube_diameter: 12.01 mm
+  height: 3.6576 m              # 365.76 cm = 144 in (Faria & Sadde 2011, Tabela 8, nota 3)
+  n_z: 24
+  boundary_condition: symmetry
+  guide_tube_arrangement: custom
+  guide_tube_positions:
+    # 20 tubos guias ZIRLO™ + 1 tubo de instrumentação [7, 7] (0-indexado 0..15)
+    - [2, 4]
+    - [2, 8]
+    - [2, 11]
+    - [4, 2]
+    - [4, 13]
+    - [5, 5]
+    - [5, 8]
+    - [5, 10]
+    - [7, 2]
+    - [7, 5]
+    - [7, 7]
+    - [8, 10]
+    - [8, 13]
+    - [10, 5]
+    - [10, 7]
+    - [10, 10]
+    - [11, 2]
+    - [11, 13]
+    - [13, 4]
+    - [13, 7]
+    - [13, 11]
+
+spacer_grids:
+  # Grades 16NGF (Boone et al. 2004, Tab. 5): extremas Inconel (NMV) + grades
+  # estruturais intermediárias ZIRLO™ (MV) + 3 grades misturadoras intermediárias
+  # ZIRLO™ (IFM) no terço superior, avaliadas com o modelo mecanístico `chun_oh_in`.
+  decay_superposition: max
+  items:
+    - z_center: 0.04 m
+      template: westinghouse_17x17_nmv
+      loss_model: chun_oh_in
+    - z_center: 0.61 m
+      template: westinghouse_17x17_mv
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 1.13 m
+      template: westinghouse_17x17_mv
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 1.65 m
+      template: westinghouse_17x17_mv
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 1.91 m
+      template: westinghouse_17x17_ifm
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 2.17 m
+      template: westinghouse_17x17_mv
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 2.43 m
+      template: westinghouse_17x17_ifm
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 2.69 m
+      template: westinghouse_17x17_mv
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 2.95 m
+      template: westinghouse_17x17_ifm
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 3.21 m
+      template: westinghouse_17x17_mv
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+    - z_center: 3.62 m
+      template: westinghouse_17x17_nmv
+      loss_model: chun_oh_in
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3400.0
+  t_inlet: 288.0 C
+  q_rod_avg: 18.0 kW/m
+  axial_profile: sine
+  radial_profile: cosine
+  radial_peaking_factor: 1.30
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  # Dimensões exatas A1NGF (Faria & Sadde 2011, INAC 2011, Tabela 1; Boone et al. 2004):
+  fuel_material: uo2_inb        # UO2 INB rho = 10.55 g/cm³ (~96.26% TD)
+  clad_material: zirlo          # ZIRLO™ (Boone et al. 2004, Sec. 3.2 & Tabela 2)
+  r_fuel: 3.922 mm              # 0.3922 cm
+  r_clad_inner: 4.001 mm        # 0.4001 cm (folga radial He = 79 um)
+  r_clad_outer: 4.572 mm        # 0.4572 cm (D_rod = 9.144 mm = 0.360 in; espessura 0.571 mm)
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  directory: results/westinghouse_16x16_ngf
+  summary_json: true
+  print_summary: true

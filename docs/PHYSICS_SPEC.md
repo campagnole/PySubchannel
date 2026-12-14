@@ -46,13 +46,22 @@ $$\frac{(u^*_g w'_g)_{n+1} - (u^*_g w'_g)_n}{\Delta z_n} + \frac{K_{G,g}}{2 \rho
 
 onde $K_{G,g} = \gamma_{K,g}\,K_G$ ($\gamma_{K,g} = \text{gap\_k\_mult}[g]$, igual a $1.0$ em malhas pino-a-pino e escalado pelo número equivalente de fileiras de varetas em malhas *coarse*/multi-escala na Seção 10.2). O acoplamento pressão–velocidade é resolvido globalmente via esquema **SIMPLE** com matriz esparsa Simétrica Positiva Definida (SPD) de correção de pressão $P'$, assegurando conservação exata de massa a cada iteração. Nos planos de fronteira $z = 0$ e $z = H$, perdas localizadas de bocal inferior ($K_{\text{inlet},i}$), bocal superior / aranha ($K_{\text{outlet},i}$) e bloqueios locais parciais/totais seguem a Seção 10.3.
 
-## 4. Condução Radial 1D na Vareta Combustível
+## 4. Condução Radial 1D na Vareta Combustível e Banco de Dados de Materiais
 $$\frac{1}{r} \frac{d}{dr}\left(k(T) \, r \frac{dT}{dr}\right) + q'''(r, z_n) = 0$$
-- **Pastilha ($\text{UO}_2$, 95% TD):** condutividade de Fink (2000), Volumes Finitos harmônicos ($O(\Delta r^2)$) + TDMA/Picard.
-- **Gap de Hélio:** condutância equivalente $h_{gap}$.
-- **Revestimento (Zircaloy-4):** condutividade MATPRO/IAEA e resistência cilíndrica logarítmica exata.
-- **Contorno Convectivo:** Dittus-Boelter em monofásico, limitado por ebulição nucleada de **Thom (1965)** quando $T_{w,1\phi} > T_{sat} + \Delta T_{sat,Thom}$.
+Todas as propriedades termofísicas sólidas residem exclusivamente no banco de dados modular `src/pysubchannel/data/materials.yaml` (extensível por arquivos YAML do usuário), compilado no Anel 0A (`core/database.py`) em arrays SoA contíguos (`float64`/`int32`) para avaliação pura em `@njit(cache=True)` sem constantes fixas no código:
+- **Leis de condutividade térmica $k(T)$ suportadas pelo banco de dados:**
+  1. **Fink–Maxwell-Eucken (`fink_maxwell_eucken`):** para combustíveis óxidos ($\text{UO}_2$ 95% TD, 94% TD, 100% TD; MOX 95% TD), com $\tau = T_{\text{clip}} \times 10^{-3}$, porosidade $\phi$ e fator $\beta_\phi$:
+     $$k(T) = \left[\frac{c_0}{c_1 + c_2\tau + c_3\tau^2} + \frac{c_4}{\tau^{2.5}}\exp\!\left(-\frac{c_5}{\tau}\right)\right]\frac{1 - \phi}{1 + \beta_\phi\,\phi}$$
+     Para $\text{UO}_2$ 95% TD (Fink, 2000; *J. Nucl. Mater.* 279:1–18): $c_0 = 100$, $c_1 = 7.5408$, $c_2 = 17.692$, $c_3 = 3.6142$, $c_4 = 6400$, $c_5 = 16.35$, $\phi = 0.05$, $\beta_\phi = 0.5$, $T \in [300, 3100]\text{ K}$.
+  2. **Polinomial (`polynomial`):** $k(T) = \sum_{m=0}^{4} a_m T_{\text{clip}}^m$ para revestimentos e combustíveis metálicos/silicetos (Zircaloy-4 MATPRO/IAEA: $a_0 = 7.51$, $a_1 = 2.09\times 10^{-2}$, $a_2 = -1.45\times 10^{-5}$, $a_3 = 7.67\times 10^{-9}$, $T \in [300, 1800]\text{ K}$; além de ZIRLO, M5, FeCrAl, SS316, SS304, Inconel 718 e $\text{U}_3\text{Si}_2$).
+  3. **Tabulada (`tabulated`):** interpolação linear contínua sobre pares $(T_j, k_j)$ em SI definidos em YAML.
+  4. **Constante (`constant`):** valor escalar $k_0$ (verificação analítica).
+- **Pastilha:** Volumes Finitos harmônicos ($O(\Delta r^2)$) + TDMA/Picard.
+- **Gap de Hélio:** condutância equivalente $h_{gap}$ [$\text{W}/(\text{m}^2\cdot\text{K})$].
+- **Revestimento:** resistência cilíndrica logarítmica exata por anel com $k(T)$ do material selecionado no banco.
+- **Contorno Convectivo:** Dittus-Boelter em monofásico (multiplicado por `htc_grid_mult`), limitado por ebulição nucleada de **Thom (1965)** quando $T_{w,1\phi} > T_{sat} + \Delta T_{sat,Thom}$.
 - **Temperatura Doppler (Rowlands):** $T_{Doppler} = \frac{4}{9} T_{center} + \frac{5}{9} T_{surface}$.
+- **Dilatação Térmica Linear (Referência Experimental — Santos, 2012, Eq. 3.15, pp. 65–66):** $\ell_x = \ell_x^{T_0}[1 + \alpha(T - T_0)]$, com coeficientes $\alpha$ registrados em `materials.yaml` (Zircaloy $5.6\times 10^{-6}\text{ K}^{-1}$, aço inox $17\times 10^{-6}\text{ K}^{-1}$, aço estrutural $12\times 10^{-6}\text{ K}^{-1}$, acrílico $70\times 10^{-6}\text{ K}^{-1}$).
 
 ## 5. Modelo Bifásico (Fase 2)
 
@@ -168,29 +177,61 @@ O PySubchannel adota troca turbulenta de massa igual (**EM**, sem transferência
 ### 6.1 Malha Axial Alinhada às Grades
 Quando um conjunto não vazio de grades espaçadoras $\{k = 0, \dots, M-1\}$ é especificado, cada grade de altura de tira $L_{s,k} > 0$ e elevação central $z_{c,k}$ ocupa o intervalo exato $[z_{\text{bot},k}, z_{\text{top},k}] = [\max(0, z_{c,k} - L_{s,k}/2), \min(H, z_{c,k} + L_{s,k}/2)]$ (com ajuste de borda nos extremos $0$ e $H$ para evitar volumes degenerados $< 5\text{ mm}$ e rejeição explícita de sobreposição $z_{\text{top},k} > z_{\text{bot},k+1}$). Cada grade forma exatamente 1 volume axial na malha, e os vãos livres entre grades são subdivididos proporcionalmente ao espaçamento-alvo $\Delta z_{\text{target}} = H / N_z$. Sem grades, a malha permanece uniforme com $N_z$ volumes.
 
-### 6.2 Perda de Carga Localizada ($K_{\text{grid}, n, i}$)
-No volume axial $n$ ocupado pela grade $k$, o coeficiente efetivo de perda localizada $K_{\text{eff}, n, i}$ suporta três formulações selecionáveis por grade:
+### 6.2 Perda de Carga Localizada ($K_{\text{grid}, n, i}$) e Banco de Dados de Grades (`spacer_grids.yaml`)
+Todas as características geométricas padrão de grades espaçadoras (espessuras e alturas de tiras, dimensões de aletas, coeficientes de arrasto por elemento e forma da Tabela A.1, constantes de correlação e bancos Westinghouse 17×17, KWU 16×16, PSBT B5, Karoutas 1995 AS e Santos 2012 CDTN ASC) residem no banco de dados modular `src/pysubchannel/data/spacer_grids.yaml`. No volume axial $n$ ocupado pela grade $k$, o coeficiente efetivo de perda localizada $K_{\text{eff}, n, i}$ suporta quatro formulações selecionáveis por grade:
 1. **Direta (`direct`):** $K_{\text{eff}, n, i} = K_{\text{loss}, k, i}$ (escalar uniforme ou diferenciado por subcanal).
 2. **Rehme (1973) (`rehme`):** a partir da razão de bloqueio projetada $\varepsilon_{k,i} = A_{\text{proj},k,i} / A_i \in [0, 0.9)$ e do número de Reynolds local $\text{Re}_{n,i} = |\dot{m}_{\text{mid}}| D_{h,i} / (A_i \mu_{\text{mid}})$,
    $$C_v(\text{Re}) = \min\!\left(20.0,\; 3.5 + 73.14\,\text{Re}^{-0.264} + 2.79 \times 10^{10}\,\text{Re}^{-2.79}\right), \qquad K_{\text{Rehme}, n, i} = C_v(\text{Re}_{n,i})\,\varepsilon_{k,i}^2$$
    com $\text{Re} \ge 10^3$ na avaliação de $C_v$.
-3. **Decomposição Geométrica Detalhada — In (2001) / Chun & Oh (1998) (`detailed_geometric`):** separa os bloqueios da tira ($\varepsilon_{\text{strap}}$), molas/dimples ($\varepsilon_{\text{spring}}$) e aletas misturadoras ($\varepsilon_{\text{vane}} = \varepsilon_{v,0}\sin\theta_v$ ou informado), com $\varepsilon_{\text{tot}} = \min(0.85, \varepsilon_{\text{strap}} + \varepsilon_{\text{spring}} + \varepsilon_{\text{vane}})$:
-   $$K_{\text{detail}, i} = \frac{C_{d,\text{strap}}\,\varepsilon_{\text{strap},i} + C_{d,\text{spring}}\,\varepsilon_{\text{spring},i} + C_{d,\text{vane}}\,\varepsilon_{\text{vane},i}}{(1 - \varepsilon_{\text{tot},i})^2} + f_{\text{strap}}\frac{L_{s,k}}{D_{h,i}}\frac{\varepsilon_{\text{strap},i}}{(1 - \varepsilon_{\text{tot},i})^2}$$
+3. **Decomposição Geométrica Simplificada (`detailed_geometric`):** compatibilidade legada com soma estática $(C_{d,\text{strap}}\varepsilon_{\text{strap}} + C_{d,\text{spring}}\varepsilon_{\text{spring}} + C_{d,\text{vane}}\varepsilon_{\text{vane}})/(1-\varepsilon_{\text{tot}})^2 + f_{\text{strap}}(L/D_h)\varepsilon_{\text{strap}}/(1-\varepsilon_{\text{tot}})^2$.
+4. **Modelo Mecanístico Completo — Chun & Oh (1998), In et al. (2002) e Santos (2012, Anexo A, pp. 178–180) (`chun_oh_in`):** baseado no balanço de forças hidráulicas com áreas projetadas e molhadas exatas de cada elemento construtivo da grade (tiras de espessura $t_s$ e altura $L$, molas, apoios/*dimples*, soldas e aletas misturadoras) e dependência dinâmica do número de Reynolds local $\text{Re} = U_0 D_h / \nu$ e do número de Reynolds na altura da tira $\text{Re}_L = U_0 L / \nu$:
+   $$\Delta p = K\,\frac{\rho U_0^2}{2}, \qquad K = K_{\text{forma}}^{\text{grade}} + K_{\text{atrito}}^{\text{grade}} + K_{\text{atrito}}^{\text{feixe}} + K_{\text{forma}}^{\text{mistura}}$$
+   - **Perda de forma estrutural ($K_{\text{forma}}^{\text{grade}}$, Eq. A.2–A.3 & Tabela A.1):** com razão de área bloqueada por elemento $\varepsilon_m = A_{s,m}/A_0$ e bloqueio estrutural total $\varepsilon = \min(0.85, \sum_m \varepsilon_m)$:
+     - Modo por componentes (`chun_oh_form_mode="components"`, padrão):
+       $$K_{\text{forma}}^{\text{grade}} = \sum_{m} \frac{C_{d,m}\,\varepsilon_m}{(1 - \varepsilon_m)^2}$$
+       com $C_{d,m}$ lidos de `spacer_grids.yaml` (Tabela A.1 de Santos, 2012, p. 179): tira reta $0.90$, tira arredondada $0.45$, mola horizontal $0.45$, mola vertical $1.20$, apoio horizontal $0.45$, apoio oval $0.76$, solda a montante $1.17$, solda a jusante $0.42$.
+     - Modo semiempírico In et al. (2002) (`chun_oh_form_mode="in_2002"`, $3\times 10^4 < \text{Re} < 10^5$):
+       $$C_{d,g}(\text{Re}) = 2.75 - 0.27\log_{10}(\text{Re}), \qquad K_{\text{forma}}^{\text{grade}} = \frac{C_{d,g}(\text{Re})\,\varepsilon}{(1 - \varepsilon)^2}$$
+   - **Projeção geométrica exata de tiras e área molhada:** quando `strap_thickness` $t_s > 0$ é informado em um feixe quadrado de passo $P$ e distância de parede $w_{\text{dist}}$, o compilador calcula exatamente para cada subcanal:
+     - Interno: $A_{s,\text{tira}} = 2 P t_s - t_s^2$, $A_f = 4(P - t_s)L$;
+     - Borda (com tira periférica): $A_{s,\text{tira}} = (P + w_{\text{dist}})t_s - t_s^2$, $A_f = (2 w_{\text{dist}} + P - 2 t_s)L$;
+     - Canto: $A_{s,\text{tira}} = 2 w_{\text{dist}} t_s - t_s^2$, $A_f = 2(w_{\text{dist}} - t_s)L$.
+     Para aletas misturadoras de área de pá $A_{\text{pá}}$, ângulo $\theta_v$ e multiplicidade $N_v$ por subcanal, $A_v = N_v A_{\text{pá}}\sin\theta_v$ e $\varepsilon_v = A_v / A_0$.
+   - **Atrito de camada limite sobre as tiras ($K_{\text{atrito}}^{\text{grade}}$, Eq. A.4–A.6):** placa plana com transição laminar $\to$ turbulenta em $\text{Re}_{L,\text{crit}} = 30\,000$ ($L_t = L\min(1, \text{Re}_{L,\text{crit}}/\text{Re}_L)$, $\text{Re}_{L_t} = \min(\text{Re}_L, \text{Re}_{L,\text{crit}})$):
+     $$C_{f,\text{lam}} = \frac{1.328}{\sqrt{\text{Re}_{L_t}}}, \qquad C_{f,\text{tur}} = \frac{0.455}{\left(\log_{10}\text{Re}_L\right)^{2.58}}, \qquad K_{\text{atrito}}^{\text{grade}} = \left(C_{f,\text{lam}}\frac{L_t}{L} + \frac{\max[C_{f,\text{tur}}(L - L_t), 0]}{L}\right)\frac{A_f / A_0}{(1 - \varepsilon)^2}$$
+   - **Atrito acelerado no feixe de varetas dentro da grade ($K_{\text{atrito}}^{\text{feixe}}$, Eq. A.7–A.9):** com $\lambda(\text{Re}) = 0.184\,\text{Re}^{-0.2}$ para $\text{Re} > 3\times 10^4$, $0.316\,\text{Re}^{-0.25}$ para $2300 \le \text{Re} \le 3\times 10^4$ e $64/\text{Re}$ para $\text{Re} < 2300$:
+     $$K_{\text{atrito}}^{\text{feixe}} = \frac{\lambda(\text{Re})\,(L / D_h)}{(1 - \varepsilon)^2}$$
+     No solver de subcanal (onde o atrito nu $\lambda_{\text{solver}}(\text{Re})\,L/D_h$ já integra a equação de momento axial da célula), soma-se apenas o **excesso por contração** $\Delta K_{\text{atrito}}^{\text{feixe}} = K_{\text{atrito}}^{\text{feixe}} - \lambda_{\text{solver}}(\text{Re})\,(L/D_h)$ (sem dupla contagem), de modo que a perda total da célula reproduza exatamente Eq. (A.2).
+   - **Perda de forma do dispositivo misturador ($K_{\text{forma}}^{\text{mistura}}$, Eq. A.10 & Tabela A.1):**
+     $$K_{\text{forma}}^{\text{mistura}} = C_{dm}\,\frac{A_v}{A_0}$$
+     com $C_{dm} = 1.17$ (Chun & Oh, 1998 — aletas *split* AS) ou $C_{dm} = 0.72$ (In et al., 2002 — aletas 22° / ASC), lidos de `spacer_grids.yaml`.
 
-No kernel de momento axial, soma-se $K_{\text{eff}, n, i} = K_{\text{grid}, n, i} + C_v(\text{Re}_{n,i})\,\varepsilon_{\text{Rehme}, n, i}^2$, multiplicado por $\phi_{\text{grid}}^2$ em regime bifásico.
+No kernel de momento axial, soma-se $K_{\text{eff}, n, i} = K_{\text{grid}, n, i} + C_v(\text{Re}_{n,i})\,\varepsilon_{\text{Rehme}, n, i}^2 + K_{\text{Chun-Oh,excess}, n, i}(\text{Re}_{n,i}, \text{Re}_{L,n,i})$, multiplicado por $\phi_{\text{grid}}^2$ em regime bifásico.
 
 ### 6.3 Intensificação de Mistura Turbulenta e Decaimento Axial ($\beta_{\text{eff}}$)
-A jusante de cada grade $k$ ($z_{\text{mid}, n} \ge z_{\text{top},k}$, $\Delta z_k = z_{\text{mid},n} - z_{\text{top},k}$), com $D_{h,g} = \frac{1}{2}(D_{h,\text{from}[g]} + D_{h,\text{to}[g]})$:
-$$\Delta\beta_{k}(n, g) = \Delta\beta_{0,k} \exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{mix},k}\,D_{h,g}}\right), \qquad \beta_{\text{eff}}(n, g) = \beta_{\text{bare}} + \mathcal{S}_k\big[\Delta\beta_k(n, g)\big]$$
-onde o operador de superposição $\mathcal{S}_k$ é configurável: envelope máximo (`max`, padrão), grade imediatamente a montante (`nearest`) ou soma linear (`sum`).
+A jusante de cada grade $k$ ($z_{\text{mid}, n} \ge z_{\text{top},k}$, $\Delta z_k = z_{\text{mid},n} - z_{\text{top},k}$), com $D_{h,g} = \frac{1}{2}(D_{h,\text{from}[g]} + D_{h,\text{to}[g]})$, suportam-se dois modelos selecionáveis via `mixing_decay_model`:
+1. **Exponencial clássico (`exponential`, padrão):**
+   $$\Delta\beta_{k}(n, g) = \Delta\beta_{0,k} \exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{mix},k}\,D_{h,g}}\right)$$
+2. **Yang & Chung (1996b) — Correlação de turbulência pós-grade (Santos, 2012, Eq. 2.22, p. 42 & Fig. 4.4/4.5/4.16) (`yang_chung_1996`):**
+   $$\Delta\beta_{k}(n, g) = \Delta\beta_{0,k} \exp\!\left(-c_{\text{YC}}\left(\frac{\Delta z_k}{D_{h,g}} + z_{0,\text{YC}}\right)\right)$$
+   com $c_{\text{YC}} = 0.387$ e $z_{0,\text{YC}} = 0.57$ (e amplitude nominal $A_{\text{YC}} = 3.97558\,\beta_{\text{bare}}$ quando `delta_beta_mv` não é sobrescrito), capturando o rápido decaimento da turbulência nos primeiros $10\text{–}15\,D_h$ verificado por LDV em Yang & Chung (1996b) e Santos (2012).
 
-### 6.4 Fluxo Cruzado Direcionado por Aletas Misturadoras (Split-Vane)
-Cada grade com aletas misturadoras define um padrão de orientação por gap $s_{\text{vane}, k, g} \in [-1, +1]$ (`none`, `checkerboard_swirl`, `uniform_x`, `uniform_y` ou vetor customizado $(N_{\text{gap}},)$). No padrão canônico `checkerboard_swirl` (Westinghouse/PSBT) sobre gaps internos, $s_x(i_x, i_y) = (-1)^{i_x + i_y}$ e $s_y(i_x, i_y) = -(-1)^{i_x + i_y}$, garantindo divergência líquida nula em todos os subcanais internos. O coeficiente direcionado com decaimento axial ($\lambda_{\text{vane}, k} \approx 8\,D_h$) é:
-$$C_{\text{vane}}(n, g) = \mathcal{S}_k\!\left[s_{\text{vane},k,g}\,C_{\text{vane},0,k}\exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{vane},k}\,D_{h,g}}\right)\right]$$
+A combinação entre múltiplas grades usa $\beta_{\text{eff}}(n, g) = \beta_{\text{bare}} + \mathcal{S}_k\big[\Delta\beta_k(n, g)\big]$, onde $\mathcal{S}_k \in \{\text{max}, \text{nearest}, \text{sum}\}$.
+
+### 6.4 Fluxo Cruzado Direcionado por Aletas Misturadoras (Split-Vane) e Decaimento do Movimento Secundário ($SF$)
+Cada grade com aletas misturadoras define um padrão de orientação por gap $s_{\text{vane}, k, g} \in [-1, +1]$ (`none`, `checkerboard_swirl`, `uniform_x`, `uniform_y` ou vetor customizado $(N_{\text{gap}},)$). No padrão canônico `checkerboard_swirl` (Westinghouse/PSBT) sobre gaps internos, $s_x(i_x, i_y) = (-1)^{i_x + i_y}$ e $s_y(i_x, i_y) = -(-1)^{i_x + i_y}$, garantindo divergência líquida nula em todos os subcanais internos. O coeficiente direcionado com decaimento axial exponencial simples ou em duas escalas (campo próximo de *crossflow* rápido $\lambda_{\text{near}}$ + campo distante de vórtice/*swirl* $\lambda_{\text{vane}}$, calibrado nos dados LDV de Santos, 2012) é:
+$$f_{\text{decay},k}(\Delta z_k, D_{h,g}) = w_{\text{near},k}\exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{near},k}\,D_{h,g}}\right) + (1 - w_{\text{near},k})\exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{vane},k}\,D_{h,g}}\right)$$
+$$C_{\text{vane}}(n, g) = \mathcal{S}_k\!\left[s_{\text{vane},k,g}\,C_{\text{vane},0,k}\,f_{\text{decay},k}(\Delta z_k, D_{h,g})\right]$$
+com redução exata ao decaimento exponencial único quando $w_{\text{near},k} = 0$. Os valores referenciais extraídos de Santos (2012) e armazenados em `spacer_grids.yaml` distinguem claramente o regime de mistura:
+- **Grade AS *swirl*-dominante (Karoutas et al., 1995; Santos, 2012, Fig. 4.7):** $SF_0 = 0.218$, $\lambda_{\text{vane}} = 15.09\,D_h$ ($R^2 = 0.996$);
+- **Grade ASC *crossflow*-dominante com corte (CDTN; Santos, 2012, Fig. 4.18 & Fig. 4.21):** decaimento mais acelerado no campo próximo ($SF_0 = 0.151$, $\lambda_{\text{vane}} = 10.08\,D_h$ em 1 escala, $R^2 = 0.952$; ou 2 escalas com $R^2 = 0.998$).
+
+Para validação quantitativa contra medidas LDV/PIV (Santos, 2012, Eq. 3.34 e 3.60, pp. 83 e 104), define-se o **Índice de Movimento Secundário Médio por plano axial ($SF$):**
+$$SF_{\text{sub}}(z_n) = \frac{\sum_{g \in \mathcal{G}_{\text{eval}}} s_g \left|v_{\text{lat}, n, g}\right|}{\sum_{g \in \mathcal{G}_{\text{eval}}} s_g \bar{u}_{\text{ax}, n, g}}, \qquad v_{\text{lat}, n, g} = \frac{w'_{n+1, g}}{\bar{\rho}_{n+1, g}\,s_g}$$
 Dois modos de acoplamento são selecionáveis via `SolverConfig.vane_crossflow_mode`:
-1. **`momentum` (padrão, conservativo via SIMPLE):** define $C_{\text{vane}}(n, g)$ como a razão adimensional de deflexão lateral alvo ($v_{\text{vane}} / u_{\text{ax}}$, com $C_{\text{vane},0} = 2\,\varepsilon_{\text{vane}}\sin\theta_v\cos\theta_v$ por padrão) e adiciona o termo fonte de deflexão das aletas calibrado pela perda lateral $K_G$ no RHS da equação de momento lateral do gap $g$ (Seção 3.4):
-   $$F_{\text{vane}, g, n} = K_G\,|C_{\text{vane}}(n, g)|\,C_{\text{vane}}(n, g)\,\frac{\bar{G}_{g, n+1}^2}{2\bar{\rho}_{g, n+1}}\,\frac{s_g}{l_g}$$
-   No limite de gradiente transversal nulo ($\Delta P = 0$), o equilíbrio de arrasto reproduz exatamente $w'_g = C_{\text{vane}}\,\bar{G}_g\,s_g$; a correção global de pressão $P'$ impõe continuidade exata em todos os volumes ($< 10^{-12}$).
+1. **`momentum` (padrão, conservativo via SIMPLE):** define $C_{\text{vane}}(n, g)$ como a razão adimensional de deflexão lateral alvo ($v_{\text{vane}} / u_{\text{ax}}$, com $C_{\text{vane},0} = 2\,\varepsilon_{\text{vane}}\sin\theta_v\cos\theta_v$ por padrão) e $w'_{\text{vane}, n, g} = C_{\text{vane}}(n, g)\,\bar{G}_{g, n+1}\,s_g$, adicionando no RHS da equação discreta de momento lateral do gap $g$ (Seção 3.4) o termo consistente de impulso convectivo + equilíbrio de arrasto das aletas:
+   $$F_{\text{vane}, g, n} = \left(a_{\text{inert}, g, n} + a_{\text{fric}, g, n}\right) w'_{\text{vane}, n, g} - \frac{u_{\text{prev}, g, n}}{\Delta z_n}\,w'_{\text{vane}, n-1, g}$$
+   No limite de gradiente transversal nulo ($\Delta P = 0$), a decomposição $\tilde{w}' = w' - w'_{\text{vane}}$ elimina o atraso inercial artificial da malha axial e reproduz exatamente $w'_g(z) = C_{\text{vane}}(z)\,\bar{G}_g\,s_g$ desde a face superior da grade ($z = z_{\text{top}}$), enquanto o desvio induzido por pressão $\tilde{w}'$ obedece integralmente à equação SIMPLE e impõe continuidade exata em todos os volumes ($< 10^{-12}$).
 2. **`thermal` (didático, troca térmica direcionada sem alterar $P'$):** decompõe $C_{\text{vane}}$ na camada de pré-processamento em sua projeção de divergência nula $C_{\text{swirl}}$ ($\sum_{g \in \mathcal{G}(i)} S_{i,g}\,C_{\text{swirl}, g} = 0$) e componente residual $C_{\text{disp}} = C_{\text{vane}} - C_{\text{swirl}}$, aplicando advecção direcional de vórtice $w'_{\text{swirl}, g} = C_{\text{swirl}}(n, g)\,\bar{G}_g s_g$ e dispersão simétrica $\frac{1}{2}|C_{\text{disp}}|\,\bar{G}_g s_g$ na equação de energia implícita, preservando estritamente dominância diagonal, entalpia uniforme e balanço global de energia ($< 10^{-11}$).
 
 ### 6.5 Intensificação Convectiva de HTC — Yao, Hochreiter & Leech (1982)
@@ -213,6 +254,34 @@ Tabela 2D $(P, h)$ para propriedades de líquido ($\rho, T, \mu, k, c_p$) e curv
   - **S3 (Lateral, 2×1/4 aquecido):** $A = 68.464 \times 10^{-6}\text{ m}^2$, $P_h = 14.923 \times 10^{-3}\text{ m}$, $P_w = 44.923 \times 10^{-3}\text{ m}$.
   - **S4 (Canto, 1×1/4 aquecido):** $A = 42.592 \times 10^{-6}\text{ m}^2$, $P_h = 7.461 \times 10^{-3}\text{ m}$, $P_w = 33.161 \times 10^{-3}\text{ m}$.
 - **Exercício 2 (Feixe 5×5 B5):** 25 varetas, 36 subcanais, 60 gaps, duto de $64.9\text{ mm}$, $L = 3.658\text{ m}$, distribuição radial Tipo A (3×3 internas = 100%, 16 periféricas = 85%), 17 grades espaçadoras (7 MV, 2 NMV, 8 simples) modeladas via `SpacerGridSpec` e medição nos 4 subcanais centrais em $z = 3.177\text{ m}$ (Run 5.1121, $\alpha_{exp} = 0.1791$).
+
+### 8.2 Benchmarks de Perda de Carga e Movimento Secundário Pós-Grade — Santos (2012, UFMG/CDTN)
+Referência bibliográfica: A. A. C. dos Santos, *"Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR"*, Tese de Doutorado, UFMG/CDTN, Belo Horizonte, Nov. 2012. Todos os dados experimentais, dimensões e referências estão armazenados em `src/pysubchannel/data/benchmarks_santos2012.yaml` e validados por `src/pysubchannel/benchmarks/santos2012.py`:
+- **Propriedades da água a baixa pressão ($5^\circ\text{C} < T < 60^\circ\text{C}$, Eq. 3.16 e 3.18, p. 66, ajustadas da IAPWS-IF97):**
+  $$\rho(T_C) = -4.20822\times 10^{-3}\,T_C^2 - 3.731448\times 10^{-2}\,T_C + 1000.52806\;[\text{kg/m}^3]$$
+  $$\mu(T_C) = -4.88346\times 10^{-9}\,T_C^3 + 7.8748\times 10^{-7}\,T_C^2 - 5.10784\times 10^{-5}\,T_C + 1.748098\times 10^{-3}\;[\text{Pa}\cdot\text{s}]$$
+- **Grade Aletada 1 — Karoutas et al. (1995) AS (Split-Vane sem corte, $25^\circ$, Seção 3.2.1 & 4.1):** feixe central periódico $2\times 2$ ($P = 12.70\text{ mm}$, $D = 9.53\text{ mm}$, $A_0 = 359.84\text{ mm}^2$, $D_h = 12.02\text{ mm}$), tiras $L = 40.0\text{ mm} \times t_s = 0.48\text{ mm}$ sem molas/apoios, 8 aletas ($10 \times 4.5\text{ mm}$, $25^\circ$), água a $26.67^\circ\text{C}$, $4.83\text{ bar}$, $U_0 = 6.79\text{ m/s}$ ($\text{Re} \approx 9.5\times 10^4$). Validação de $\Delta P_{\text{grade}}$ (trecho O–A = $102.7\text{ mm}$, ref. $19.81\text{ kPa} \pm 15\%$), $\Delta P_{\text{varetas}}$ (trecho A–G = $465.8\text{ mm}$, ref. $16.56\text{ kPa}$) e decaimento LDV de $SF(z/p)$ em 7 estações ($z/p \in [1.0, 37.68]$, $\lambda_{\text{vane}} = 15.09\,D_h$).
+- **Grade Aletada 2 — Grade Protótipo Experimental CDTN ASC (Split-Vane com corte, Seção 3.1, 3.2.2 & 4.2):** feixe $5\times 5$ no Circuito Água-Ar (CAA/CDTN) em duto quadrado $H = 68.35\text{ mm}$ ($P = 12.32\text{ mm}$, $D = 9.20\text{ mm}$, $A_{\text{free}} = 3009.8\text{ mm}^2$, $D_h = 12.09\text{ mm}$, espaçamento entre grades $L_g = 523.0\text{ mm}$), água a $26.0^\circ\text{C}$, $3.72\text{ bar}$, $\dot{m} = 11.97\text{ kg/s}$, $U_0 = 3.96\text{ m/s}$ ($\text{Re} \approx 5.6\times 10^4$), com tiras, molas, apoios, soldas e aletas ASC com corte (grade protótipo independente da 16NGF). Validação de $\Delta P$ ao longo das tomadas 2–9 ($523\text{ mm}$, ref. Chun–Oh/In $148.92\text{ mbar}$, acordo experimental de $13.6\%$ dentro dos $15\%$ da correlação) e decaimento LDV de $SF(z/p)$ em 5 estações ($z = 15, 30, 90, 230, 450\text{ mm} \Rightarrow z/p \in [1.22, 36.53]$).
+
+### 8.3 Dados de Referência de Elementos Combustíveis PWR Brasileiros (Angra 1 e Angra 2)
+As dimensões nominais e materiais dos elementos combustíveis de **Angra 1** (**16STD** original e **16NGF** avançado, projeto conjunto INB/KNFC/Westinghouse implementado em Angra 1, Kori 2 e Krško — 121 elementos no núcleo) e de **Angra 2** (**KWU 16×16-20**) armazenados em `src/pysubchannel/data/assemblies.yaml`, `src/pysubchannel/data/materials.yaml` e nos presets `westinghouse_16x16.yaml`, `westinghouse_16x16_ngf.yaml` e `kwu_16x16.yaml` seguem estritamente **Boone et al. (2004)** e **Faria & Sadde (2011, INAC 2011, Tabela 1 e Tabela 8)**:
+
+| Parâmetro (SI / Nominal) | **Angra 1 — 16STD (`A1STD`)** | **Angra 1 — 16NGF (`A1NGF`)** | **Angra 2 — KWU (`A2`)** |
+|---|---|---|---|
+| Arranjo / Varetas + Tubos Guias | 16×16 (235 + 21) | 16×16 (235 + 21) | 16×16 (236 + 20) |
+| Passo entre varetas $P$ | $12.32\text{ mm}$ ($0.485\text{ in} = 12.319\text{ mm}$) | $12.32\text{ mm}$ ($0.485\text{ in} = 12.319\text{ mm}$) | $14.30\text{ mm}$ |
+| Diâmetro externo da vareta $D_{\text{rod}}$ | $9.500\text{ mm}$ ($0.374\text{ in}$) | $9.144\text{ mm}$ ($0.360\text{ in}$) | $10.750\text{ mm}$ |
+| Raio da pastilha $\text{UO}_2$ ($r_{\text{fuel}}$) | $4.096\text{ mm}$ | $3.922\text{ mm}$ | $4.555\text{ mm}$ |
+| Altura da pastilha $\text{UO}_2$ | $9.8\text{ mm}$ | $9.4\text{ mm}$ | $11.0\text{ mm}$ |
+| Raio interno do revestimento ($r_{ci}$) | $4.178\text{ mm}$ | $4.001\text{ mm}$ | $4.650\text{ mm}$ |
+| Raio externo do revestimento ($r_{co}$) | $4.750\text{ mm}$ | $4.572\text{ mm}$ | $5.375\text{ mm}$ |
+| Comprimento ativo ($H$) | $3.6576\text{ m}$ ($365.76\text{ cm}$) | $3.6576\text{ m}$ ($365.76\text{ cm}$) | $3.900\text{ m}$ |
+| Densidade nominal $\text{UO}_2$ (`uo2_inb`) | $10\,550\text{ kg/m}^3$ ($10.55\text{ g/cm}^3$) | $10\,550\text{ kg/m}^3$ ($10.55\text{ g/cm}^3$) | $10\,550\text{ kg/m}^3$ ($10.55\text{ g/cm}^3$) |
+| Liga de revestimento / tubos guias | Zircaloy-4 (`zircaloy_4`) | ZIRLO™ (`zirlo`, *tube-in-tube*) | Zircaloy-4 (`zircaloy_4`) |
+| Grades estruturais / IFM | Inconel (Mid), sem IFM | ZIRLO™ (Mid + IFMs, ganho DNB $>20\%$), Inconel (Top/Bottom/P-Grid) | Zircaloy-4 / Inconel |
+| Elementos no núcleo | 121 (Angra 1) | 121 (Angra 1) | 193 (Angra 2) |
+
+> **Nota de dissociação (CDTN vs. 16NGF):** A seção de testes experimental $5\times 5$ de **Santos (2012, Seção 8.2)** (`santos_2012_cdtn_5x5` / `santos_2012_cdtn_asc`) utiliza uma **grade protótipo** aletada com corte (ASC) e varetas de $D = 9.20\text{ mm}$, sendo totalmente independente do elemento combustível comercial **Angra 1 16NGF** ($D = 9.144\text{ mm}$, $r_{co} = 4.572\text{ mm}$, $r_{ci} = 4.001\text{ mm}$, $r_{\text{fuel}} = 3.922\text{ mm}$, Boone et al., 2004; Faria & Sadde, 2011).
 
 ## 9. Critérios Obrigatórios de Verificação
 1. **Conservação Global:** $|\sum_i \dot{m}_{i, N_z} - \sum_i \dot{m}_{i, 0}| / \dot{m}_{tot} < 10^{-12}$ e erro de balanço entálpico $< 10^{-11}$ (monofásico, bifásico, com grades/aletas nos modos `momentum` e `thermal`, e em núcleos multi-escala com bocais, bloqueios parciais/totais e modo `uniform_pressure`).
@@ -303,3 +372,25 @@ O construtor multi-escala (`ReactorCoreBuilder`) suporta opcionalmente um **cat�
 4. **Bocais Inferior/Superior e Condução Radial 1D Distintos por Tipo:**
    - Cada tipo $t$ pode sobrescrever as perdas e bloqueios base de entrada ($K_{\text{in,base},t}, \varepsilon_{\text{in,base},t}$) e saída ($K_{\text{out,base},t}, \varepsilon_{\text{out,base},t}$) — combinadas por $f_{i,t}$ em canais compartilhados e somadas a quaisquer *orificing*, bloqueios pontuais ou aranha RCCA.
    - Cada tipo $t$ pode fornecer seu próprio `FuelRodSpec` ($r_{\text{fuel},t}, r_{\text{ci},t}, r_{\text{co},t}, h_{\text{gap},t}$), compilado em arrays SoA contíguos por vareta (`float64`, tamanho $N_{\text{rods,tot}}$) para o kernel `@njit(cache=True)` `solve_core_fuel_rods`, preservando exatamente o fluxo térmico de superfície $q'' = q' / (2\pi r_{\text{co},r})$ em varetas de diferentes diâmetros ou com *gap* degradado.
+
+---
+
+## 11. Referências Bibliográficas
+1. **Beus, S. G. (1970).** *Two-Phase Turbulent Mixing Model for Flow in Rod Bundles*, WAPD-T-2438, Bettis Atomic Power Laboratory.
+2. **Boone, M. L., King, S. J., Pulver, E. F., Jeon, K.-L., Esteves, R., & Kurinčič, B. (2004).** *Development of an Advanced 16x16 Westinghouse Type PWR Fuel Assembly for Slovenia*, Proc. 5th International Conference on Nuclear Option in Countries with Small and Medium Electricity Grids, Dubrovnik, Croatia, May 16–20, 2004, pp. 1–11.
+3. **Bowring, R. W. (1962).** *Physical Model, Based on Bubble Detachment, and Calculation of Steam Voidage in the Sub-Cooled Region of a Heated Channel*, OECD Halden Reactor Project Report HPR-10.
+4. **Chexal, B., Lellouche, G., Horowitz, J., & Healzer, J. (1992).** *A Void Fraction Correlation for Generalized Applications*, Prog. Nucl. Energy, 27(4), 255–295.
+5. **Chun, T. H., & Oh, D. S. (1998).** *A Pressure Drop Model for Spacer Grids With and Without Flow Mixing Vanes*, J. Nucl. Sci. Technol., 35(7), 508–510.
+6. **Faria, E. F., & Sadde, L. M. (2011).** *Optimum Moderation in Criticality Safety Evaluations at Nuclear Fuel Fabrication Facility*, Proc. 2011 International Nuclear Atlantic Conference — INAC 2011, Belo Horizonte, MG, Brazil, Oct. 24–28, 2011, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tabela 8, p. 8).
+7. **Fink, J. K. (2000).** *Thermophysical Properties of Uranium Dioxide*, J. Nucl. Mater., 279(1), 1–18.
+8. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
+9. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
+10. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
+11. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
+12. **OECD/NEA (2012).** *International Benchmark on Pressurized Water Reactor Sub-Channel and Bundle Tests (PSBT)*, Vol. I–III, NEA/NSC/DOC(2012)1.
+13. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
+14. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
+15. **Santos, A. A. C. dos (2012).** *Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR*, Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Nov. 2012 (Anexo A, pp. 178–180; Cap. 3–4).
+16. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
+17. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
+18. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.

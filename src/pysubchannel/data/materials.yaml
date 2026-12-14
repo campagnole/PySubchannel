@@ -1,0 +1,318 @@
+# Banco de Dados Modular de Materiais Solidos e Presets de Vareta Combustivel — PySubchannel
+# Todas as grandezas estao estritamente em unidades SI (K, W/(m.K), kg/m^3, J/(kg.K), 1/K, m, W/(m^2.K)).
+#
+# Leis suportadas para condutividade termica k(T):
+#   - constant:            k(T) = k
+#   - polynomial:          k(T) = sum_{j=0}^{m} coeffs[j] * T^j  (com T truncado em [t_min, t_max])
+#   - fink_maxwell_eucken: k_100(T) = 100 / (a0 + a1*tau + a2*tau^2) + (b0 / tau^b1) * exp(-b2 / tau),
+#                          tau = T * 1e-3, k(T) = k_100(T) * (1 - p) / (1 + beta * p)
+#   - tabulated:           interpolacao linear por partes em (t_k, k_w_mk) com truncamento nas extremidades
+schema_version: 1
+
+materials:
+  # ==================== COMBUSTIVEIS NUCLEARES ====================
+  uo2_95td:
+    category: fuel
+    display_name: "UO2 (95% TD)"
+    citation: "Fink, J. K. (2000), Thermophysical properties of uranium dioxide, J. Nucl. Mater. 279, 1-18."
+    density_ref: 10412.0       # kg/m^3 (0.95 * 10960)
+    cp_ref: 300.0              # J/(kg.K)
+    alpha_linear: 1.0e-5       # 1/K
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0
+      t_max: 3100.0
+      a0: 7.5408
+      a1: 17.692
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.05
+      porosity_beta: 0.5
+
+  uo2_100td:
+    category: fuel
+    display_name: "UO2 (100% TD)"
+    citation: "Fink, J. K. (2000), J. Nucl. Mater. 279, 1-18 (densidade teorica plena)."
+    density_ref: 10960.0
+    cp_ref: 300.0
+    alpha_linear: 1.0e-5
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0
+      t_max: 3100.0
+      a0: 7.5408
+      a1: 17.692
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.0
+      porosity_beta: 0.5
+
+  uo2_94td:
+    category: fuel
+    display_name: "UO2 (94% TD)"
+    citation: "Fink, J. K. (2000), J. Nucl. Mater. 279, 1-18 com fator Maxwell-Eucken (p = 0.06)."
+    density_ref: 10302.4
+    cp_ref: 300.0
+    alpha_linear: 1.0e-5
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0
+      t_max: 3100.0
+      a0: 7.5408
+      a1: 17.692
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.06
+      porosity_beta: 0.5
+
+  uo2_inb:
+    category: fuel
+    display_name: "UO2 INB Angra 1/2 (10.55 g/cm3, 96.26% TD)"
+    citation: "Faria, E. F. & Sadde, L. M. (2011), INAC 2011, Tabela 1 (rho = 10.55 g/cm^3 para A1STD, A1NGF e A2); k(T) Fink (2000) com p = 0.0374."
+    density_ref: 10550.0
+    cp_ref: 300.0
+    alpha_linear: 1.0e-5
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0
+      t_max: 3100.0
+      a0: 7.5408
+      a1: 17.692
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.0374
+      porosity_beta: 0.5
+
+  mox_95td:
+    category: fuel
+    display_name: "MOX (U,Pu)O2 (~5% Pu, 95% TD)"
+    citation: "Duriez et al. (2000), J. Nucl. Mater. 277, 143-158; IAEA-TECDOC-1496 (2006)."
+    density_ref: 10450.0
+    cp_ref: 305.0
+    alpha_linear: 1.05e-5
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0
+      t_max: 3000.0
+      a0: 8.6500
+      a1: 18.800
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.05
+      porosity_beta: 0.5
+
+  u3si2:
+    category: fuel
+    display_name: "U3Si2 (ATF, 95% TD)"
+    citation: "White, J. T. et al. (2015), Thermophysical properties of U3Si2 to 1773 K, J. Nucl. Mater. 464, 275-280."
+    density_ref: 11590.0
+    cp_ref: 240.0
+    alpha_linear: 1.5e-5
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1773.0
+      coeffs: [6.004, 1.175e-2]
+
+  # ==================== REVESTIMENTOS & MATERIAIS ESTRUTURAIS ====================
+  zircaloy_4:
+    category: cladding
+    display_name: "Zircaloy-4"
+    citation: "MATPRO / NUREG/CR-6150; IAEA-TECDOC-1496 (2006); dilatacao linear de Santos (2012), p. 66."
+    density_ref: 6560.0
+    cp_ref: 330.0
+    alpha_linear: 5.6e-6
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1800.0
+      coeffs: [7.51, 2.09e-2, -1.45e-5, 7.67e-9]
+
+  zirlo:
+    category: cladding
+    display_name: "ZIRLO (Zr-1Nb-1Sn)"
+    citation: "IAEA-TECDOC-1496 (2006); FRAPCON-4 (PNNL-19418, 2015); Boone et al. (2004, Dubrovnik, Sec. 3.2-3.3 — revestimento, tubos guia e grades Mid/IFM do 16NGF Angra 1)."
+    density_ref: 6550.0
+    cp_ref: 330.0
+    alpha_linear: 5.6e-6
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1800.0
+      coeffs: [8.20, 1.65e-2, -1.10e-5, 6.20e-9]
+
+  m5:
+    category: cladding
+    display_name: "M5 (Zr-1%Nb-O)"
+    citation: "IAEA-TECDOC-1496 (2006); FRAPCON-4 (PNNL-19418, 2015)."
+    density_ref: 6500.0
+    cp_ref: 330.0
+    alpha_linear: 5.6e-6
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1800.0
+      coeffs: [12.767, -5.4348e-4, 8.9818e-6]
+
+  fecral:
+    category: cladding
+    display_name: "FeCrAl (ATF C26M / APMT)"
+    citation: "Terrani, K. A. et al. (2014), J. Nucl. Mater. 448; ORNL/TM-2015/522."
+    density_ref: 7100.0
+    cp_ref: 500.0
+    alpha_linear: 1.15e-5
+    thermal_conductivity:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1400.0
+      t_k: [300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 1000.0, 1200.0, 1400.0]
+      k_w_mk: [11.0, 13.0, 15.0, 16.9, 18.7, 20.4, 23.6, 26.8, 29.8]
+
+  ss316:
+    category: structural
+    display_name: "Aco Inoxidavel AISI 316L"
+    citation: "ASME BPVC Sec. II-D; dilatacao linear de Santos (2012), Sec. 3.1.3.1, p. 66."
+    density_ref: 7950.0
+    cp_ref: 500.0
+    alpha_linear: 1.7e-5
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1500.0
+      coeffs: [9.248, 1.571e-2]
+
+  ss304:
+    category: structural
+    display_name: "Aco Inoxidavel AISI 304"
+    citation: "ASME BPVC Sec. II-D; Incropera & DeWitt; dilatacao linear de Santos (2012), p. 66."
+    density_ref: 7900.0
+    cp_ref: 500.0
+    alpha_linear: 1.7e-5
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1500.0
+      coeffs: [10.33, 1.54e-2]
+
+  inconel_718:
+    category: structural
+    display_name: "Inconel-718 (Grades Espacadoras)"
+    citation: "Special Metals / ASME BPVC Sec. II-D."
+    density_ref: 8190.0
+    cp_ref: 435.0
+    alpha_linear: 1.3e-5
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1300.0
+      coeffs: [6.40, 1.65e-2]
+
+  housing_steel:
+    category: structural
+    display_name: "Aco Carbono da Carcaca Experimental (CDTN)"
+    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Sec. 3.1.3.1, p. 66."
+    density_ref: 7850.0
+    cp_ref: 470.0
+    alpha_linear: 1.2e-5
+    thermal_conductivity:
+      law: constant
+      t_min: 273.15
+      t_max: 600.0
+      k: 50.0
+
+  acrylic_pmma:
+    category: structural
+    display_name: "Acrilico PMMA (Janela Optica LDV)"
+    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Sec. 3.1.3.1, p. 66."
+    density_ref: 1180.0
+    cp_ref: 1470.0
+    alpha_linear: 7.0e-5
+    thermal_conductivity:
+      law: constant
+      t_min: 273.15
+      t_max: 360.0
+      k: 0.19
+
+  pvc:
+    category: structural
+    display_name: "PVC (Tubulacao Experimental)"
+    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Sec. 3.1.3.1, p. 66."
+    density_ref: 1380.0
+    cp_ref: 900.0
+    alpha_linear: 6.7e-5
+    thermal_conductivity:
+      law: constant
+      t_min: 273.15
+      t_max: 340.0
+      k: 0.16
+
+  # ==================== GAS DE GAP ====================
+  helium:
+    category: gap_gas
+    display_name: "Helio (Gas de Preenchimento do Gap)"
+    citation: "MATPRO / NUREG/CR-6150 (k_He = 2.639e-3 * T^0.7085)."
+    density_ref: 0.164
+    cp_ref: 5193.0
+    alpha_linear: 0.0
+    thermal_conductivity:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2000.0
+      t_k: [300.0, 500.0, 700.0, 900.0, 1100.0, 1400.0, 1700.0, 2000.0]
+      k_w_mk: [0.1502, 0.2157, 0.2737, 0.3270, 0.3769, 0.4470, 0.5129, 0.5754]
+
+# Presets geometricos e de materiais de varetas combustiveis PWR (SI)
+fuel_rod_presets:
+  westinghouse_17x17:
+    description: "Vareta padrao Westinghouse 17x17 (VERA/BEAVRS)"
+    r_fuel: 4.095e-3
+    r_clad_inner: 4.180e-3
+    r_clad_outer: 4.750e-3
+    h_gap: 10000.0
+    n_fuel_rings: 10
+    n_clad_rings: 3
+    fuel_material: uo2_95td
+    clad_material: zircaloy_4
+
+  kwu_16x16:
+    description: "Vareta padrao Siemens/KWU 16x16-20 Angra 2 / A2 (Faria & Sadde 2011, INAC 2011, Tabela 1)"
+    r_fuel: 4.555e-3
+    r_clad_inner: 4.650e-3
+    r_clad_outer: 5.375e-3
+    h_gap: 10000.0
+    n_fuel_rings: 10
+    n_clad_rings: 3
+    fuel_material: uo2_inb
+    clad_material: zircaloy_4
+
+  westinghouse_16x16_std:
+    description: "Vareta Westinghouse 16STD Angra 1 / A1STD (Boone et al. 2004; Faria & Sadde 2011, Tabela 1)"
+    r_fuel: 4.096e-3
+    r_clad_inner: 4.178e-3
+    r_clad_outer: 4.750e-3
+    h_gap: 10000.0
+    n_fuel_rings: 10
+    n_clad_rings: 3
+    fuel_material: uo2_inb
+    clad_material: zircaloy_4
+
+  westinghouse_16x16_ngf:
+    description: "Vareta Westinghouse 16NGF Angra 1 / A1NGF (Boone et al. 2004, D=9.144 mm ZIRLO; Faria & Sadde 2011, Tabela 1)"
+    r_fuel: 3.922e-3
+    r_clad_inner: 4.001e-3
+    r_clad_outer: 4.572e-3
+    h_gap: 10000.0
+    n_fuel_rings: 10
+    n_clad_rings: 3
+    fuel_material: uo2_inb
+    clad_material: zirlo

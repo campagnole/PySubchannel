@@ -238,8 +238,10 @@ fluid:
 
 fuel:
   enabled: true
-  # Dimensões oficiais da vareta NuFuel-HTP2™ (pastilha UO2 + gap He + liga M5®):
+  # Dimensões oficiais da vareta NuFuel-HTP2™ (pastilha UO2 + gap He + liga M5® do banco `materials.yaml`):
   #   • OD pastilha = 8,115 mm | ID revest. = 8,280 mm | OD revest. = 9,500 mm (espess. 0,61 mm)
+  fuel_material: uo2_95td
+  clad_material: m5
   r_fuel: 4.058 mm
   r_clad_inner: 4.140 mm
   r_clad_outer: 4.750 mm

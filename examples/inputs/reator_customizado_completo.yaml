@@ -231,8 +231,10 @@ fluid:
 
 fuel:
   enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
   # Raios consistentes com rod_diameter = 9.60 mm (r_clad_outer = 4.80 mm):
-  #   • Espessura do revestimento Zry-4 = 0.59 mm | Gap de hélio = 0.09 mm (90 um)
+  #   • Espessura do revestimento = 0.59 mm | Gap de hélio = 0.09 mm (90 um)
   r_fuel: 4.12 mm
   r_clad_inner: 4.21 mm
   r_clad_outer: 4.80 mm

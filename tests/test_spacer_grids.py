@@ -11,6 +11,7 @@ from pysubchannel.backends.base import SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend, _darcy_friction
 from pysubchannel.benchmarks.psbt import build_psbt_b5_geometry
 from pysubchannel.closures.spacer_grids import (
+    chun_oh_grid_k_excess,
     in_detailed_grid_k,
     rehme_drag_cv,
     w3_spacer_factor_tong,
@@ -107,9 +108,9 @@ def _build_1d_channel_with_grid(grid: SpacerGridSpec | None) -> SubchannelGeomet
     return geom
 
 
-@pytest.mark.parametrize("loss_model", ["direct", "rehme", "detailed_geometric"])
+@pytest.mark.parametrize("loss_model", ["direct", "rehme", "detailed_geometric", "chun_oh_in"])
 def test_1d_analytical_grid_pressure_drop_models(loss_model: str) -> None:
-    """Valida queda de pressão analítica exata 1D para os 3 modelos de perda de grade."""
+    """Valida queda de pressão analítica exata 1D para os 4 modelos de perda de grade."""
     fluid = build_analytic_pwr_table(constant_properties=True)
     rho = 710.0
     mu = 8.6e-5
@@ -147,6 +148,12 @@ def test_1d_analytical_grid_pressure_drop_models(loss_model: str) -> None:
         k_expected = 1.15
     elif loss_model == "rehme":
         k_expected = rehme_drag_cv(re) * (0.25 ** 2)
+    elif loss_model == "chun_oh_in":
+        cell_idx = int(np.argmax(geom.grid_chun_oh_params[:, 0, 0]))
+        p = geom.grid_chun_oh_params[cell_idx, 0, :]
+        k_expected = chun_oh_grid_k_excess(
+            re, f_d, dh, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]
+        )
     else:
         k_expected = in_detailed_grid_k(0.14, 0.05, 0.06, 0.040, dh)
 

@@ -222,6 +222,8 @@ fluid:
 
 fuel:
   enabled: true
+  fuel_material: uo2_95td       # Banco `materials.yaml`: uo2_95td | mox_95td | u3si2 | ...
+  clad_material: zircaloy_4     # Banco `materials.yaml`: zircaloy_4 | zirlo | m5 | fecral | ...
   r_fuel: 4.095 mm
   r_clad_inner: 4.180 mm
   r_clad_outer: 4.750 mm

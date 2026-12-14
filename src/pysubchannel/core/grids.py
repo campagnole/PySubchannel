@@ -10,12 +10,19 @@ from scipy.sparse import csc_matrix
 from scipy.sparse.linalg import splu
 
 from pysubchannel.closures.nozzles import blockage_loss_coefficient
-from pysubchannel.closures.spacer_grids import in_detailed_grid_k, yhl_htc_multiplier
-from pysubchannel.core.geometry import SubchannelGeometry
+from pysubchannel.closures.spacer_grids import (
+    in_detailed_grid_k,
+    secondary_flow_decay_factor,
+    yhl_htc_multiplier,
+)
+from pysubchannel.core.database import SpacerGridDatabase
+from pysubchannel.core.geometry import N_CHUN_OH_PARAMS, SubchannelGeometry
 
-VALID_LOSS_MODELS = frozenset({"direct", "rehme", "detailed_geometric"})
+VALID_LOSS_MODELS = frozenset({"direct", "rehme", "detailed_geometric", "chun_oh_in"})
 VALID_VANE_PATTERNS = frozenset({"none", "checkerboard_swirl", "uniform_x", "uniform_y", "custom"})
 VALID_DECAY_SUPERPOSITIONS = frozenset({"max", "nearest", "sum"})
+VALID_MIXING_DECAY_MODELS = frozenset({"exponential", "yang_chung_1996"})
+VALID_CHUN_OH_FORM_MODES = frozenset({"component_sum", "in_reynolds"})
 
 
 @dataclass(frozen=True)
@@ -33,7 +40,7 @@ class SpacerGridSpec:
     grid_type: str = "mv"  # "simple", "support", "nmv", "mv", "ifm"
 
     # Perda de carga localizada
-    loss_model: str = "direct"  # "direct", "rehme", "detailed_geometric"
+    loss_model: str = "direct"  # "direct", "rehme", "detailed_geometric", "chun_oh_in"
     k_loss: float = 0.8
     blockage_ratio: float = 0.22
     eps_strap: float = 0.14
@@ -43,23 +50,44 @@ class SpacerGridSpec:
     cd_spring: float = 1.40
     cd_vane: float = 1.00
     f_strap: float = 0.02
+    # Parâmetros geométricos detalhados para modelo mecanístico Anexo A (Santos, 2012)
+    strap_thickness: float | None = None  # Espessura real da tira t_s [m]
+    strap_shape: str = "straight"         # "straight" | "rounded" (Tabela A.1)
+    spring_shape: str = "horizontal"      # "horizontal" | "vertical" (Tabela A.1)
+    dimple_shape: str = "horizontal"      # "horizontal" | "oval" (Tabela A.1)
+    eps_dimple: float = 0.0
+    eps_weld_up: float = 0.0
+    eps_weld_down: float = 0.0
+    wetted_area_ratio: float | None = None  # Override opcional de A_f / A_0
+    vane_blade_area: float | None = None    # Área real de uma aleta [m^2]
+    vanes_per_subchannel: float = 0.0       # Número médio de aletas por subcanal
+    vane_drag_type: str = "as_chun_oh_1998"  # "as_chun_oh_1998" | "as_in_2002_22deg" | "none"
+    cd_vane_override: float | None = None
+    chun_oh_form_mode: str = "component_sum"  # "component_sum" (Eq. A.2) | "in_reynolds" (Eq. A.3)
     # Fatores multiplicativos opcionais por tipo de subcanal: (("interior", 1.0), ...)
     channel_type_factors: tuple[tuple[str, float], ...] = ()
     # Vetor explícito por subcanal (sobrepõe k_loss ou blockage_ratio se informado)
     per_channel_values: tuple[float, ...] | None = None
 
-    # Aletas misturadoras & mistura turbulenta
+    # Aletas misturadoras & mistura turbulenta pós-grade
     vane_pattern: str = "none"  # "none", "checkerboard_swirl", "uniform_x", "uniform_y", "custom"
     vane_pattern_custom: tuple[float, ...] | None = None
     vane_angle_deg: float = 0.0
     delta_beta_mv: float = 0.0
+    mixing_decay_model: str = "exponential"  # "exponential" | "yang_chung_1996"
     decay_length_mix_dh: float = 12.0
     vane_force_strength: float = 0.0
     decay_length_vane_dh: float = 8.0
+    vane_decay_near_weight: float = 0.0      # Peso de decaimento de campo próximo em [0, 1]
+    decay_length_vane_near_dh: float = 2.0   # Comprimento de decaimento próximo [D_h]
 
     # Fator de espaçador no CHF (Westinghouse W-3 / Tong)
     tdc: float = 0.0
     f_chf_override: float = 0.0
+
+    # Rastreabilidade e banco modular YAML
+    template: str | None = None
+    grids_db_path: str | None = None
 
     def __post_init__(self) -> None:
         if self.strap_height <= 0.0 or not math.isfinite(self.strap_height):
@@ -92,8 +120,58 @@ class SpacerGridSpec:
             )
         if self.decay_length_mix_dh <= 0.0 or self.decay_length_vane_dh <= 0.0:
             raise ValueError("Comprimentos de decaimento em D_h devem ser estritamente positivos.")
+        if self.decay_length_vane_near_dh <= 0.0:
+            raise ValueError("decay_length_vane_near_dh deve ser > 0.")
+        if not (0.0 <= self.vane_decay_near_weight <= 1.0):
+            raise ValueError(
+                f"vane_decay_near_weight deve estar em [0, 1], recebido {self.vane_decay_near_weight}."
+            )
+        if self.mixing_decay_model.strip().lower() not in VALID_MIXING_DECAY_MODELS:
+            raise ValueError(
+                f"mixing_decay_model inválido: '{self.mixing_decay_model}'. "
+                f"Use um de {sorted(VALID_MIXING_DECAY_MODELS)}."
+            )
+        if self.chun_oh_form_mode.strip().lower() not in VALID_CHUN_OH_FORM_MODES:
+            raise ValueError(
+                f"chun_oh_form_mode inválido: '{self.chun_oh_form_mode}'. "
+                f"Use um de {sorted(VALID_CHUN_OH_FORM_MODES)}."
+            )
+        if self.strap_thickness is not None and (
+            self.strap_thickness <= 0.0 or not math.isfinite(self.strap_thickness)
+        ):
+            raise ValueError(f"strap_thickness deve ser > 0, recebido {self.strap_thickness}.")
+        if self.wetted_area_ratio is not None and (
+            self.wetted_area_ratio < 0.0 or not math.isfinite(self.wetted_area_ratio)
+        ):
+            raise ValueError(f"wetted_area_ratio deve ser >= 0, recebido {self.wetted_area_ratio}.")
+        if self.vane_blade_area is not None and (
+            self.vane_blade_area < 0.0 or not math.isfinite(self.vane_blade_area)
+        ):
+            raise ValueError(f"vane_blade_area deve ser >= 0, recebido {self.vane_blade_area}.")
+        if self.eps_dimple < 0.0 or self.eps_weld_up < 0.0 or self.eps_weld_down < 0.0:
+            raise ValueError("eps_dimple, eps_weld_up e eps_weld_down devem ser >= 0.")
         if self.tdc < 0.0 or self.f_chf_override < 0.0:
             raise ValueError("tdc e f_chf_override devem ser >= 0.")
+
+    @classmethod
+    def from_template(
+        cls,
+        template_name: str,
+        z_center: float,
+        *,
+        grids_db_path: str | None = None,
+        **overrides: object,
+    ) -> SpacerGridSpec:
+        """Constrói `SpacerGridSpec` a partir de um template do banco modular `spacer_grids.yaml`."""
+        db = SpacerGridDatabase.load(grids_db_path)
+        rec = db.get_template(template_name)
+        kwargs: dict[str, object] = dict(rec.fields)
+        kwargs["z_center"] = float(z_center)
+        kwargs["template"] = rec.name
+        if grids_db_path is not None:
+            kwargs["grids_db_path"] = grids_db_path
+        kwargs.update(overrides)
+        return cls(**kwargs)  # type: ignore[arg-type]
 
     @classmethod
     def from_bottom(
@@ -112,8 +190,21 @@ class SpacerGridSpec:
     @property
     def effective_blockage(self) -> float:
         """Razão de bloqueio total efetiva usada em Rehme/YHL."""
-        if self.loss_model.lower() == "detailed_geometric":
+        lm = self.loss_model.lower()
+        if lm == "detailed_geometric":
             return min(0.85, max(0.0, self.eps_strap + self.eps_spring + self.effective_vane_eps))
+        if lm == "chun_oh_in":
+            return min(
+                0.85,
+                max(
+                    0.0,
+                    self.eps_strap
+                    + self.eps_spring
+                    + self.eps_dimple
+                    + self.eps_weld_up
+                    + self.eps_weld_down,
+                ),
+            )
         return self.blockage_ratio
 
     @property
@@ -466,12 +557,183 @@ def _resolve_channel_vector(
     return out
 
 
+def _mixing_decay_factor(grid: SpacerGridSpec, dz_down: float, dhg: float) -> float:
+    """Fator adimensional de decaimento axial da mistura turbulenta pós-grade."""
+    if dz_down <= 0.0:
+        return 1.0
+    if grid.mixing_decay_model.strip().lower() == "yang_chung_1996":
+        yc = SpacerGridDatabase.load(grid.grids_db_path).yang_chung
+        return math.exp(-yc.decay_rate * (dz_down / max(dhg, 1.0e-6)))
+    return math.exp(-dz_down / (grid.decay_length_mix_dh * max(dhg, 1.0e-6)))
+
+
+def _mixing_decay_factor_vec(
+    grid: SpacerGridSpec,
+    dz_down: float,
+    dh_gap_safe: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Versão vetorizada do fator de decaimento da mistura turbulenta pós-grade."""
+    if dz_down <= 0.0:
+        return np.ones_like(dh_gap_safe)
+    if grid.mixing_decay_model.strip().lower() == "yang_chung_1996":
+        yc = SpacerGridDatabase.load(grid.grids_db_path).yang_chung
+        return np.exp(-yc.decay_rate * (dz_down / dh_gap_safe))
+    return np.exp(-dz_down / (grid.decay_length_mix_dh * dh_gap_safe))
+
+
+def _vane_decay_factor_vec(
+    grid: SpacerGridSpec,
+    dz_down: float,
+    dh_gap_safe: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Versão vetorizada do decaimento em 1 ou 2 escalas do escoamento secundário (Santos, 2012)."""
+    if dz_down <= 0.0:
+        return np.ones_like(dh_gap_safe)
+    z_dh = dz_down / dh_gap_safe
+    f_far = np.exp(-z_dh / grid.decay_length_vane_dh)
+    w_near = grid.vane_decay_near_weight
+    if w_near > 0.0:
+        f_near = np.exp(-z_dh / grid.decay_length_vane_near_dh)
+        return w_near * f_near + (1.0 - w_near) * f_far
+    return f_far
+
+
+def _compile_chun_oh_channel_params(
+    grid: SpacerGridSpec,
+    geom: SubchannelGeometry,
+    scale_vec: NDArray[np.float64],
+    active_mask: NDArray[np.bool_] | None = None,
+    *,
+    n_rods: int | None = None,
+    pitch: float | None = None,
+    wall_distance: float | None = None,
+    boundary_condition: str = "wall",
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Compila parâmetros SoA do modelo mecanístico Anexo A (Santos, 2012) por subcanal.
+
+    Retorna `(params_ch[n_ch, 10], eps_vec[n_ch], vane_eps_vec[n_ch])`.
+    """
+    n_ch = geom.n_ch
+    db = SpacerGridDatabase.load(grid.grids_db_path)
+    co = db.chun_oh
+
+    cd_strap = db.drag_coeff("strap", grid.strap_shape)
+    cd_spring = db.drag_coeff("spring", grid.spring_shape)
+    cd_dimple = db.drag_coeff("dimple", grid.dimple_shape)
+    cd_weld_up = db.drag_coeff("weld", "upstream")
+    cd_weld_dn = db.drag_coeff("weld", "downstream")
+    cd_vane = (
+        float(grid.cd_vane_override)
+        if grid.cd_vane_override is not None
+        else db.drag_coeff("mixing_vane", grid.vane_drag_type)
+    )
+    form_mode_in_re = 1.0 if grid.chun_oh_form_mode.strip().lower() == "in_reynolds" else 0.0
+
+    side = _infer_square_side(n_ch, n_rods) if pitch is not None else None
+    w_dist_eff = (
+        (0.5 * pitch if wall_distance is None else float(wall_distance))
+        if pitch is not None
+        else 0.0
+    )
+    bc_is_wall = boundary_condition.strip().lower() == "wall"
+    t_ref_default = float(db.get_template("uniform_mv_default").fields.get("strap_thickness", 0.45e-3))
+
+    params_ch = np.zeros((n_ch, N_CHUN_OH_PARAMS), dtype=np.float64)
+    eps_vec = np.zeros(n_ch, dtype=np.float64)
+    vane_eps_vec = np.zeros(n_ch, dtype=np.float64)
+    has_vanes = not (grid.vane_pattern.strip().lower() == "none" and grid.vane_angle_deg <= 0.0)
+    sin_theta = math.sin(math.radians(grid.vane_angle_deg)) if grid.vane_angle_deg > 0.0 else 0.0
+
+    def _comp_term(cd: float, eps: float) -> float:
+        return cd * eps / ((1.0 - eps) * (1.0 - eps)) if eps > 0.0 else 0.0
+
+    for i in range(n_ch):
+        if active_mask is not None and not active_mask[i]:
+            continue
+        sc = max(float(scale_vec[i]), 0.0)
+        if sc <= 0.0:
+            continue
+        a0 = max(float(geom.area[i]), 1.0e-12)
+
+        is_x_edge = False
+        is_y_edge = False
+        if grid.strap_thickness is not None and side is not None and pitch is not None:
+            iy, ix = divmod(i, side)
+            is_x_edge = ix == 0 or ix == side - 1
+            is_y_edge = iy == 0 or iy == side - 1
+            dx_i = w_dist_eff if is_x_edge else pitch
+            dy_i = w_dist_eff if is_y_edge else pitch
+            ts = grid.strap_thickness
+            ts_x = 0.5 * ts if (is_y_edge and not bc_is_wall) else ts
+            ts_y = 0.5 * ts if (is_x_edge and not bc_is_wall) else ts
+            a_strap_i = max(dx_i * ts_x + dy_i * ts_y - ts_x * ts_y, 0.0)
+            es = min((a_strap_i / a0) * sc, 0.60)
+            n_faces_x = 1.0 if is_y_edge else 2.0
+            n_faces_y = 1.0 if is_x_edge else 2.0
+            af_i = (
+                n_faces_x * max(dx_i - ts_y, 0.0) + n_faces_y * max(dy_i - ts_x, 0.0)
+            ) * grid.strap_height
+            af_ratio = (af_i / a0) * sc
+        else:
+            es = min(grid.eps_strap * sc, 0.60)
+            t_eff = grid.strap_thickness if grid.strap_thickness is not None else t_ref_default
+            af_ratio = es * (2.0 * grid.strap_height / max(t_eff, 1.0e-6))
+
+        if grid.wetted_area_ratio is not None:
+            af_ratio = float(grid.wetted_area_ratio) * sc
+
+        esp = min(grid.eps_spring * sc, 0.30)
+        ed = min(grid.eps_dimple * sc, 0.25)
+        ewu = min(grid.eps_weld_up * sc, 0.15)
+        ewd = min(grid.eps_weld_down * sc, 0.15)
+        eps_tot = min(0.85, es + esp + ed + ewu + ewd)
+
+        k_form_static = (
+            _comp_term(cd_strap, es)
+            + _comp_term(cd_spring, esp)
+            + _comp_term(cd_dimple, ed)
+            + _comp_term(cd_weld_up, ewu)
+            + _comp_term(cd_weld_dn, ewd)
+        )
+
+        if not has_vanes:
+            ev = 0.0
+        elif grid.vane_blade_area is not None and grid.vanes_per_subchannel > 0.0 and sin_theta > 0.0:
+            vane_scale = (0.5 if (is_x_edge and not bc_is_wall) else 1.0) * (
+                0.5 if (is_y_edge and not bc_is_wall) else 1.0
+            )
+            a_vane_proj = vane_scale * grid.vanes_per_subchannel * grid.vane_blade_area * sin_theta
+            ev = min((a_vane_proj / a0) * sc, 0.60)
+        else:
+            ev = min(grid.effective_vane_eps * sc, 0.60)
+
+        k_form_vane = cd_vane * ev
+
+        eps_vec[i] = eps_tot
+        vane_eps_vec[i] = ev
+        params_ch[i, 0] = 1.0
+        params_ch[i, 1] = grid.strap_height
+        params_ch[i, 2] = eps_tot
+        params_ch[i, 3] = k_form_static
+        params_ch[i, 4] = form_mode_in_re
+        params_ch[i, 5] = af_ratio
+        params_ch[i, 6] = k_form_vane
+        params_ch[i, 7] = co.re_l_crit
+        params_ch[i, 8] = co.in_cd_a
+        params_ch[i, 9] = co.in_cd_b
+
+    return params_ch, eps_vec, vane_eps_vec
+
+
 def compile_spacer_grids_into_geometry(
     geom: SubchannelGeometry,
     spacer_grids: Sequence[SpacerGridSpec],
     placements: Sequence[GridPlacement],
     *,
     n_rods: int | None = None,
+    pitch: float | None = None,
+    wall_distance: float | None = None,
+    boundary_condition: str = "wall",
     decay_superposition: str = "max",
 ) -> SubchannelGeometry:
     """Compila `SpacerGridSpec` em arrays SoA contíguos dentro de uma nova `SubchannelGeometry`."""
@@ -493,6 +755,18 @@ def compile_spacer_grids_into_geometry(
 
     k_grid = geom.k_grid.copy()
     grid_rehme_eps2 = geom.grid_rehme_eps2.copy()
+    has_chun_oh = geom.grid_chun_oh_params.shape[0] > 0 or any(
+        g.loss_model.strip().lower() == "chun_oh_in" for g in spacer_grids
+    )
+    grid_chun_oh_params = (
+        geom.grid_chun_oh_params.copy()
+        if geom.grid_chun_oh_params.shape[0] > 0
+        else (
+            np.zeros((n_z, n_ch, N_CHUN_OH_PARAMS), dtype=np.float64)
+            if has_chun_oh
+            else np.empty((0, 0, N_CHUN_OH_PARAMS), dtype=np.float64)
+        )
+    )
     beta_grid_add = np.zeros((n_z, n_gap), dtype=np.float64)
     vane_force_coeff = np.zeros((n_z, n_gap), dtype=np.float64)
     htc_grid_mult = np.ones((n_z, n_ch), dtype=np.float64)
@@ -538,18 +812,35 @@ def compile_spacer_grids_into_geometry(
             )
             k_grid[cell, :] += np.maximum(k_vec, 0.0)
             eps_vec = np.full(n_ch, grid.effective_blockage, dtype=np.float64)
+            vane_ev_vec = np.full(n_ch, grid.effective_vane_eps, dtype=np.float64)
         elif lm == "rehme":
             eps_vec = _resolve_channel_vector(
                 grid.blockage_ratio, n_ch, ch_labels, factors_map, grid.per_channel_values
             )
             eps_vec = np.clip(eps_vec, 0.0, 0.89)
             grid_rehme_eps2[cell, :] += eps_vec * eps_vec
+            vane_ev_vec = np.full(n_ch, grid.effective_vane_eps, dtype=np.float64)
+        elif lm == "chun_oh_in":
+            scale_vec = _resolve_channel_vector(
+                1.0, n_ch, ch_labels, factors_map, grid.per_channel_values
+            )
+            params_ch, eps_vec, vane_ev_vec = _compile_chun_oh_channel_params(
+                grid,
+                geom,
+                scale_vec,
+                n_rods=n_rods,
+                pitch=pitch,
+                wall_distance=wall_distance,
+                boundary_condition=boundary_condition,
+            )
+            grid_chun_oh_params[cell, :, :] = params_ch
         else:
             # detailed_geometric (In 2001 / Chun & Oh 1998)
             scale_vec = _resolve_channel_vector(
                 1.0, n_ch, ch_labels, factors_map, grid.per_channel_values
             )
             eps_vec = np.empty(n_ch, dtype=np.float64)
+            vane_ev_vec = np.full(n_ch, grid.effective_vane_eps, dtype=np.float64)
             for i in range(n_ch):
                 sc = max(float(scale_vec[i]), 0.0)
                 es = min(grid.eps_strap * sc, 0.60)
@@ -569,7 +860,7 @@ def compile_spacer_grids_into_geometry(
                 )
 
         blockage_per_grid.append(eps_vec)
-        vane_eps_per_grid.append(np.full(n_ch, grid.effective_vane_eps, dtype=np.float64))
+        vane_eps_per_grid.append(vane_ev_vec)
         vane_patterns.append(
             build_vane_pattern(
                 geom,
@@ -635,9 +926,7 @@ def compile_spacer_grids_into_geometry(
                 for g in range(n_gap):
                     dhg = max(float(dh_gap[g]), 1.0e-6)
                     if grid.delta_beta_mv > 0.0:
-                        db_k = grid.delta_beta_mv * math.exp(
-                            -dz_down / (grid.decay_length_mix_dh * dhg)
-                        )
+                        db_k = grid.delta_beta_mv * _mixing_decay_factor(grid, dz_down, dhg)
                         if sup == "sum":
                             beta_grid_add[n, g] += db_k
                         else:
@@ -647,7 +936,13 @@ def compile_spacer_grids_into_geometry(
                         cv_k = (
                             float(pat[g])
                             * c_vane_0
-                            * math.exp(-dz_down / (grid.decay_length_vane_dh * dhg))
+                            * secondary_flow_decay_factor(
+                                dz_down,
+                                dhg,
+                                grid.decay_length_vane_dh,
+                                grid.vane_decay_near_weight,
+                                grid.decay_length_vane_near_dh,
+                            )
                         )
                         if sup == "sum":
                             vane_force_coeff[n, g] += cv_k
@@ -672,6 +967,7 @@ def compile_spacer_grids_into_geometry(
         ch_gap_sign=geom.ch_gap_sign,
         k_grid=k_grid,
         grid_rehme_eps2=grid_rehme_eps2,
+        grid_chun_oh_params=grid_chun_oh_params,
         beta_grid_add=beta_grid_add,
         vane_force_coeff=vane_force_coeff,
         vane_swirl_divfree=vane_swirl_divfree,
@@ -720,6 +1016,18 @@ def compile_core_spacer_grids(
 
     k_grid = geom.k_grid.copy()
     grid_rehme_eps2 = geom.grid_rehme_eps2.copy()
+    has_chun_oh = geom.grid_chun_oh_params.shape[0] > 0 or any(
+        g.loss_model.strip().lower() == "chun_oh_in" for g in spacer_grids
+    )
+    grid_chun_oh_params = (
+        geom.grid_chun_oh_params.copy()
+        if geom.grid_chun_oh_params.shape[0] > 0
+        else (
+            np.zeros((n_z, n_ch, N_CHUN_OH_PARAMS), dtype=np.float64)
+            if has_chun_oh
+            else np.empty((0, 0, N_CHUN_OH_PARAMS), dtype=np.float64)
+        )
+    )
     beta_grid_add = np.zeros((n_z, n_gap), dtype=np.float64)
     vane_force_coeff = np.zeros((n_z, n_gap), dtype=np.float64)
     htc_grid_mult = np.ones((n_z, n_ch), dtype=np.float64)
@@ -762,17 +1070,31 @@ def compile_core_spacer_grids(
             k_vec = np.where(active_ch, np.maximum(k_vec, 0.0), 0.0)
             k_grid[cell, :] += k_vec
             eps_vec = np.where(active_ch, grid.effective_blockage, 0.0)
+            vane_ev_vec = np.where(active_ch, grid.effective_vane_eps, 0.0)
         elif lm == "rehme":
             eps_vec = _resolve_channel_vector(
                 grid.blockage_ratio, n_ch, channel_labels, factors_map, grid.per_channel_values
             )
             eps_vec = np.where(active_ch, np.clip(eps_vec, 0.0, 0.89), 0.0)
             grid_rehme_eps2[cell, :] += eps_vec * eps_vec
+            vane_ev_vec = np.where(active_ch, grid.effective_vane_eps, 0.0)
+        elif lm == "chun_oh_in":
+            scale_vec = _resolve_channel_vector(
+                1.0, n_ch, channel_labels, factors_map, grid.per_channel_values
+            )
+            params_ch, eps_vec, vane_ev_vec = _compile_chun_oh_channel_params(
+                grid,
+                geom,
+                scale_vec,
+                active_mask=active_ch,
+            )
+            grid_chun_oh_params[cell, :, :] = params_ch
         else:
             scale_vec = _resolve_channel_vector(
                 1.0, n_ch, channel_labels, factors_map, grid.per_channel_values
             )
             eps_vec = np.zeros(n_ch, dtype=np.float64)
+            vane_ev_vec = np.where(active_ch, grid.effective_vane_eps, 0.0)
             for i in range(n_ch):
                 if not active_ch[i]:
                     continue
@@ -794,7 +1116,7 @@ def compile_core_spacer_grids(
                 )
 
         blockage_per_grid.append(eps_vec)
-        vane_eps_per_grid.append(np.where(active_ch, grid.effective_vane_eps, 0.0))
+        vane_eps_per_grid.append(vane_ev_vec)
 
         vp = grid.vane_pattern.strip().lower()
         if vp == "checkerboard_swirl" and n_gap > 0:
@@ -866,7 +1188,7 @@ def compile_core_spacer_grids(
                     db_vec = (
                         grid.delta_beta_mv
                         * beta_scale
-                        * np.exp(-dz_down / (grid.decay_length_mix_dh * dh_gap_safe))
+                        * _mixing_decay_factor_vec(grid, dz_down, dh_gap_safe)
                     )
                     db_vec = np.where(active_gap, db_vec, 0.0)
                     if sup == "sum":
@@ -880,7 +1202,7 @@ def compile_core_spacer_grids(
                     cv_vec = (
                         pat
                         * c_vane_0
-                        * np.exp(-dz_down / (grid.decay_length_vane_dh * dh_gap_safe))
+                        * _vane_decay_factor_vec(grid, dz_down, dh_gap_safe)
                     )
                     if sup == "sum":
                         vane_force_coeff[n, :] += cv_vec
@@ -910,6 +1232,7 @@ def compile_core_spacer_grids(
         ch_gap_sign=geom.ch_gap_sign,
         k_grid=k_grid,
         grid_rehme_eps2=grid_rehme_eps2,
+        grid_chun_oh_params=grid_chun_oh_params,
         beta_grid_add=beta_grid_add,
         vane_force_coeff=vane_force_coeff,
         vane_swirl_divfree=vane_swirl_divfree,
@@ -1206,6 +1529,30 @@ def compile_heterogeneous_core_spacer_grids(
 
     k_grid = geom.k_grid.copy()
     grid_rehme_eps2 = geom.grid_rehme_eps2.copy()
+    has_chun_oh = geom.grid_chun_oh_params.shape[0] > 0 or any(
+        g.loss_model.strip().lower() == "chun_oh_in"
+        for gs in type_spacer_grids
+        for g in gs
+    )
+    grid_chun_oh_params = (
+        geom.grid_chun_oh_params.copy()
+        if geom.grid_chun_oh_params.shape[0] > 0
+        else (
+            np.zeros((n_z, n_ch, N_CHUN_OH_PARAMS), dtype=np.float64)
+            if has_chun_oh
+            else np.empty((0, 0, N_CHUN_OH_PARAMS), dtype=np.float64)
+        )
+    )
+    chun_oh_num = (
+        np.zeros((n_z, n_ch, N_CHUN_OH_PARAMS - 1), dtype=np.float64)
+        if has_chun_oh
+        else np.empty((0, 0, 0), dtype=np.float64)
+    )
+    chun_oh_w = (
+        np.zeros((n_z, n_ch), dtype=np.float64)
+        if has_chun_oh
+        else np.empty((0, 0), dtype=np.float64)
+    )
     beta_grid_add = np.zeros((n_z, n_gap), dtype=np.float64)
     vane_force_coeff = np.zeros((n_z, n_gap), dtype=np.float64)
     htc_grid_mult = np.ones((n_z, n_ch), dtype=np.float64)
@@ -1278,6 +1625,7 @@ def compile_heterogeneous_core_spacer_grids(
                 for off, frac in enumerate(cell_fracs):
                     k_grid_t[c0 + off, :] += float(frac) * k_vec
                 eps_vec = np.where(active_ch_t, grid.effective_blockage, 0.0)
+                vane_ev_vec = np.where(active_ch_t, grid.effective_vane_eps, 0.0)
             elif lm == "rehme":
                 eps_vec = _resolve_channel_vector(
                     grid.blockage_ratio, n_ch, channel_labels, factors_map, grid.per_channel_values
@@ -1286,11 +1634,27 @@ def compile_heterogeneous_core_spacer_grids(
                 eps2 = eps_vec * eps_vec
                 for off, frac in enumerate(cell_fracs):
                     rehme_eps2_t[c0 + off, :] += float(frac) * eps2
+                vane_ev_vec = np.where(active_ch_t, grid.effective_vane_eps, 0.0)
+            elif lm == "chun_oh_in":
+                scale_vec = _resolve_channel_vector(
+                    1.0, n_ch, channel_labels, factors_map, grid.per_channel_values
+                )
+                params_ch, eps_vec, vane_ev_vec = _compile_chun_oh_channel_params(
+                    grid,
+                    geom,
+                    scale_vec,
+                    active_mask=active_ch_t,
+                )
+                for off, frac in enumerate(cell_fracs):
+                    w_add = wt_ch * float(frac) * params_ch[:, 0]
+                    chun_oh_w[c0 + off, :] += w_add
+                    chun_oh_num[c0 + off, :, :] += w_add[:, None] * params_ch[:, 1:]
             else:
                 scale_vec = _resolve_channel_vector(
                     1.0, n_ch, channel_labels, factors_map, grid.per_channel_values
                 )
                 eps_vec = np.zeros(n_ch, dtype=np.float64)
+                vane_ev_vec = np.where(active_ch_t, grid.effective_vane_eps, 0.0)
                 k_det = np.zeros(n_ch, dtype=np.float64)
                 for i in range(n_ch):
                     if not active_ch_t[i]:
@@ -1315,7 +1679,7 @@ def compile_heterogeneous_core_spacer_grids(
                     k_grid_t[c0 + off, :] += float(frac) * k_det
 
             blockage_per_grid.append(eps_vec)
-            vane_eps_per_grid.append(np.where(active_ch_t, grid.effective_vane_eps, 0.0))
+            vane_eps_per_grid.append(vane_ev_vec)
 
             vp = grid.vane_pattern.strip().lower()
             if vp == "checkerboard_swirl" and n_gap > 0:
@@ -1381,7 +1745,7 @@ def compile_heterogeneous_core_spacer_grids(
                         db_vec = (
                             grid.delta_beta_mv
                             * beta_scale
-                            * np.exp(-dz_down / (grid.decay_length_mix_dh * dh_gap_safe))
+                            * _mixing_decay_factor_vec(grid, dz_down, dh_gap_safe)
                         )
                         db_vec = np.where(active_gap_t, db_vec, 0.0)
                         if sup == "sum":
@@ -1395,7 +1759,7 @@ def compile_heterogeneous_core_spacer_grids(
                         cv_vec = (
                             pat
                             * c_vane_0
-                            * np.exp(-dz_down / (grid.decay_length_vane_dh * dh_gap_safe))
+                            * _vane_decay_factor_vec(grid, dz_down, dh_gap_safe)
                         )
                         if sup == "sum":
                             vane_force_t[n, :] += cv_vec
@@ -1417,6 +1781,16 @@ def compile_heterogeneous_core_spacer_grids(
             vane_force_coeff += vane_force_t
 
     f_chf_grid_override = np.where(f_chf_den > 1.0e-12, f_chf_num / np.maximum(f_chf_den, 1.0e-12), 0.0)
+
+    if has_chun_oh:
+        has_w = chun_oh_w > 1.0e-12
+        grid_chun_oh_params[:, :, 0] = np.where(has_w, chun_oh_w, grid_chun_oh_params[:, :, 0])
+        if np.any(has_w):
+            safe_w = np.where(has_w, chun_oh_w, 1.0)
+            avg_p = chun_oh_num / safe_w[:, :, None]
+            grid_chun_oh_params[:, :, 1:] = np.where(
+                has_w[:, :, None], avg_p, grid_chun_oh_params[:, :, 1:]
+            )
 
     if local_blockage_k is not None:
         k_grid += np.asarray(local_blockage_k, dtype=np.float64)
@@ -1443,6 +1817,7 @@ def compile_heterogeneous_core_spacer_grids(
         ch_gap_sign=geom.ch_gap_sign,
         k_grid=k_grid,
         grid_rehme_eps2=grid_rehme_eps2,
+        grid_chun_oh_params=grid_chun_oh_params,
         beta_grid_add=beta_grid_add,
         vane_force_coeff=vane_force_coeff,
         vane_swirl_divfree=vane_swirl_divfree,
@@ -1459,7 +1834,45 @@ def compile_heterogeneous_core_spacer_grids(
     )
 
 
-# ==================== CATÁLOGOS PADRÃO DE GRADES PWR ====================
+# ==================== CATÁLOGOS PADRÃO DE GRADES PWR (VIA BANCO YAML) ====================
+
+
+def _build_bank_from_db(
+    bank_name: str,
+    *,
+    height: float | None = None,
+    loss_model: str = "direct",
+    vane_pattern: str = "checkerboard_swirl",
+    grids_db_path: str | None = None,
+    k_overrides_by_type: Mapping[str, float] | None = None,
+) -> tuple[SpacerGridSpec, ...]:
+    """Constrói um banco axial de `SpacerGridSpec` diretamente de `spacer_grids.yaml`."""
+    db = SpacerGridDatabase.load(grids_db_path)
+    bank = db.get_bank(bank_name)
+    scale = (
+        (float(height) / bank.reference_height)
+        if (height is not None and bank.scale_with_height)
+        else 1.0
+    )
+    grids: list[SpacerGridSpec] = []
+    for entry in bank.entries:
+        rec = db.get_template(entry.template)
+        g_type = str(rec.fields.get("grid_type", "mv")).strip().lower()
+        overrides: dict[str, object] = {"loss_model": loss_model}
+        if g_type in ("mv", "ifm"):
+            overrides["vane_pattern"] = vane_pattern
+        if k_overrides_by_type and g_type in k_overrides_by_type:
+            overrides["k_loss"] = float(k_overrides_by_type[g_type])
+        grids.append(
+            SpacerGridSpec.from_template(
+                entry.template,
+                z_center=entry.z_center * scale,
+                grids_db_path=grids_db_path,
+                **overrides,
+            )
+        )
+    grids.sort(key=lambda g: g.z_center)
+    return tuple(grids)
 
 
 def westinghouse_17x17_grids(
@@ -1468,71 +1881,17 @@ def westinghouse_17x17_grids(
     loss_model: str = "direct",
     include_ifm: bool = True,
     vane_pattern: str = "checkerboard_swirl",
+    grids_db_path: str | None = None,
 ) -> tuple[SpacerGridSpec, ...]:
-    """Banco típico Westinghouse 17x17 (2 NMV extremas + 6 MV estruturais + 3 IFMs opcionais)."""
-    scale = height / 3.66
-    # Elevações nominais padrão (VERA/BEAVRS) escaladas para `height`
-    nmv_locs = (0.04 * scale, 3.62 * scale)
-    mv_locs = tuple(z * scale for z in (0.61, 1.13, 1.65, 2.17, 2.69, 3.21))
-    ifm_locs = tuple(z * scale for z in (1.91, 2.43, 2.95)) if include_ifm else ()
-
-    grids: list[SpacerGridSpec] = []
-    for z in nmv_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.038,
-                grid_type="nmv",
-                loss_model=loss_model,
-                k_loss=0.80,
-                blockage_ratio=0.21,
-                eps_strap=0.14,
-                eps_spring=0.06,
-                eps_vane=0.0,
-                vane_pattern="none",
-                vane_angle_deg=0.0,
-                delta_beta_mv=0.004,
-                tdc=0.019,
-            )
-        )
-    for z in mv_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.042,
-                grid_type="mv",
-                loss_model=loss_model,
-                k_loss=1.05,
-                blockage_ratio=0.26,
-                eps_strap=0.14,
-                eps_spring=0.05,
-                eps_vane=0.07,
-                vane_pattern=vane_pattern,
-                vane_angle_deg=28.0,
-                delta_beta_mv=0.020,
-                tdc=0.038,
-            )
-        )
-    for z in ifm_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.025,
-                grid_type="ifm",
-                loss_model=loss_model,
-                k_loss=0.65,
-                blockage_ratio=0.20,
-                eps_strap=0.10,
-                eps_spring=0.02,
-                eps_vane=0.07,
-                vane_pattern=vane_pattern,
-                vane_angle_deg=30.0,
-                delta_beta_mv=0.022,
-                tdc=0.052,
-            )
-        )
-    grids.sort(key=lambda g: g.z_center)
-    return tuple(grids)
+    """Banco típico Westinghouse 17x17 carregado de `spacer_grids.yaml`."""
+    bank_name = "westinghouse_17x17" if include_ifm else "westinghouse_17x17_no_ifm"
+    return _build_bank_from_db(
+        bank_name,
+        height=height,
+        loss_model=loss_model,
+        vane_pattern=vane_pattern,
+        grids_db_path=grids_db_path,
+    )
 
 
 def kwu_16x16_grids(
@@ -1540,51 +1899,16 @@ def kwu_16x16_grids(
     *,
     loss_model: str = "direct",
     vane_pattern: str = "checkerboard_swirl",
+    grids_db_path: str | None = None,
 ) -> tuple[SpacerGridSpec, ...]:
-    """Banco típico Siemens/KWU 16x16-20 (Angra 2 / Konvoi): 2 NMV extremas + 7 MV."""
-    scale = height / 3.90
-    nmv_locs = (0.06 * scale, 3.84 * scale)
-    mv_locs = tuple(z * scale for z in (0.55, 1.08, 1.61, 2.14, 2.67, 3.20, 3.55))
-
-    grids: list[SpacerGridSpec] = []
-    for z in nmv_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.040,
-                grid_type="nmv",
-                loss_model=loss_model,
-                k_loss=0.75,
-                blockage_ratio=0.20,
-                eps_strap=0.14,
-                eps_spring=0.05,
-                eps_vane=0.0,
-                vane_pattern="none",
-                vane_angle_deg=0.0,
-                delta_beta_mv=0.004,
-                tdc=0.019,
-            )
-        )
-    for z in mv_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.042,
-                grid_type="mv",
-                loss_model=loss_model,
-                k_loss=1.00,
-                blockage_ratio=0.25,
-                eps_strap=0.14,
-                eps_spring=0.05,
-                eps_vane=0.06,
-                vane_pattern=vane_pattern,
-                vane_angle_deg=26.0,
-                delta_beta_mv=0.018,
-                tdc=0.036,
-            )
-        )
-    grids.sort(key=lambda g: g.z_center)
-    return tuple(grids)
+    """Banco típico Siemens/KWU 16x16-20 carregado de `spacer_grids.yaml`."""
+    return _build_bank_from_db(
+        "kwu_16x16",
+        height=height,
+        loss_model=loss_model,
+        vane_pattern=vane_pattern,
+        grids_db_path=grids_db_path,
+    )
 
 
 def psbt_b5_grids(
@@ -1594,73 +1918,17 @@ def psbt_b5_grids(
     k_nmv: float = 0.7,
     k_simple: float = 0.4,
     vane_pattern: str = "checkerboard_swirl",
+    grids_db_path: str | None = None,
 ) -> tuple[SpacerGridSpec, ...]:
-    """As 17 grades reais do OECD/NEA PSBT Fase I Exercício 2 (Feixe 5x5 B5, H = 3.658 m).
-
-    Composição oficial: 7 grades com aletas misturadoras (MV), 2 grades sem aletas (NMV)
-    nas extremidades e 8 grades de suporte simples intermediárias.
-    """
-    mv_locs = (0.471, 0.925, 1.378, 1.832, 2.285, 2.739, 3.247)
-    nmv_locs = (0.0025, 3.638)
-    simple_locs = (0.237, 0.698, 1.151, 1.605, 2.059, 2.512, 2.993, 3.501)
-
-    grids: list[SpacerGridSpec] = []
-    for z in nmv_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.035,
-                grid_type="nmv",
-                loss_model=loss_model,
-                k_loss=k_nmv,
-                blockage_ratio=0.20,
-                eps_strap=0.14,
-                eps_spring=0.05,
-                eps_vane=0.0,
-                vane_pattern="none",
-                vane_angle_deg=0.0,
-                delta_beta_mv=0.003,
-                tdc=0.019,
-            )
-        )
-    for z in mv_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.040,
-                grid_type="mv",
-                loss_model=loss_model,
-                k_loss=k_mv,
-                blockage_ratio=0.25,
-                eps_strap=0.14,
-                eps_spring=0.05,
-                eps_vane=0.06,
-                vane_pattern=vane_pattern,
-                vane_angle_deg=28.0,
-                delta_beta_mv=0.015,
-                tdc=0.038,
-            )
-        )
-    for z in simple_locs:
-        grids.append(
-            SpacerGridSpec(
-                z_center=z,
-                strap_height=0.025,
-                grid_type="simple",
-                loss_model=loss_model,
-                k_loss=k_simple,
-                blockage_ratio=0.14,
-                eps_strap=0.11,
-                eps_spring=0.01,
-                eps_vane=0.0,
-                vane_pattern="none",
-                vane_angle_deg=0.0,
-                delta_beta_mv=0.0,
-                tdc=0.0,
-            )
-        )
-    grids.sort(key=lambda g: g.z_center)
-    return tuple(grids)
+    """As 17 grades reais do OECD/NEA PSBT Fase I Exercício 2 carregadas de `spacer_grids.yaml`."""
+    return _build_bank_from_db(
+        "psbt_b5",
+        height=None,
+        loss_model=loss_model,
+        vane_pattern=vane_pattern,
+        grids_db_path=grids_db_path,
+        k_overrides_by_type={"mv": k_mv, "nmv": k_nmv, "simple": k_simple},
+    )
 
 
 def uniform_mv_grids(
@@ -1670,26 +1938,25 @@ def uniform_mv_grids(
     loss_model: str = "direct",
     k_loss: float = 0.9,
     vane_pattern: str = "checkerboard_swirl",
+    grids_db_path: str | None = None,
 ) -> tuple[SpacerGridSpec, ...]:
-    """Cria `n_grids` grades misturadoras igualmente espaçadas ao longo da altura ativa."""
+    """Cria `n_grids` grades misturadoras igualmente espaçadas a partir de `spacer_grids.yaml`."""
     if n_grids < 1:
         return ()
+    db = SpacerGridDatabase.load(grids_db_path)
+    bank = db.get_bank("uniform_mv")
+    tpl_name = bank.uniform_template or "uniform_mv_default"
+    tpl_height = float(db.get_template(tpl_name).fields.get("strap_height", 0.040))
     step = height / float(n_grids + 1)
     return tuple(
-        SpacerGridSpec(
+        SpacerGridSpec.from_template(
+            tpl_name,
             z_center=(k + 1) * step,
-            strap_height=min(0.040, 0.25 * step),
-            grid_type="mv",
+            grids_db_path=grids_db_path,
+            strap_height=min(tpl_height, 0.25 * step),
             loss_model=loss_model,
             k_loss=k_loss,
-            blockage_ratio=0.24,
-            eps_strap=0.14,
-            eps_spring=0.04,
-            eps_vane=0.06,
             vane_pattern=vane_pattern,
-            vane_angle_deg=28.0,
-            delta_beta_mv=0.018,
-            tdc=0.038,
         )
         for k in range(n_grids)
     )
@@ -1701,27 +1968,62 @@ def get_standard_spacer_grid_bank(
     *,
     loss_model: str = "direct",
     vane_pattern: str = "checkerboard_swirl",
+    grids_db_path: str | None = None,
 ) -> tuple[SpacerGridSpec, ...]:
-    """Resolve um nome de catálogo padrão para sua tupla de `SpacerGridSpec`."""
+    """Resolve um nome de catálogo padrão de `spacer_grids.yaml` para sua tupla de `SpacerGridSpec`."""
     key = preset.strip().lower()
     if key in ("none", "legacy_mid"):
         return ()
     if key == "westinghouse_17x17":
         return westinghouse_17x17_grids(
-            height=height, loss_model=loss_model, include_ifm=True, vane_pattern=vane_pattern
+            height=height,
+            loss_model=loss_model,
+            include_ifm=True,
+            vane_pattern=vane_pattern,
+            grids_db_path=grids_db_path,
         )
     if key == "westinghouse_17x17_no_ifm":
         return westinghouse_17x17_grids(
-            height=height, loss_model=loss_model, include_ifm=False, vane_pattern=vane_pattern
+            height=height,
+            loss_model=loss_model,
+            include_ifm=False,
+            vane_pattern=vane_pattern,
+            grids_db_path=grids_db_path,
         )
     if key == "kwu_16x16":
-        return kwu_16x16_grids(height=height, loss_model=loss_model, vane_pattern=vane_pattern)
+        return kwu_16x16_grids(
+            height=height,
+            loss_model=loss_model,
+            vane_pattern=vane_pattern,
+            grids_db_path=grids_db_path,
+        )
     if key == "psbt_b5":
-        return psbt_b5_grids(loss_model=loss_model, vane_pattern=vane_pattern)
+        return psbt_b5_grids(
+            loss_model=loss_model,
+            vane_pattern=vane_pattern,
+            grids_db_path=grids_db_path,
+        )
     if key == "uniform_mv":
-        return uniform_mv_grids(height=height, n_grids=5, loss_model=loss_model, vane_pattern=vane_pattern)
+        db = SpacerGridDatabase.load(grids_db_path)
+        n_def = db.get_bank("uniform_mv").default_n_grids
+        return uniform_mv_grids(
+            height=height,
+            n_grids=n_def,
+            loss_model=loss_model,
+            vane_pattern=vane_pattern,
+            grids_db_path=grids_db_path,
+        )
+    # Suporte direto a qualquer banco extra definido pelo usuario em YAML customizado
+    db = SpacerGridDatabase.load(grids_db_path)
+    if key in db.list_banks():
+        return _build_bank_from_db(
+            key,
+            height=height,
+            loss_model=loss_model,
+            vane_pattern=vane_pattern,
+            grids_db_path=grids_db_path,
+        )
     raise ValueError(
         f"Catálogo de grades desconhecido: '{preset}'. "
-        "Use 'none', 'legacy_mid', 'westinghouse_17x17', 'westinghouse_17x17_no_ifm', "
-        "'kwu_16x16', 'psbt_b5' ou 'uniform_mv'."
+        f"Disponíveis: {['none', 'legacy_mid', *db.list_banks()]}."
     )

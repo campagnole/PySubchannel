@@ -20,14 +20,17 @@ from pysubchannel.backends.base import SolverConfig
 from pysubchannel.benchmarks.psbt import PSBT_B5_RUN_5_1121, PSBT_S1_CASES
 from pysubchannel.core.builders import get_standard_guide_tube_positions
 from pysubchannel.core.core_map import VALID_FIDELITIES
+from pysubchannel.core.database import MaterialDatabase, SpacerGridDatabase
 from pysubchannel.core.grids import LocalAxialBlockageSpec, SpacerGridSpec
 from pysubchannel.io.presets import (
     deep_merge_input_dicts,
+    list_db_templates,
     list_preset_choices_with_files,
     list_presets,
     list_template_names_map,
     load_preset_mapping,
     read_preset_text,
+    resolve_db_template_path,
     resolve_preset_path,
 )
 from pysubchannel.io.schema import (
@@ -204,6 +207,7 @@ class SpacerGridsInput:
     loss_model: str = "direct"
     vane_pattern: str = "checkerboard_swirl"
     decay_superposition: str = "max"
+    grids_db: str | None = None
     items: tuple[SpacerGridSpec, ...] = ()
 
 
@@ -257,6 +261,11 @@ class FuelInput:
     constant_k: bool = False
     k_fuel_const: float = 3.0
     k_clad_const: float = 16.0
+    preset: str | None = None
+    fuel_material: str = "uo2_95td"
+    clad_material: str = "zircaloy_4"
+    fuel_porosity: float | None = None
+    materials_db: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1149,7 +1158,9 @@ def _validate_float_matrix(
 # ==================== PARSER DAS SEÇÕES ====================
 
 
-_BUNDLE_PRESET_NAMES = frozenset({"none", "pwr_3x3", "westinghouse_17x17", "kwu_16x16", "westinghouse_16x16"})
+_BUNDLE_PRESET_NAMES = frozenset(
+    {"none", "pwr_3x3", "westinghouse_17x17", "kwu_16x16", "westinghouse_16x16", "westinghouse_16x16_ngf"}
+)
 _CORE_PRESET_NAMES = frozenset(
     {
         "beavrs_17x17",
@@ -2691,6 +2702,7 @@ def _parse_spacer_grids(
     l_model = _validate_enum(sec, "loss_model", SPACER_GRIDS_FIELDS["loss_model"], "spacer_grids.loss_model", line_map, issues, default="direct")
     v_pat = _validate_enum(sec, "vane_pattern", SPACER_GRIDS_FIELDS["vane_pattern"], "spacer_grids.vane_pattern", line_map, issues, default="checkerboard_swirl")
     d_sup = _validate_enum(sec, "decay_superposition", SPACER_GRIDS_FIELDS["decay_superposition"], "spacer_grids.decay_superposition", line_map, issues, default="max")
+    grids_db_sec = _validate_string(sec, "grids_db", SPACER_GRIDS_FIELDS["grids_db"], "spacer_grids.grids_db", line_map, issues, default=None)
 
     items_out: list[SpacerGridSpec] = []
     if "items" in sec and sec["items"] is not None:
@@ -2722,9 +2734,28 @@ def _parse_spacer_grids(
                     continue
                 issues.extend(unknown_keys_issues(raw_item, SPACER_GRID_ITEM_FIELDS, ipref, line_map))
 
+                item_tpl = _validate_string(raw_item, "template", SPACER_GRID_ITEM_FIELDS["template"], f"{ipref}.template", line_map, issues, default=None)
+                item_db = _validate_string(raw_item, "grids_db", SPACER_GRID_ITEM_FIELDS["grids_db"], f"{ipref}.grids_db", line_map, issues, default=grids_db_sec)
+                tpl_defaults: dict[str, Any] = {}
+                if item_tpl is not None:
+                    try:
+                        gdb = SpacerGridDatabase.load(item_db)
+                        tpl_defaults = dict(gdb.get_template(item_tpl).fields)
+                    except (KeyError, FileNotFoundError, ValueError) as exc:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                SPACER_GRID_ITEM_FIELDS["template"],
+                                f"{ipref}.template",
+                                item_tpl,
+                                str(exc),
+                                line_map,
+                            )
+                        )
+                merged_item: dict[str, Any] = {**tpl_defaults, **dict(raw_item)}
+
                 zc = _validate_float(raw_item, "z_center", SPACER_GRID_ITEM_FIELDS["z_center"], f"{ipref}.z_center", line_map, issues)
                 zb = _validate_float(raw_item, "z_bottom", SPACER_GRID_ITEM_FIELDS["z_bottom"], f"{ipref}.z_bottom", line_map, issues)
-                sh = _validate_float(raw_item, "strap_height", SPACER_GRID_ITEM_FIELDS["strap_height"], f"{ipref}.strap_height", line_map, issues, default=0.040)
+                sh = _validate_float(merged_item, "strap_height", SPACER_GRID_ITEM_FIELDS["strap_height"], f"{ipref}.strap_height", line_map, issues, default=0.040)
 
                 if zc is None and zb is None:
                     issues.append(
@@ -2760,25 +2791,41 @@ def _parse_spacer_grids(
                         )
                     )
 
-                gtype = _validate_enum(raw_item, "grid_type", SPACER_GRID_ITEM_FIELDS["grid_type"], f"{ipref}.grid_type", line_map, issues, default="mv")
-                glm = _validate_enum(raw_item, "loss_model", SPACER_GRID_ITEM_FIELDS["loss_model"], f"{ipref}.loss_model", line_map, issues, default="direct")
-                gk = _validate_float(raw_item, "k_loss", SPACER_GRID_ITEM_FIELDS["k_loss"], f"{ipref}.k_loss", line_map, issues, default=0.8)
-                gblk = _validate_float(raw_item, "blockage_ratio", SPACER_GRID_ITEM_FIELDS["blockage_ratio"], f"{ipref}.blockage_ratio", line_map, issues, default=0.22)
-                es = _validate_float(raw_item, "eps_strap", SPACER_GRID_ITEM_FIELDS["eps_strap"], f"{ipref}.eps_strap", line_map, issues, default=0.14)
-                esp = _validate_float(raw_item, "eps_spring", SPACER_GRID_ITEM_FIELDS["eps_spring"], f"{ipref}.eps_spring", line_map, issues, default=0.05)
-                ev = _validate_float(raw_item, "eps_vane", SPACER_GRID_ITEM_FIELDS["eps_vane"], f"{ipref}.eps_vane", line_map, issues, default=0.06)
-                cds = _validate_float(raw_item, "cd_strap", SPACER_GRID_ITEM_FIELDS["cd_strap"], f"{ipref}.cd_strap", line_map, issues, default=2.75)
-                cdsp = _validate_float(raw_item, "cd_spring", SPACER_GRID_ITEM_FIELDS["cd_spring"], f"{ipref}.cd_spring", line_map, issues, default=1.40)
-                cdv = _validate_float(raw_item, "cd_vane", SPACER_GRID_ITEM_FIELDS["cd_vane"], f"{ipref}.cd_vane", line_map, issues, default=1.00)
-                fs = _validate_float(raw_item, "f_strap", SPACER_GRID_ITEM_FIELDS["f_strap"], f"{ipref}.f_strap", line_map, issues, default=0.02)
-                gvp = _validate_enum(raw_item, "vane_pattern", SPACER_GRID_ITEM_FIELDS["vane_pattern"], f"{ipref}.vane_pattern", line_map, issues, default="none")
-                vang = _validate_float(raw_item, "vane_angle_deg", SPACER_GRID_ITEM_FIELDS["vane_angle_deg"], f"{ipref}.vane_angle_deg", line_map, issues, default=0.0)
-                dbmv = _validate_float(raw_item, "delta_beta_mv", SPACER_GRID_ITEM_FIELDS["delta_beta_mv"], f"{ipref}.delta_beta_mv", line_map, issues, default=0.0)
-                dlmix = _validate_float(raw_item, "decay_length_mix_dh", SPACER_GRID_ITEM_FIELDS["decay_length_mix_dh"], f"{ipref}.decay_length_mix_dh", line_map, issues, default=12.0)
-                vf = _validate_float(raw_item, "vane_force_strength", SPACER_GRID_ITEM_FIELDS["vane_force_strength"], f"{ipref}.vane_force_strength", line_map, issues, default=0.0)
-                dlv = _validate_float(raw_item, "decay_length_vane_dh", SPACER_GRID_ITEM_FIELDS["decay_length_vane_dh"], f"{ipref}.decay_length_vane_dh", line_map, issues, default=8.0)
-                tdc = _validate_float(raw_item, "tdc", SPACER_GRID_ITEM_FIELDS["tdc"], f"{ipref}.tdc", line_map, issues, default=0.0)
-                fchf = _validate_float(raw_item, "f_chf_override", SPACER_GRID_ITEM_FIELDS["f_chf_override"], f"{ipref}.f_chf_override", line_map, issues, default=0.0)
+                gtype = _validate_enum(merged_item, "grid_type", SPACER_GRID_ITEM_FIELDS["grid_type"], f"{ipref}.grid_type", line_map, issues, default="mv")
+                glm = _validate_enum(merged_item, "loss_model", SPACER_GRID_ITEM_FIELDS["loss_model"], f"{ipref}.loss_model", line_map, issues, default="direct")
+                gk = _validate_float(merged_item, "k_loss", SPACER_GRID_ITEM_FIELDS["k_loss"], f"{ipref}.k_loss", line_map, issues, default=0.8)
+                gblk = _validate_float(merged_item, "blockage_ratio", SPACER_GRID_ITEM_FIELDS["blockage_ratio"], f"{ipref}.blockage_ratio", line_map, issues, default=0.22)
+                es = _validate_float(merged_item, "eps_strap", SPACER_GRID_ITEM_FIELDS["eps_strap"], f"{ipref}.eps_strap", line_map, issues, default=0.14)
+                esp = _validate_float(merged_item, "eps_spring", SPACER_GRID_ITEM_FIELDS["eps_spring"], f"{ipref}.eps_spring", line_map, issues, default=0.05)
+                ev = _validate_float(merged_item, "eps_vane", SPACER_GRID_ITEM_FIELDS["eps_vane"], f"{ipref}.eps_vane", line_map, issues, default=0.06)
+                cds = _validate_float(merged_item, "cd_strap", SPACER_GRID_ITEM_FIELDS["cd_strap"], f"{ipref}.cd_strap", line_map, issues, default=2.75)
+                cdsp = _validate_float(merged_item, "cd_spring", SPACER_GRID_ITEM_FIELDS["cd_spring"], f"{ipref}.cd_spring", line_map, issues, default=1.40)
+                cdv = _validate_float(merged_item, "cd_vane", SPACER_GRID_ITEM_FIELDS["cd_vane"], f"{ipref}.cd_vane", line_map, issues, default=1.00)
+                fs = _validate_float(merged_item, "f_strap", SPACER_GRID_ITEM_FIELDS["f_strap"], f"{ipref}.f_strap", line_map, issues, default=0.02)
+                sthick = _validate_float(merged_item, "strap_thickness", SPACER_GRID_ITEM_FIELDS["strap_thickness"], f"{ipref}.strap_thickness", line_map, issues, default=None)
+                sshape = _validate_enum(merged_item, "strap_shape", SPACER_GRID_ITEM_FIELDS["strap_shape"], f"{ipref}.strap_shape", line_map, issues, default="straight")
+                spshape = _validate_enum(merged_item, "spring_shape", SPACER_GRID_ITEM_FIELDS["spring_shape"], f"{ipref}.spring_shape", line_map, issues, default="horizontal")
+                dshape = _validate_enum(merged_item, "dimple_shape", SPACER_GRID_ITEM_FIELDS["dimple_shape"], f"{ipref}.dimple_shape", line_map, issues, default="horizontal")
+                edimp = _validate_float(merged_item, "eps_dimple", SPACER_GRID_ITEM_FIELDS["eps_dimple"], f"{ipref}.eps_dimple", line_map, issues, default=0.0)
+                ewup = _validate_float(merged_item, "eps_weld_up", SPACER_GRID_ITEM_FIELDS["eps_weld_up"], f"{ipref}.eps_weld_up", line_map, issues, default=0.0)
+                ewdn = _validate_float(merged_item, "eps_weld_down", SPACER_GRID_ITEM_FIELDS["eps_weld_down"], f"{ipref}.eps_weld_down", line_map, issues, default=0.0)
+                war = _validate_float(merged_item, "wetted_area_ratio", SPACER_GRID_ITEM_FIELDS["wetted_area_ratio"], f"{ipref}.wetted_area_ratio", line_map, issues, default=None)
+                vba = _validate_float(merged_item, "vane_blade_area", SPACER_GRID_ITEM_FIELDS["vane_blade_area"], f"{ipref}.vane_blade_area", line_map, issues, default=None)
+                vps = _validate_float(merged_item, "vanes_per_subchannel", SPACER_GRID_ITEM_FIELDS["vanes_per_subchannel"], f"{ipref}.vanes_per_subchannel", line_map, issues, default=0.0)
+                vdt = _validate_enum(merged_item, "vane_drag_type", SPACER_GRID_ITEM_FIELDS["vane_drag_type"], f"{ipref}.vane_drag_type", line_map, issues, default="as_chun_oh_1998")
+                cdvo = _validate_float(merged_item, "cd_vane_override", SPACER_GRID_ITEM_FIELDS["cd_vane_override"], f"{ipref}.cd_vane_override", line_map, issues, default=None)
+                co_fm = _validate_enum(merged_item, "chun_oh_form_mode", SPACER_GRID_ITEM_FIELDS["chun_oh_form_mode"], f"{ipref}.chun_oh_form_mode", line_map, issues, default="component_sum")
+                gvp = _validate_enum(merged_item, "vane_pattern", SPACER_GRID_ITEM_FIELDS["vane_pattern"], f"{ipref}.vane_pattern", line_map, issues, default="none")
+                vang = _validate_float(merged_item, "vane_angle_deg", SPACER_GRID_ITEM_FIELDS["vane_angle_deg"], f"{ipref}.vane_angle_deg", line_map, issues, default=0.0)
+                dbmv = _validate_float(merged_item, "delta_beta_mv", SPACER_GRID_ITEM_FIELDS["delta_beta_mv"], f"{ipref}.delta_beta_mv", line_map, issues, default=0.0)
+                mdm = _validate_enum(merged_item, "mixing_decay_model", SPACER_GRID_ITEM_FIELDS["mixing_decay_model"], f"{ipref}.mixing_decay_model", line_map, issues, default="exponential")
+                dlmix = _validate_float(merged_item, "decay_length_mix_dh", SPACER_GRID_ITEM_FIELDS["decay_length_mix_dh"], f"{ipref}.decay_length_mix_dh", line_map, issues, default=12.0)
+                vf = _validate_float(merged_item, "vane_force_strength", SPACER_GRID_ITEM_FIELDS["vane_force_strength"], f"{ipref}.vane_force_strength", line_map, issues, default=0.0)
+                dlv = _validate_float(merged_item, "decay_length_vane_dh", SPACER_GRID_ITEM_FIELDS["decay_length_vane_dh"], f"{ipref}.decay_length_vane_dh", line_map, issues, default=8.0)
+                vnw = _validate_float(merged_item, "vane_decay_near_weight", SPACER_GRID_ITEM_FIELDS["vane_decay_near_weight"], f"{ipref}.vane_decay_near_weight", line_map, issues, default=0.0)
+                dlvn = _validate_float(merged_item, "decay_length_vane_near_dh", SPACER_GRID_ITEM_FIELDS["decay_length_vane_near_dh"], f"{ipref}.decay_length_vane_near_dh", line_map, issues, default=2.0)
+                tdc = _validate_float(merged_item, "tdc", SPACER_GRID_ITEM_FIELDS["tdc"], f"{ipref}.tdc", line_map, issues, default=0.0)
+                fchf = _validate_float(merged_item, "f_chf_override", SPACER_GRID_ITEM_FIELDS["f_chf_override"], f"{ipref}.f_chf_override", line_map, issues, default=0.0)
 
                 ctf: tuple[tuple[str, float], ...] = ()
                 if "channel_type_factors" in raw_item and raw_item["channel_type_factors"] is not None:
@@ -2889,7 +2936,11 @@ def _parse_spacer_grids(
 
                 if all(
                     x is not None
-                    for x in (gtype, glm, gk, gblk, es, esp, ev, cds, cdsp, cdv, fs, gvp, vang, dbmv, dlmix, vf, dlv, tdc, fchf)
+                    for x in (
+                        gtype, glm, gk, gblk, es, esp, ev, cds, cdsp, cdv, fs,
+                        sshape, spshape, dshape, edimp, ewup, ewdn, vps, vdt, co_fm,
+                        gvp, vang, dbmv, mdm, dlmix, vf, dlv, vnw, dlvn, tdc, fchf,
+                    )
                 ):
                     try:
                         items_out.append(
@@ -2907,17 +2958,35 @@ def _parse_spacer_grids(
                                 cd_spring=float(cdsp),  # type: ignore[arg-type]
                                 cd_vane=float(cdv),  # type: ignore[arg-type]
                                 f_strap=float(fs),  # type: ignore[arg-type]
+                                strap_thickness=sthick,
+                                strap_shape=str(sshape),
+                                spring_shape=str(spshape),
+                                dimple_shape=str(dshape),
+                                eps_dimple=float(edimp),  # type: ignore[arg-type]
+                                eps_weld_up=float(ewup),  # type: ignore[arg-type]
+                                eps_weld_down=float(ewdn),  # type: ignore[arg-type]
+                                wetted_area_ratio=war,
+                                vane_blade_area=vba,
+                                vanes_per_subchannel=float(vps),  # type: ignore[arg-type]
+                                vane_drag_type=str(vdt),
+                                cd_vane_override=cdvo,
+                                chun_oh_form_mode=str(co_fm),
                                 channel_type_factors=ctf,
                                 per_channel_values=pcv,
                                 vane_pattern=str(gvp),
                                 vane_pattern_custom=vpc,
                                 vane_angle_deg=float(vang),  # type: ignore[arg-type]
                                 delta_beta_mv=float(dbmv),  # type: ignore[arg-type]
+                                mixing_decay_model=str(mdm),
                                 decay_length_mix_dh=float(dlmix),  # type: ignore[arg-type]
                                 vane_force_strength=float(vf),  # type: ignore[arg-type]
                                 decay_length_vane_dh=float(dlv),  # type: ignore[arg-type]
+                                vane_decay_near_weight=float(vnw),  # type: ignore[arg-type]
+                                decay_length_vane_near_dh=float(dlvn),  # type: ignore[arg-type]
                                 tdc=float(tdc),  # type: ignore[arg-type]
                                 f_chf_override=float(fchf),  # type: ignore[arg-type]
+                                template=item_tpl,
+                                grids_db_path=item_db,
                             )
                         )
                     except ValueError as exc:
@@ -2955,6 +3024,7 @@ def _parse_spacer_grids(
         loss_model="direct" if l_model is None else l_model,
         vane_pattern="checkerboard_swirl" if v_pat is None else v_pat,
         decay_superposition="max" if d_sup is None else d_sup,
+        grids_db=grids_db_sec,
         items=tuple(items_out),
     )
 
@@ -3357,6 +3427,64 @@ def _parse_fuel(
     ck = _validate_bool(sec, "constant_k", FUEL_FIELDS["constant_k"], "fuel.constant_k", line_map, issues, default=False)
     kfc = _validate_float(sec, "k_fuel_const", FUEL_FIELDS["k_fuel_const"], "fuel.k_fuel_const", line_map, issues, default=3.0)
     kcc = _validate_float(sec, "k_clad_const", FUEL_FIELDS["k_clad_const"], "fuel.k_clad_const", line_map, issues, default=16.0)
+    f_preset = _validate_string(sec, "preset", FUEL_FIELDS["preset"], "fuel.preset", line_map, issues, default=None)
+    f_mat_db = _validate_string(sec, "materials_db", FUEL_FIELDS["materials_db"], "fuel.materials_db", line_map, issues, default=None)
+    f_mat = _validate_string(sec, "fuel_material", FUEL_FIELDS["fuel_material"], "fuel.fuel_material", line_map, issues, default="uo2_95td")
+    c_mat = _validate_string(sec, "clad_material", FUEL_FIELDS["clad_material"], "fuel.clad_material", line_map, issues, default="zircaloy_4")
+    f_por = _validate_float(sec, "fuel_porosity", FUEL_FIELDS["fuel_porosity"], "fuel.fuel_porosity", line_map, issues, default=None)
+
+    # Valida nomes de materiais e preset contra o banco modular (quando não usa materials_db relativo inexistente ainda)
+    mat_db_obj: MaterialDatabase | None = None
+    if f_mat_db is None:
+        mat_db_obj = MaterialDatabase.default()
+    elif Path(f_mat_db).is_file():
+        try:
+            mat_db_obj = MaterialDatabase.load(f_mat_db)
+        except Exception as exc:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    FUEL_FIELDS["materials_db"], "fuel.materials_db", f_mat_db, str(exc), line_map
+                )
+            )
+    if mat_db_obj is not None:
+        if f_preset is not None:
+            try:
+                p_rec = mat_db_obj.get_fuel_rod_preset(f_preset)
+                if "r_fuel" not in sec and rf is None:
+                    rf = p_rec.r_fuel
+                if "r_clad_inner" not in sec and rci is None:
+                    rci = p_rec.r_clad_inner
+                if "r_clad_outer" not in sec and rco is None:
+                    rco = p_rec.r_clad_outer
+                if "fuel_material" not in sec:
+                    f_mat = p_rec.fuel_material
+                if "clad_material" not in sec:
+                    c_mat = p_rec.clad_material
+            except KeyError as exc:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        FUEL_FIELDS["preset"], "fuel.preset", f_preset, str(exc), line_map
+                    )
+                )
+        if not ck:
+            if f_mat is not None:
+                try:
+                    mat_db_obj.get(f_mat)
+                except KeyError as exc:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            FUEL_FIELDS["fuel_material"], "fuel.fuel_material", f_mat, str(exc), line_map
+                        )
+                    )
+            if c_mat is not None:
+                try:
+                    mat_db_obj.get(c_mat)
+                except KeyError as exc:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            FUEL_FIELDS["clad_material"], "fuel.clad_material", c_mat, str(exc), line_map
+                        )
+                    )
 
     # Verifica hierarquia radial r_fuel < r_clad_inner < r_clad_outer
     if enabled:
@@ -3388,6 +3516,11 @@ def _parse_fuel(
         constant_k=False if ck is None else ck,
         k_fuel_const=3.0 if kfc is None else kfc,
         k_clad_const=16.0 if kcc is None else kcc,
+        preset=f_preset,
+        fuel_material="uo2_95td" if f_mat is None else f_mat,
+        clad_material="zircaloy_4" if c_mat is None else c_mat,
+        fuel_porosity=f_por,
+        materials_db=f_mat_db,
     )
 
 
@@ -3942,7 +4075,15 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
                         "constant_k": ft.constant_k,
                         "k_fuel_const": ft.k_fuel_const,
                         "k_clad_const": ft.k_clad_const,
+                        "fuel_material": ft.fuel_material,
+                        "clad_material": ft.clad_material,
                     }
+                    if ft.preset is not None:
+                        ft_d["preset"] = ft.preset
+                    if ft.fuel_porosity is not None:
+                        ft_d["fuel_porosity"] = ft.fuel_porosity
+                    if ft.materials_db is not None:
+                        ft_d["materials_db"] = ft.materials_db
                     if ft.r_fuel is not None:
                         ft_d["r_fuel"] = ft.r_fuel
                     if ft.r_clad_inner is not None:
@@ -4034,6 +4175,8 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
     if sg.preset == "uniform_mv":
         sg_d["n_grids"] = sg.n_grids
         sg_d["k_loss"] = sg.k_loss
+    if sg.grids_db is not None:
+        sg_d["grids_db"] = sg.grids_db
     if sg.items:
         sg_d["items"] = [
             {
@@ -4050,14 +4193,32 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
                 "cd_spring": g.cd_spring,
                 "cd_vane": g.cd_vane,
                 "f_strap": g.f_strap,
+                "strap_shape": g.strap_shape,
+                "spring_shape": g.spring_shape,
+                "dimple_shape": g.dimple_shape,
+                "eps_dimple": g.eps_dimple,
+                "eps_weld_up": g.eps_weld_up,
+                "eps_weld_down": g.eps_weld_down,
+                "vanes_per_subchannel": g.vanes_per_subchannel,
+                "vane_drag_type": g.vane_drag_type,
+                "chun_oh_form_mode": g.chun_oh_form_mode,
                 "vane_pattern": g.vane_pattern,
                 "vane_angle_deg": g.vane_angle_deg,
                 "delta_beta_mv": g.delta_beta_mv,
+                "mixing_decay_model": g.mixing_decay_model,
                 "decay_length_mix_dh": g.decay_length_mix_dh,
                 "vane_force_strength": g.vane_force_strength,
                 "decay_length_vane_dh": g.decay_length_vane_dh,
+                "vane_decay_near_weight": g.vane_decay_near_weight,
+                "decay_length_vane_near_dh": g.decay_length_vane_near_dh,
                 "tdc": g.tdc,
                 "f_chf_override": g.f_chf_override,
+                **({"strap_thickness": g.strap_thickness} if g.strap_thickness is not None else {}),
+                **({"wetted_area_ratio": g.wetted_area_ratio} if g.wetted_area_ratio is not None else {}),
+                **({"vane_blade_area": g.vane_blade_area} if g.vane_blade_area is not None else {}),
+                **({"cd_vane_override": g.cd_vane_override} if g.cd_vane_override is not None else {}),
+                **({"template": g.template} if g.template is not None else {}),
+                **({"grids_db": g.grids_db_path} if g.grids_db_path is not None else {}),
                 **({"channel_type_factors": dict(g.channel_type_factors)} if g.channel_type_factors else {}),
                 **({"per_channel_values": list(g.per_channel_values)} if g.per_channel_values is not None else {}),
                 **({"vane_pattern_custom": list(g.vane_pattern_custom)} if g.vane_pattern_custom is not None else {}),
@@ -4096,7 +4257,15 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         "constant_k": fu.constant_k,
         "k_fuel_const": fu.k_fuel_const,
         "k_clad_const": fu.k_clad_const,
+        "fuel_material": fu.fuel_material,
+        "clad_material": fu.clad_material,
     }
+    if fu.preset is not None:
+        fu_d["preset"] = fu.preset
+    if fu.fuel_porosity is not None:
+        fu_d["fuel_porosity"] = fu.fuel_porosity
+    if fu.materials_db is not None:
+        fu_d["materials_db"] = fu.materials_db
     if fu.r_fuel is not None:
         fu_d["r_fuel"] = fu.r_fuel
     if fu.r_clad_inner is not None:
@@ -4186,15 +4355,19 @@ def get_preset_path(name: str) -> Path:
         name="preset",
         kind="enum",
         summary=(
-            "Preset oficial em `src/pysubchannel/io/presets/` (arquivos YAML legíveis e executáveis)."
+            "Preset oficial em `src/pysubchannel/io/presets/` ou template de banco modular "
+            "(`materials_db`, `grids_db`) em `src/pysubchannel/data/templates/`."
         ),
         choices=list_template_names_map(),
         default="pwr_3x3",
-        example="pysubchannel init westinghouse_17x17 -o caso.yaml",
+        example="pysubchannel init grade_detalhada_materiais -o caso.yaml",
     )
     all_keys = list(list_presets().keys())
     for p in list_presets().values():
         all_keys.extend(p.aliases)
+    for t in list_db_templates().values():
+        all_keys.append(t.name)
+        all_keys.extend(t.aliases)
     issue = _make_banana_or_invalid_issue(
         spec,
         "preset",
@@ -4207,7 +4380,11 @@ def get_preset_path(name: str) -> Path:
 
 
 def generate_template(template_name: str = "bundle") -> str:
-    """Lê e retorna o texto YAML comentado de um arquivo de preset oficial (suporta 'banana')."""
+    """Lê e retorna o texto YAML comentado de um preset oficial ou template de banco (suporta 'banana')."""
+    if not is_banana_token(template_name):
+        db_path = resolve_db_template_path(template_name)
+        if db_path is not None and db_path.is_file():
+            return db_path.read_text(encoding="utf-8")
     path = get_preset_path(template_name)
     text, _ = read_preset_text(str(path))
     return text

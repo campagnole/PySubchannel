@@ -8,6 +8,14 @@ from numba import njit, prange
 from numpy.typing import NDArray
 
 from pysubchannel.closures.two_phase import thom_boiling_wall_superheat
+from pysubchannel.core.database import (
+    K_LAW_CONSTANT,
+    K_LAW_FINK_MAXWELL_EUCKEN,
+    K_LAW_POLYNOMIAL,
+    N_MAT_PARAMS,
+    CompiledMaterialBank,
+    MaterialDatabase,
+)
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.properties import interp_1d
 from pysubchannel.core.properties import interp_bilinear as _interp_bilinear
@@ -16,9 +24,14 @@ from pysubchannel.core.state import FluidTable2D, SubchannelState
 
 @dataclass(frozen=True)
 class FuelRodSpec:
-    """Especificação geométrica e térmica de uma vareta combustível PWR padrão."""
+    """Especificação geométrica e térmica de uma vareta combustível PWR.
 
-    r_fuel: float = 4.095e-3         # Raio da pastilha UO2 [m]
+    Propriedades termofísicas (combustível e revestimento) são carregadas do banco
+    modular `materials.yaml` via `fuel_material` e `clad_material`, sem constantes
+    hardcoded no núcleo numérico.
+    """
+
+    r_fuel: float = 4.095e-3         # Raio da pastilha [m]
     r_clad_inner: float = 4.180e-3   # Raio interno do revestimento [m]
     r_clad_outer: float = 4.750e-3   # Raio externo do revestimento [m]
     h_gap: float = 10000.0           # Condutância térmica do gap de He [W/(m^2.K)]
@@ -27,10 +40,55 @@ class FuelRodSpec:
     constant_k: bool = False         # Se True, usa condutividades constantes (testes analíticos)
     k_fuel_const: float = 3.0        # [W/(m.K)]
     k_clad_const: float = 16.0       # [W/(m.K)]
+    fuel_material: str = "uo2_95td"  # Chave no banco modular `materials.yaml`
+    clad_material: str = "zircaloy_4"  # Chave no banco modular `materials.yaml`
+    fuel_porosity: float | None = None  # Override opcional de porosidade p em [0, 0.5)
+    materials_db_path: str | None = None  # YAML opcional de extensao/override de materiais
 
     @property
     def n_radial(self) -> int:
         return self.n_fuel_rings + self.n_clad_rings
+
+    @classmethod
+    def from_preset(
+        cls,
+        preset: str,
+        *,
+        materials_db_path: str | None = None,
+        **overrides: object,
+    ) -> FuelRodSpec:
+        """Constrói uma `FuelRodSpec` a partir de um preset em `materials.yaml`."""
+        db = MaterialDatabase.load(materials_db_path)
+        rec = db.get_fuel_rod_preset(preset)
+        kwargs: dict[str, object] = {
+            "r_fuel": rec.r_fuel,
+            "r_clad_inner": rec.r_clad_inner,
+            "r_clad_outer": rec.r_clad_outer,
+            "h_gap": rec.h_gap,
+            "n_fuel_rings": rec.n_fuel_rings,
+            "n_clad_rings": rec.n_clad_rings,
+            "fuel_material": rec.fuel_material,
+            "clad_material": rec.clad_material,
+            "materials_db_path": materials_db_path,
+        }
+        kwargs.update(overrides)
+        return cls(**kwargs)  # type: ignore[arg-type]
+
+    def resolve_material_bank(self) -> CompiledMaterialBank:
+        """Compila o par `(combustível, revestimento)` em arrays SoA contíguos para `@njit`."""
+        db = MaterialDatabase.load(self.materials_db_path)
+        fuel_tc = db.resolve_conductivity_spec(
+            self.fuel_material,
+            porosity_override=self.fuel_porosity,
+            constant_k=self.constant_k,
+            k_const=self.k_fuel_const,
+        )
+        clad_tc = db.resolve_conductivity_spec(
+            self.clad_material,
+            constant_k=self.constant_k,
+            k_const=self.k_clad_const,
+        )
+        return db.compile_specs((fuel_tc, clad_tc))
 
 
 @dataclass
@@ -50,22 +108,73 @@ class FuelRodState:
 
 
 @njit(cache=True)
-def _k_uo2_fink(t_k: float) -> float:
-    """Condutividade térmica do UO2 (95% TD) segundo Fink (2000) [W/(m.K)]."""
-    t = max(300.0, min(t_k, 3100.0))
-    tau = t * 1.0e-3
-    k100 = 100.0 / (7.5408 + 17.692 * tau + 3.6142 * tau * tau) + (
-        6400.0 / (tau ** 2.5)
-    ) * math.exp(-16.35 / tau)
-    # Fator de porosidade Maxwell-Eucken para 95% TD (p = 0.05)
-    return k100 * (1.0 - 0.05) / (1.0 + 0.5 * 0.05)
+def evaluate_material_conductivity_kernel(
+    t_k: float,
+    mat_id: int,
+    law_codes: np.ndarray,
+    params: np.ndarray,
+    tab_starts: np.ndarray,
+    tab_lens: np.ndarray,
+    tab_t: np.ndarray,
+    tab_k: np.ndarray,
+) -> float:
+    """Avalia `k(T)` [W/(m.K)] de qualquer material compilado do banco YAML (SoA puro)."""
+    law = law_codes[mat_id]
+    if law == K_LAW_CONSTANT:
+        return float(params[mat_id, 0])
 
+    t_min = params[mat_id, 0]
+    t_max = params[mat_id, 1]
+    t = t_k
+    if t < t_min:
+        t = t_min
+    elif t > t_max:
+        t = t_max
 
-@njit(cache=True)
-def _k_zircaloy_matpro(t_k: float) -> float:
-    """Condutividade térmica do Zircaloy-4 (MATPRO/IAEA) [W/(m.K)]."""
-    t = max(300.0, min(t_k, 1800.0))
-    return 7.51 + 2.09e-2 * t - 1.45e-5 * t * t + 7.67e-9 * t * t * t
+    if law == K_LAW_POLYNOMIAL:
+        val = params[mat_id, 2]
+        t_pow = t
+        n_cols = params.shape[1]
+        for j in range(3, n_cols):
+            c_j = params[mat_id, j]
+            if c_j != 0.0:
+                val += c_j * t_pow
+            t_pow *= t
+        return float(val)
+
+    if law == K_LAW_FINK_MAXWELL_EUCKEN:
+        tau = t * 1.0e-3
+        a0 = params[mat_id, 2]
+        a1 = params[mat_id, 3]
+        a2 = params[mat_id, 4]
+        b0 = params[mat_id, 5]
+        b1 = params[mat_id, 6]
+        b2 = params[mat_id, 7]
+        por = params[mat_id, 8]
+        beta = params[mat_id, 9]
+        k100 = 100.0 / (a0 + a1 * tau + a2 * tau * tau) + (
+            b0 / (tau ** b1)
+        ) * math.exp(-b2 / tau)
+        return float(k100 * (1.0 - por) / (1.0 + beta * por))
+
+    # K_LAW_TABULATED: interpolacao linear por partes com busca binaria
+    start = tab_starts[mat_id]
+    length = tab_lens[mat_id]
+    end = start + length - 1
+    if t <= tab_t[start]:
+        return float(tab_k[start])
+    if t >= tab_t[end]:
+        return float(tab_k[end])
+    lo = start
+    hi = end
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if tab_t[mid] <= t:
+            lo = mid
+        else:
+            hi = mid
+    frac = (t - tab_t[lo]) / (tab_t[hi] - tab_t[lo])
+    return float(tab_k[lo] + frac * (tab_k[hi] - tab_k[lo]))
 
 
 @njit(cache=True)
@@ -116,7 +225,7 @@ def _solve_tdma(
 
 
 @njit(cache=True)
-def _solve_single_rod_slice_kernel(
+def _solve_single_rod_slice_db_kernel(
     q_linear: float,
     t_bulk: float,
     h_conv: float,
@@ -126,14 +235,19 @@ def _solve_single_rod_slice_kernel(
     h_gap: float,
     n_fuel: int,
     n_clad: int,
-    constant_k: bool,
-    k_fuel_const: float,
-    k_clad_const: float,
+    fuel_mat_id: int,
+    clad_mat_id: int,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
     t_out: np.ndarray,
     max_picard: int = 40,
     tol_k: float = 1e-7,
 ) -> tuple[float, float, float, float, float, float]:
-    """Resolve condução radial 1D cilíndrica (UO2 + gap + Zry) em uma fatia axial.
+    """Resolve condução radial 1D cilíndrica (combustível + gap + revestimento) via banco SoA.
 
     Retorna: (t_centerline, t_fuel_surf, t_fuel_avg, t_fuel_doppler, t_clad_in, t_clad_out).
     """
@@ -141,7 +255,6 @@ def _solve_single_rod_slice_kernel(
     dr_c = (r_co - r_ci) / n_clad
     two_pi = 2.0 * math.pi
 
-    # Raios de centro e faces dos volumes na pastilha
     r_f_cent = np.empty(n_fuel, dtype=np.float64)
     vol_f = np.empty(n_fuel, dtype=np.float64)
     for k in range(n_fuel):
@@ -164,7 +277,16 @@ def _solve_single_rod_slice_kernel(
         for k in range(n_clad - 1, -1, -1):
             r0 = r_ci + k * dr_c
             r1 = r_ci + (k + 1) * dr_c
-            kc = k_clad_const if constant_k else _k_zircaloy_matpro(t_clad_nodes[k])
+            kc = evaluate_material_conductivity_kernel(
+                t_clad_nodes[k],
+                clad_mat_id,
+                mat_law_codes,
+                mat_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
+            )
             dt_ring = q_linear * math.log(r1 / r0) / (two_pi * kc)
             t_face_in = t_face_out + dt_ring
             t_clad_nodes[k] = 0.5 * (t_face_in + t_face_out)
@@ -173,7 +295,7 @@ def _solve_single_rod_slice_kernel(
         if abs(t_ci - t_ci_prev) < tol_k:
             break
 
-    # Salto térmico exato no gap de hélio (baseado na área externa da pastilha)
+    # Salto térmico exato no gap de gás (baseado na área externa da pastilha)
     t_fo = t_ci + q_linear / (two_pi * r_fuel * h_gap)
 
     # Perfil radial na pastilha via Volumes Finitos harmônicos + TDMA/Picard
@@ -187,7 +309,16 @@ def _solve_single_rod_slice_kernel(
     for _ in range(max_picard):
         t_prev = t_fuel.copy()
         for k in range(n_fuel):
-            k_val[k] = k_fuel_const if constant_k else _k_uo2_fink(t_fuel[k])
+            k_val[k] = evaluate_material_conductivity_kernel(
+                t_fuel[k],
+                fuel_mat_id,
+                mat_law_codes,
+                mat_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
+            )
 
         for k in range(n_fuel):
             a[k] = 0.0
@@ -209,7 +340,6 @@ def _solve_single_rod_slice_kernel(
                 c[k] = -g_right
                 b[k] += g_right
             else:
-                # Contorno Dirichlet em r = r_fuel (meia célula: dr_f / 2)
                 g_surf = two_pi * r_fuel * k_val[k] / (0.5 * dr_f)
                 b[k] += g_surf
                 d[k] += g_surf * t_fo
@@ -224,14 +354,12 @@ def _solve_single_rod_slice_kernel(
         if max_diff < tol_k:
             break
 
-    # Temperatura média volumétrica na pastilha
     vol_tot = math.pi * r_fuel * r_fuel
     t_avg = 0.0
     for k in range(n_fuel):
         t_avg += t_fuel[k] * vol_f[k]
     t_avg /= vol_tot
 
-    # Extrapolação quadrática exata para r = 0 (simetria dT/dr = 0)
     if n_fuel >= 2:
         r0 = r_f_cent[0]
         r1 = r_f_cent[1]
@@ -239,7 +367,6 @@ def _solve_single_rod_slice_kernel(
     else:
         t_center = t_fuel[0]
 
-    # Temperatura efetiva de Rowlands para feedback Doppler
     t_doppler = (4.0 / 9.0) * t_center + (5.0 / 9.0) * t_fo
 
     for k in range(n_fuel):
@@ -248,6 +375,66 @@ def _solve_single_rod_slice_kernel(
         t_out[n_fuel + k] = t_clad_nodes[k]
 
     return t_center, t_fo, t_avg, t_doppler, t_ci, t_co
+
+
+@njit(cache=True)
+def _solve_single_rod_slice_kernel(
+    q_linear: float,
+    t_bulk: float,
+    h_conv: float,
+    r_fuel: float,
+    r_ci: float,
+    r_co: float,
+    h_gap: float,
+    n_fuel: int,
+    n_clad: int,
+    constant_k: bool,
+    k_fuel_const: float,
+    k_clad_const: float,
+    t_out: np.ndarray,
+    max_picard: int = 40,
+    tol_k: float = 1e-7,
+) -> tuple[float, float, float, float, float, float]:
+    """Wrapper analítico de fatia radial 1D para condutividades constantes explícitas.
+
+    Para propriedades variáveis k(T), utilize `solve_bundle_fuel_rods`, `solve_core_fuel_rods`
+    ou `_solve_single_rod_slice_db_kernel` com um `CompiledMaterialBank` oriundo de `materials.yaml`.
+    """
+    if not constant_k:
+        raise ValueError(
+            "Propriedades k(T) variaveis devem ser fornecidas via MaterialDatabase e "
+            "_solve_single_rod_slice_db_kernel (sem constantes hardcoded no codigo)."
+        )
+    law_codes = np.zeros(2, dtype=np.int32)
+    params = np.zeros((2, N_MAT_PARAMS), dtype=np.float64)
+    params[0, 0] = k_fuel_const
+    params[1, 0] = k_clad_const
+    tab_starts = np.zeros(2, dtype=np.int32)
+    tab_lens = np.zeros(2, dtype=np.int32)
+    tab_t = np.zeros(1, dtype=np.float64)
+    tab_k = np.ones(1, dtype=np.float64)
+    return _solve_single_rod_slice_db_kernel(
+        q_linear,
+        t_bulk,
+        h_conv,
+        r_fuel,
+        r_ci,
+        r_co,
+        h_gap,
+        n_fuel,
+        n_clad,
+        0,
+        1,
+        law_codes,
+        params,
+        tab_starts,
+        tab_lens,
+        tab_t,
+        tab_k,
+        t_out,
+        max_picard,
+        tol_k,
+    )
 
 
 @njit(cache=True)
@@ -278,9 +465,12 @@ def _solve_bundle_rods_kernel(
     h_gap: float,
     n_fuel: int,
     n_clad: int,
-    constant_k: bool,
-    k_fuel_const: float,
-    k_clad_const: float,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
     t_radial: np.ndarray,
     t_centerline: np.ndarray,
     t_fuel_surf: np.ndarray,
@@ -290,7 +480,7 @@ def _solve_bundle_rods_kernel(
     t_clad_out: np.ndarray,
     htc_out: np.ndarray,
 ) -> None:
-    """Resolve todas as varetas do feixe em todas as fatias axiais."""
+    """Resolve todas as varetas do feixe em todas as fatias axiais via banco SoA de materiais."""
     n_rods_tot = rod_channels.shape[0]
     n_adj = rod_channels.shape[1]
     two_pi_rco = 2.0 * math.pi * r_co
@@ -320,7 +510,6 @@ def _solve_bundle_rods_kernel(
                 h_conv += w * h_ch
                 p_avg_rod += w * p_mid
 
-            # Tubo guia / instrumentação: sem geração interna de calor (isotérmico em T_bulk)
             if is_guide_tube[r] != 0:
                 htc_out[n, r] = h_conv
                 for k in range(n_radial):
@@ -333,7 +522,6 @@ def _solve_bundle_rods_kernel(
                 t_clad_out[n, r] = t_bulk
                 continue
 
-            # Limite de ebulição nucleada de Thom (1965) quando ONB é atingido
             q_lin = q_rod_flat[n, r]
             q_flux_rod = q_lin / two_pi_rco
             if q_flux_rod > 0.0:
@@ -344,7 +532,7 @@ def _solve_bundle_rods_kernel(
                     h_conv = q_flux_rod / max(t_w_nb - t_bulk, 0.5)
 
             htc_out[n, r] = h_conv
-            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_kernel(
+            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_db_kernel(
                 q_lin,
                 t_bulk,
                 h_conv,
@@ -354,9 +542,14 @@ def _solve_bundle_rods_kernel(
                 h_gap,
                 n_fuel,
                 n_clad,
-                constant_k,
-                k_fuel_const,
-                k_clad_const,
+                0,
+                1,
+                mat_law_codes,
+                mat_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
                 t_radial[n, r, :],
             )
             t_centerline[n, r] = tc
@@ -408,6 +601,8 @@ def solve_bundle_fuel_rods(
     if np.any(is_gt_bool_flat):
         q_flat[:, is_gt_bool_flat] = 0.0
 
+    mat_bank = spec.resolve_material_bank()
+
     t_radial = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
     t_centerline = np.empty((n_z, n_rods_tot), dtype=np.float64)
     t_fuel_surf = np.empty((n_z, n_rods_tot), dtype=np.float64)
@@ -444,9 +639,12 @@ def solve_bundle_fuel_rods(
         spec.h_gap,
         spec.n_fuel_rings,
         spec.n_clad_rings,
-        spec.constant_k,
-        spec.k_fuel_const,
-        spec.k_clad_const,
+        mat_bank.law_codes,
+        mat_bank.params,
+        mat_bank.tab_starts,
+        mat_bank.tab_lens,
+        mat_bank.tab_t,
+        mat_bank.tab_k,
         t_radial,
         t_centerline,
         t_fuel_surf,
@@ -457,7 +655,6 @@ def solve_bundle_fuel_rods(
         htc_out,
     )
 
-    # Atualiza campos resumidos no SubchannelState por média apenas nas varetas combustíveis
     ch_counts = np.zeros(geom.n_ch, dtype=np.float64)
     state.t_clad_outer.fill(0.0)
     state.t_fuel_avg.fill(0.0)
@@ -518,11 +715,16 @@ def _solve_core_rods_csr_kernel(
     r_ci_arr: np.ndarray,
     r_co_arr: np.ndarray,
     h_gap_arr: np.ndarray,
+    rod_fuel_mat_id: np.ndarray,
+    rod_clad_mat_id: np.ndarray,
     n_fuel: int,
     n_clad: int,
-    constant_k: bool,
-    k_fuel_const: float,
-    k_clad_const: float,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
     t_radial: np.ndarray,
     t_centerline: np.ndarray,
     t_fuel_surf: np.ndarray,
@@ -543,6 +745,8 @@ def _solve_core_rods_csr_kernel(
         r_ci = r_ci_arr[r]
         r_co = r_co_arr[r]
         h_gap = h_gap_arr[r]
+        f_mid = int(rod_fuel_mat_id[r])
+        c_mid = int(rod_clad_mat_id[r])
         two_pi_rco = 2.0 * math.pi * r_co
         for n in range(n_z):
             t_bulk = 0.0
@@ -588,7 +792,7 @@ def _solve_core_rods_csr_kernel(
                     h_conv = q_flux_rod / max(t_w_nb - t_bulk, 0.5)
 
             htc_out[n, r] = h_conv
-            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_kernel(
+            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_db_kernel(
                 q_lin,
                 t_bulk,
                 h_conv,
@@ -598,9 +802,14 @@ def _solve_core_rods_csr_kernel(
                 h_gap,
                 n_fuel,
                 n_clad,
-                constant_k,
-                k_fuel_const,
-                k_clad_const,
+                f_mid,
+                c_mid,
+                mat_law_codes,
+                mat_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
                 t_radial[n, r, :],
             )
             t_centerline[n, r] = tc
@@ -638,11 +847,16 @@ def _solve_core_rods_csr_kernel_parallel(
     r_ci_arr: np.ndarray,
     r_co_arr: np.ndarray,
     h_gap_arr: np.ndarray,
+    rod_fuel_mat_id: np.ndarray,
+    rod_clad_mat_id: np.ndarray,
     n_fuel: int,
     n_clad: int,
-    constant_k: bool,
-    k_fuel_const: float,
-    k_clad_const: float,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
     t_radial: np.ndarray,
     t_centerline: np.ndarray,
     t_fuel_surf: np.ndarray,
@@ -663,6 +877,8 @@ def _solve_core_rods_csr_kernel_parallel(
         r_ci = r_ci_arr[r]
         r_co = r_co_arr[r]
         h_gap = h_gap_arr[r]
+        f_mid = int(rod_fuel_mat_id[r])
+        c_mid = int(rod_clad_mat_id[r])
         two_pi_rco = 2.0 * math.pi * r_co
         for n in range(n_z):
             t_bulk = 0.0
@@ -708,7 +924,7 @@ def _solve_core_rods_csr_kernel_parallel(
                     h_conv = q_flux_rod / max(t_w_nb - t_bulk, 0.5)
 
             htc_out[n, r] = h_conv
-            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_kernel(
+            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_db_kernel(
                 q_lin,
                 t_bulk,
                 h_conv,
@@ -718,9 +934,14 @@ def _solve_core_rods_csr_kernel_parallel(
                 h_gap,
                 n_fuel,
                 n_clad,
-                constant_k,
-                k_fuel_const,
-                k_clad_const,
+                f_mid,
+                c_mid,
+                mat_law_codes,
+                mat_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
                 t_radial[n, r, :],
             )
             t_centerline[n, r] = tc
@@ -796,6 +1017,9 @@ def solve_core_fuel_rods(
     rod_r_clad_inner: NDArray[np.float64] | None = None,
     rod_r_clad_outer: NDArray[np.float64] | None = None,
     rod_h_gap: NDArray[np.float64] | None = None,
+    material_bank: CompiledMaterialBank | None = None,
+    rod_fuel_mat_id: NDArray[np.int32] | None = None,
+    rod_clad_mat_id: NDArray[np.int32] | None = None,
     parallel: bool = True,
 ) -> FuelRodState:
     """Resolve condução radial 1D para varetas em topologia SoA arbitrária (núcleo multi-escala)."""
@@ -860,6 +1084,22 @@ def solve_core_fuel_rods(
     if np.any(h_gap_arr <= 0.0):
         raise ValueError("rod_h_gap deve ser estritamente positivo (> 0 W/(m^2*K)).")
 
+    mat_bank = material_bank if material_bank is not None else spec.resolve_material_bank()
+    fuel_mat_ids = (
+        np.ascontiguousarray(rod_fuel_mat_id, dtype=np.int32)
+        if rod_fuel_mat_id is not None
+        else np.zeros(n_rods_tot, dtype=np.int32)
+    )
+    clad_mat_ids = (
+        np.ascontiguousarray(rod_clad_mat_id, dtype=np.int32)
+        if rod_clad_mat_id is not None
+        else np.ones(n_rods_tot, dtype=np.int32)
+    )
+    if fuel_mat_ids.shape != (n_rods_tot,) or clad_mat_ids.shape != (n_rods_tot,):
+        raise ValueError(
+            f"rod_fuel_mat_id e rod_clad_mat_id devem ter shape ({n_rods_tot},)."
+        )
+
     if np.any(is_gt_bool):
         q_arr[:, is_gt_bool] = 0.0
     is_gt_i8 = np.ascontiguousarray(is_gt_bool.astype(np.int8))
@@ -908,11 +1148,16 @@ def solve_core_fuel_rods(
         r_ci_arr,
         r_co_arr,
         h_gap_arr,
+        fuel_mat_ids,
+        clad_mat_ids,
         spec.n_fuel_rings,
         spec.n_clad_rings,
-        spec.constant_k,
-        spec.k_fuel_const,
-        spec.k_clad_const,
+        mat_bank.law_codes,
+        mat_bank.params,
+        mat_bank.tab_starts,
+        mat_bank.tab_lens,
+        mat_bank.tab_t,
+        mat_bank.tab_k,
         t_radial,
         t_centerline,
         t_fuel_surf,

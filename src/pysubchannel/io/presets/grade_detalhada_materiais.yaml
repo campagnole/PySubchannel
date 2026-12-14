@@ -1,0 +1,144 @@
+# ==============================================================================
+# PySubchannel — Preset & Template: Grade Detalhada (Santos 2012 Anexo A) & Materiais
+# Arquivo: src/pysubchannel/io/presets/grade_detalhada_materiais.yaml
+# ==============================================================================
+# Template completo e executável demonstrando a arquitetura 100% modular baseada
+# em bancos de dados YAML do PySubchannel:
+#   1. Modelo mecanístico de perda de carga de grade (Chun & Oh 1998; In et al. 2002;
+#      Santos 2012, Anexo A, Eqs. A.1–A.10 e Tabela A.1), levando em conta:
+#        - espessura real da tira (`strap_thickness`) e altura (`strap_height`);
+#        - forma dos componentes (`strap_shape`, `spring_shape`, `dimple_shape`);
+#        - áreas projetadas (`eps_strap`, `eps_spring`, `eps_dimple`, `eps_weld_up`,
+#          `eps_weld_down`, `eps_vane` ou `vane_blade_area` + `vanes_per_subchannel`);
+#        - decaimento pós-grade (`mixing_decay_model: yang_chung_1996` e decaimento
+#          em duas escalas `vane_decay_near_weight` / `decay_length_vane_near_dh`).
+#   2. Seleção modular de materiais da vareta combustível (`materials.yaml`):
+#        - combustível: uo2_95td | uo2_100td | uo2_94td | mox_95td | u3si2
+#        - revestimento: zircaloy_4 | zirlo | m5 | fecral | ss316 | ss304
+#        - porosidade opcional (`fuel_porosity`) e banco externo (`materials_db`).
+#
+# Para gerar templates editáveis dos próprios bancos de dados YAML:
+#   pysubchannel init materials_db -o meus_materiais.yaml
+#   pysubchannel init grids_db     -o minhas_grades.yaml
+# ==============================================================================
+
+case:
+  name: grade_detalhada_e_materiais
+  description: "Template completo: grades Anexo A (Santos 2012) com mistura pós-grade e materiais modulares"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 5                     # Feixe 5x5 experimental CDTN com grade protótipo (Santos 2012)
+  pitch: 12.32 mm               # Passo do feixe experimental CDTN (Santos 2012, Tabela III.1)
+  rod_diameter: 9.20 mm         # Diâmetro externo das varetas no feixe CDTN (Santos 2012)
+  height: 1.85 m                # Comprimento ativo (seção de testes 5x5 CDTN)
+  n_z: 24                       # Volumes axiais alinhados automaticamente às 3 grades
+  boundary_condition: wall      # wall (seção de testes em duto) | symmetry (rede infinita)
+  wall_distance: 9.535 mm       # Distância centro da vareta periférica à parede do duto (68.35 mm)
+  guide_tube_arrangement: none
+
+spacer_grids:
+  # Para usar um banco de grades customizado gerado com `pysubchannel init grids_db`,
+  # descomente a linha abaixo:
+  # grids_db: ./minhas_grades.yaml
+  decay_superposition: max      # max | nearest | sum
+  items:
+    # Grade 1: carregada diretamente do template experimental CDTN ASC (`spacer_grids.yaml`)
+    - z_center: 0.250 m
+      template: santos_2012_cdtn_asc
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+
+    # Grade 2: definição explícita campo-a-campo (Anexo A + Tabela A.1 + 2 escalas de decaimento)
+    - z_center: 0.773 m
+      strap_height: 40 mm
+      strap_thickness: 0.45 mm          # Espessura real da tira t_s (entra no atrito C_f e A_f)
+      grid_type: mv
+      loss_model: chun_oh_in            # direct | rehme | detailed_geometric | chun_oh_in
+      chun_oh_form_mode: component_sum  # component_sum (Eq. A.2) | in_reynolds (Eq. A.3)
+      strap_shape: straight             # straight (Cd=0.90) | rounded (Cd=0.45)
+      spring_shape: vertical            # horizontal (Cd=0.45) | vertical (Cd=1.20)
+      dimple_shape: oval                # horizontal (Cd=0.45) | oval (Cd=0.76)
+      eps_strap: 0.120                  # Razão de área projetada das tiras
+      eps_spring: 0.060                 # Razão de área projetada das molas
+      eps_dimple: 0.045                 # Razão de área projetada dos apoios (dimples)
+      eps_weld_up: 0.020                # Soldas a montante (Cd=1.17)
+      eps_weld_down: 0.020              # Soldas a jusante (Cd=0.42)
+      eps_vane: 0.305                   # Razão de área projetada das aletas misturadoras
+      vane_drag_type: as_chun_oh_1998   # as_chun_oh_1998 (1.17) | as_in_2002_22deg (0.72) | none
+      vane_pattern: checkerboard_swirl  # none | checkerboard_swirl | uniform_x | uniform_y
+      vane_angle_deg: 25 deg
+      vane_force_strength: 0.240        # Intensidade inicial do escoamento secundário SF_0
+      mixing_decay_model: yang_chung_1996  # exponential | yang_chung_1996 (Eq. 2.22 Santos 2012)
+      delta_beta_mv: 0.018
+      decay_length_mix_dh: 10.08
+      decay_length_vane_dh: 15.70       # Escala de campo distante (Santos 2012, Tabela IV.9)
+      vane_decay_near_weight: 0.558     # Peso da componente rápida de campo próximo
+      decay_length_vane_near_dh: 1.16   # Escala de campo próximo [D_h]
+      tdc: 0.038
+
+    # Grade 3: template Karoutas et al. (1995) AS usando área real de lâmina de aleta
+    - z_center: 1.296 m
+      template: karoutas_1995_as
+      loss_model: chun_oh_in
+      vane_blade_area: 32.4e-6          # Área individual de 1 aleta [m^2]
+      vanes_per_subchannel: 2.0         # 2 aletas split-vane por subcanal
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3400.0
+  t_inlet: 292.0 C
+  q_rod_avg: 22.0 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.35
+
+fluid:
+  source: auto                  # auto | iapws | analytic | file
+
+fuel:
+  enabled: true
+  # Para usar seu próprio banco de materiais gerado com `pysubchannel init materials_db`,
+  # descomente a linha abaixo:
+  # materials_db: ./meus_materiais.yaml
+  fuel_material: u3si2          # Banco materials.yaml: uo2_95td | uo2_100td | mox_95td | u3si2
+  clad_material: fecral         # Banco materials.yaml: zircaloy_4 | zirlo | m5 | fecral | ss316
+  # fuel_porosity: 0.05         # Opcional: sobrescreve porosidade p em leis fink_maxwell_eucken
+  r_fuel: 3.950 mm              # Raio ilustrativo compatível com D_rod = 9.20 mm
+  r_clad_inner: 4.030 mm
+  r_clad_outer: 4.600 mm        # D_rod / 2 = 9.20 / 2 mm
+  h_gap: 10500 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  beus_theta_m: 5.0
+  void_drift_model: none
+  chf_model: epri
+  vane_crossflow_mode: momentum
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  directory: results/grade_detalhada_materiais
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  print_summary: true

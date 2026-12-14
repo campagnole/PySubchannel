@@ -282,6 +282,9 @@ class SubchannelSession:
             r_fuel_arr, r_ci_arr, r_co_arr, h_gap_arr = self.core_model.resolve_rod_fuel_arrays(
                 self.fuel_spec
             )
+            mat_bank, rod_f_mid, rod_c_mid = self.core_model.resolve_rod_material_arrays(
+                self.fuel_spec
+            )
             self.fuel_state = solve_core_fuel_rods(
                 self.geom,
                 self.state,
@@ -297,6 +300,9 @@ class SubchannelSession:
                 rod_r_clad_inner=r_ci_arr,
                 rod_r_clad_outer=r_co_arr,
                 rod_h_gap=h_gap_arr,
+                material_bank=mat_bank,
+                rod_fuel_mat_id=rod_f_mid,
+                rod_clad_mat_id=rod_c_mid,
                 parallel=self.config.parallel,
             )
             fuel_cols = ~topo.rod_is_guide_tube

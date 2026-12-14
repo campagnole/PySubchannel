@@ -17,7 +17,11 @@ from pysubchannel.backends.linear_solvers import (
     solve_pressure_correction_pcg_ssor_kernel,
     solve_pressure_correction_pyamg,
 )
-from pysubchannel.closures.spacer_grids import rehme_grid_k, w3_spacer_factor_tong
+from pysubchannel.closures.spacer_grids import (
+    chun_oh_grid_k_excess,
+    rehme_grid_k,
+    w3_spacer_factor_tong,
+)
 from pysubchannel.closures.two_phase import (
     beus_two_phase_mixing_multiplier,
     bowring_levy_quality,
@@ -720,6 +724,7 @@ def _compute_hydraulic_diagnostics_kernel(
     dh_ch: np.ndarray,
     k_grid: np.ndarray,
     grid_rehme_eps2: np.ndarray,
+    grid_chun_oh_params: np.ndarray,
     inlet_k_loss: np.ndarray,
     inlet_blocked: np.ndarray,
     outlet_k_loss: np.ndarray,
@@ -742,6 +747,7 @@ def _compute_hydraulic_diagnostics_kernel(
     """Calcula velocidade axial e perda de carga (incluindo bocais inferior/superior) em SI."""
     n_z = dz.shape[0]
     n_ch = area.shape[0]
+    has_chun_oh = grid_chun_oh_params.shape[0] > 0
 
     for i in range(n_ch):
         ai = area[i]
@@ -767,6 +773,22 @@ def _compute_hydraulic_diagnostics_kernel(
             re = abs(m_mid) * dh_ch[i] / max(ai * mu_mid, 1e-12)
             f_darcy = _darcy_friction(re)
             k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
+            if has_chun_oh and grid_chun_oh_params[n, i, 0] > 0.0:
+                k_eff += chun_oh_grid_k_excess(
+                    re,
+                    f_darcy,
+                    dh_ch[i],
+                    grid_chun_oh_params[n, i, 0],
+                    grid_chun_oh_params[n, i, 1],
+                    grid_chun_oh_params[n, i, 2],
+                    grid_chun_oh_params[n, i, 3],
+                    grid_chun_oh_params[n, i, 4],
+                    grid_chun_oh_params[n, i, 5],
+                    grid_chun_oh_params[n, i, 6],
+                    grid_chun_oh_params[n, i, 7],
+                    grid_chun_oh_params[n, i, 8],
+                    grid_chun_oh_params[n, i, 9],
+                )
 
             k_wall_loc = phi2_wall[n, i] * f_darcy * dzn / dh_ch[i]
             k_grid_loc = phi2_grid[n, i] * k_eff
@@ -800,6 +822,7 @@ def _compute_hydraulic_diagnostics_kernel_parallel(
     dh_ch: np.ndarray,
     k_grid: np.ndarray,
     grid_rehme_eps2: np.ndarray,
+    grid_chun_oh_params: np.ndarray,
     inlet_k_loss: np.ndarray,
     inlet_blocked: np.ndarray,
     outlet_k_loss: np.ndarray,
@@ -822,6 +845,7 @@ def _compute_hydraulic_diagnostics_kernel_parallel(
     """Versão paralela (prange sobre N_ch) dos diagnósticos hidráulicos axiais."""
     n_z = dz.shape[0]
     n_ch = area.shape[0]
+    has_chun_oh = grid_chun_oh_params.shape[0] > 0
 
     for i in prange(n_ch):
         ai = area[i]
@@ -847,6 +871,22 @@ def _compute_hydraulic_diagnostics_kernel_parallel(
             re = abs(m_mid) * dh_ch[i] / max(ai * mu_mid, 1e-12)
             f_darcy = _darcy_friction(re)
             k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
+            if has_chun_oh and grid_chun_oh_params[n, i, 0] > 0.0:
+                k_eff += chun_oh_grid_k_excess(
+                    re,
+                    f_darcy,
+                    dh_ch[i],
+                    grid_chun_oh_params[n, i, 0],
+                    grid_chun_oh_params[n, i, 1],
+                    grid_chun_oh_params[n, i, 2],
+                    grid_chun_oh_params[n, i, 3],
+                    grid_chun_oh_params[n, i, 4],
+                    grid_chun_oh_params[n, i, 5],
+                    grid_chun_oh_params[n, i, 6],
+                    grid_chun_oh_params[n, i, 7],
+                    grid_chun_oh_params[n, i, 8],
+                    grid_chun_oh_params[n, i, 9],
+                )
 
             k_wall_loc = phi2_wall[n, i] * f_darcy * dzn / dh_ch[i]
             k_grid_loc = phi2_grid[n, i] * k_eff
@@ -999,8 +1039,10 @@ def _momentum_predictor_kernel(
     dh_ch: np.ndarray,
     k_grid: np.ndarray,
     grid_rehme_eps2: np.ndarray,
+    grid_chun_oh_params: np.ndarray,
     beta_grid_add: np.ndarray,
     vane_force_coeff: np.ndarray,
+    vane_swirl_divfree: np.ndarray,
     gap_from: np.ndarray,
     gap_to: np.ndarray,
     gap_width: np.ndarray,
@@ -1028,11 +1070,14 @@ def _momentum_predictor_kernel(
     relax_m: float,
     relax_w: float,
     use_vane_momentum: bool,
+    has_divfree_swirl: bool,
+    g_bulk_ref: float,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Passo preditor de momento axial e lateral (SIMPLE) + coeficientes d_ax e d_lat."""
     n_z = dz.shape[0]
     n_ch = area.shape[0]
     n_gap = gap_from.shape[0]
+    has_chun_oh = grid_chun_oh_params.shape[0] > 0
 
     d_ax = np.empty((n_z, n_ch), dtype=np.float64)
     d_lat = np.empty((n_z, n_gap), dtype=np.float64)
@@ -1070,26 +1115,35 @@ def _momentum_predictor_kernel(
             a_inert = abs(u_donor) / dzn
             w_fric_scale = abs(w_old)
             vane_rhs = 0.0
-            if use_vane_momentum:
-                cv = vane_force_coeff[n, g]
-                if cv != 0.0:
-                    g_bar_lat = 0.5 * (
-                        abs(mass_flow[n + 1, i]) / area[i]
-                        + abs(mass_flow[n + 1, j]) / area[j]
-                    )
-                    rho_bar_lat = 0.5 * (density[n + 1, i] + density[n + 1, j])
-                    w_vane_target = abs(cv) * g_bar_lat * sg
-                    if w_vane_target > w_fric_scale:
-                        w_fric_scale = w_vane_target
-                    vane_rhs = (
-                        k_lat_g
-                        * abs(cv)
-                        * cv
-                        * (g_bar_lat * g_bar_lat / max(2.0 * rho_bar_lat, 1e-12))
-                        * (sg / lg)
-                    )
-            a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
-            a_w = max(a_inert + a_fric, 1e-6)
+            if use_vane_momentum and has_divfree_swirl:
+                w_vane_target = vane_swirl_divfree[n, g] * g_bulk_ref
+                w_vane_prev = vane_swirl_divfree[n - 1, g] * g_bulk_ref if n > 0 else 0.0
+                if abs(w_vane_target) > w_fric_scale:
+                    w_fric_scale = abs(w_vane_target)
+                a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+                a_w = max(a_inert + a_fric, 1e-6)
+                vane_rhs = (a_inert + a_fric) * w_vane_target - (u_prev * w_vane_prev) / dzn
+            else:
+                if use_vane_momentum:
+                    cv = vane_force_coeff[n, g]
+                    if cv != 0.0:
+                        g_bar_lat = 0.5 * (
+                            abs(mass_flow[n + 1, i]) / area[i]
+                            + abs(mass_flow[n + 1, j]) / area[j]
+                        )
+                        rho_bar_lat = 0.5 * (density[n + 1, i] + density[n + 1, j])
+                        w_vane_abs = abs(cv) * g_bar_lat * sg
+                        if w_vane_abs > w_fric_scale:
+                            w_fric_scale = w_vane_abs
+                        vane_rhs = (
+                            k_lat_g
+                            * abs(cv)
+                            * cv
+                            * (g_bar_lat * g_bar_lat / max(2.0 * rho_bar_lat, 1e-12))
+                            * (sg / lg)
+                        )
+                a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+                a_w = max(a_inert + a_fric, 1e-6)
 
             rhs = (sg / lg) * (pressure[n, i] - pressure[n, j]) + (u_prev * w_prev) / dzn + vane_rhs
             w_new = rhs / a_w
@@ -1147,6 +1201,22 @@ def _momentum_predictor_kernel(
             re = abs(m_mid) * dh_ch[i] / max(ai * mu_mid, 1e-12)
             f_darcy = _darcy_friction(re)
             k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
+            if has_chun_oh and grid_chun_oh_params[n, i, 0] > 0.0:
+                k_eff += chun_oh_grid_k_excess(
+                    re,
+                    f_darcy,
+                    dh_ch[i],
+                    grid_chun_oh_params[n, i, 0],
+                    grid_chun_oh_params[n, i, 1],
+                    grid_chun_oh_params[n, i, 2],
+                    grid_chun_oh_params[n, i, 3],
+                    grid_chun_oh_params[n, i, 4],
+                    grid_chun_oh_params[n, i, 5],
+                    grid_chun_oh_params[n, i, 6],
+                    grid_chun_oh_params[n, i, 7],
+                    grid_chun_oh_params[n, i, 8],
+                    grid_chun_oh_params[n, i, 9],
+                )
 
             k_fric = (
                 0.5 * phi2_wall[n, i] * f_darcy * dzn / dh_ch[i]
@@ -1192,8 +1262,10 @@ def _momentum_predictor_kernel_parallel(
     dh_ch: np.ndarray,
     k_grid: np.ndarray,
     grid_rehme_eps2: np.ndarray,
+    grid_chun_oh_params: np.ndarray,
     beta_grid_add: np.ndarray,
     vane_force_coeff: np.ndarray,
+    vane_swirl_divfree: np.ndarray,
     gap_from: np.ndarray,
     gap_to: np.ndarray,
     gap_width: np.ndarray,
@@ -1221,11 +1293,14 @@ def _momentum_predictor_kernel_parallel(
     relax_m: float,
     relax_w: float,
     use_vane_momentum: bool,
+    has_divfree_swirl: bool,
+    g_bulk_ref: float,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Versão paralela (prange) do preditor de momento axial e lateral."""
     n_z = dz.shape[0]
     n_ch = area.shape[0]
     n_gap = gap_from.shape[0]
+    has_chun_oh = grid_chun_oh_params.shape[0] > 0
 
     d_ax = np.empty((n_z, n_ch), dtype=np.float64)
     d_lat = np.empty((n_z, n_gap), dtype=np.float64)
@@ -1262,26 +1337,35 @@ def _momentum_predictor_kernel_parallel(
             a_inert = abs(u_donor) / dzn
             w_fric_scale = abs(w_old)
             vane_rhs = 0.0
-            if use_vane_momentum:
-                cv = vane_force_coeff[n, g]
-                if cv != 0.0:
-                    g_bar_lat = 0.5 * (
-                        abs(mass_flow[n + 1, i]) / area[i]
-                        + abs(mass_flow[n + 1, j]) / area[j]
-                    )
-                    rho_bar_lat = 0.5 * (density[n + 1, i] + density[n + 1, j])
-                    w_vane_target = abs(cv) * g_bar_lat * sg
-                    if w_vane_target > w_fric_scale:
-                        w_fric_scale = w_vane_target
-                    vane_rhs = (
-                        k_lat_g
-                        * abs(cv)
-                        * cv
-                        * (g_bar_lat * g_bar_lat / max(2.0 * rho_bar_lat, 1e-12))
-                        * sg_lg
-                    )
-            a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
-            a_w = max(a_inert + a_fric, 1e-6)
+            if use_vane_momentum and has_divfree_swirl:
+                w_vane_target = vane_swirl_divfree[n, g] * g_bulk_ref
+                w_vane_prev = vane_swirl_divfree[n - 1, g] * g_bulk_ref if n > 0 else 0.0
+                if abs(w_vane_target) > w_fric_scale:
+                    w_fric_scale = abs(w_vane_target)
+                a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+                a_w = max(a_inert + a_fric, 1e-6)
+                vane_rhs = (a_inert + a_fric) * w_vane_target - (u_prev * w_vane_prev) / dzn
+            else:
+                if use_vane_momentum:
+                    cv = vane_force_coeff[n, g]
+                    if cv != 0.0:
+                        g_bar_lat = 0.5 * (
+                            abs(mass_flow[n + 1, i]) / area[i]
+                            + abs(mass_flow[n + 1, j]) / area[j]
+                        )
+                        rho_bar_lat = 0.5 * (density[n + 1, i] + density[n + 1, j])
+                        w_vane_abs = abs(cv) * g_bar_lat * sg
+                        if w_vane_abs > w_fric_scale:
+                            w_fric_scale = w_vane_abs
+                        vane_rhs = (
+                            k_lat_g
+                            * abs(cv)
+                            * cv
+                            * (g_bar_lat * g_bar_lat / max(2.0 * rho_bar_lat, 1e-12))
+                            * sg_lg
+                        )
+                a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+                a_w = max(a_inert + a_fric, 1e-6)
 
             rhs = sg_lg * (pressure[n, i] - pressure[n, j]) + (u_prev * w_prev) / dzn + vane_rhs
             w_new = rhs / a_w
@@ -1344,6 +1428,22 @@ def _momentum_predictor_kernel_parallel(
             re = abs(m_mid) * dhi / max(ai * mu_mid, 1e-12)
             f_darcy = _darcy_friction(re)
             k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
+            if has_chun_oh and grid_chun_oh_params[n, i, 0] > 0.0:
+                k_eff += chun_oh_grid_k_excess(
+                    re,
+                    f_darcy,
+                    dhi,
+                    grid_chun_oh_params[n, i, 0],
+                    grid_chun_oh_params[n, i, 1],
+                    grid_chun_oh_params[n, i, 2],
+                    grid_chun_oh_params[n, i, 3],
+                    grid_chun_oh_params[n, i, 4],
+                    grid_chun_oh_params[n, i, 5],
+                    grid_chun_oh_params[n, i, 6],
+                    grid_chun_oh_params[n, i, 7],
+                    grid_chun_oh_params[n, i, 8],
+                    grid_chun_oh_params[n, i, 9],
+                )
 
             k_fric = (
                 0.5 * phi2_wall[n, i] * f_darcy * dzn / dhi
@@ -1936,6 +2036,14 @@ class NumbaCPUBackend:
         pyamg_fallback_count = 0
         converged = False
         amg_cache: dict[str, object] = {}
+        has_divfree_swirl = bool(
+            use_vane_momentum
+            and geom.n_gap > 0
+            and np.any(geom.vane_swirl_divfree != 0.0)
+        )
+        g_bulk_ref = float(
+            np.sum(np.abs(state.mass_flow[0, :])) / max(float(np.sum(geom.area)), 1.0e-12)
+        )
 
         for it in range(1, config.max_outer_iter + 1):
             if cancel_event is not None and cancel_event.is_set():
@@ -2055,8 +2163,10 @@ class NumbaCPUBackend:
                 geom.dh,
                 geom.k_grid,
                 geom.grid_rehme_eps2,
+                geom.grid_chun_oh_params,
                 geom.beta_grid_add,
                 geom.vane_force_coeff,
+                geom.vane_swirl_divfree,
                 geom.gap_from,
                 geom.gap_to,
                 geom.gap_width,
@@ -2084,6 +2194,8 @@ class NumbaCPUBackend:
                 config.relax_axial_flow,
                 config.relax_crossflow,
                 use_vane_momentum,
+                has_divfree_swirl,
+                g_bulk_ref,
             )
 
             # Preditor de pleno inferior de pressão uniforme (a partir de it >= 2, após P[0,:] inicializado)
@@ -2484,6 +2596,7 @@ class NumbaCPUBackend:
                 geom.dh,
                 geom.k_grid,
                 geom.grid_rehme_eps2,
+                geom.grid_chun_oh_params,
                 geom.inlet_k_loss,
                 geom.inlet_blocked,
                 geom.outlet_k_loss,
@@ -2556,6 +2669,7 @@ class NumbaCPUBackend:
             geom.dh,
             geom.k_grid,
             geom.grid_rehme_eps2,
+            geom.grid_chun_oh_params,
             geom.inlet_k_loss,
             geom.inlet_blocked,
             geom.outlet_k_loss,

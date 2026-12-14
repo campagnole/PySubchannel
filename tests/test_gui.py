@@ -99,6 +99,7 @@ def test_gui_http_endpoints(tmp_path: Path):
             assert "pwr_17x17_westinghouse" in ids
             assert "pwr_16x16_kwu" in ids
             assert "pwr_16x16_westinghouse" in ids
+            assert "pwr_16x16_angra1_ngf" in ids
             assert "psbt_b5_51121" in ids
             assert "psbt_s1_12223" in ids
             arr_ids = [a["id"] for a in presets_payload["guide_tube_arrangements"]]
@@ -657,6 +658,141 @@ def test_gui_yaml_studio_and_banana_http_endpoints(tmp_path: Path):
             vtk_out = json.loads(resp.read().decode("utf-8"))
             assert len(vtk_out["files"]) == 1
             assert Path(vtk_out["files"][0]["path"]).is_file()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+
+
+def test_gui_advanced_options_databases_chun_oh_in_materials_and_templates(tmp_path: Path):
+    """Valida menu de Opções Avançadas, /api/databases, templates de banco YAML e simulação Anexo A + ATF."""
+    httpd = create_server(host="127.0.0.1", port=0, output_dir=tmp_path)
+    port = int(httpd.server_address[1])
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # 1. HTML inclui o menu de Opções Avançadas (Materiais, Grade Anexo A, Física, Solver)
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+            assert 'id="advanced-options-panel"' in html
+            assert 'id="fuel_material"' in html
+            assert 'id="clad_material"' in html
+            assert 'id="grid_template"' in html
+            assert 'value="chun_oh_in"' in html
+            assert 'id="grid_strap_thickness_mm"' in html
+            assert 'id="grid_mixing_decay_model"' in html
+            assert 'id="material-audit-card"' in html
+            assert 'id="grid-audit-card"' in html
+
+        # 2. /api/databases e /api/presets expõem bancos YAML modulares e templates de banco
+        with urlopen(f"{base}/api/databases") as resp:
+            assert resp.status == 200
+            db_payload = json.loads(resp.read().decode("utf-8"))
+            mat_names = {m["name"] for m in db_payload["materials"]}
+            assert {"uo2_95td", "u3si2", "zircaloy_4", "fecral", "m5"} <= mat_names
+            tpl_names = {t["name"] for t in db_payload["grid_templates"]}
+            assert {"santos_2012_cdtn_asc", "karoutas_1995_as"} <= tpl_names
+            assert db_payload["drag_coefficients"]["strap"]["straight"] == 0.90
+
+        with urlopen(f"{base}/api/presets") as resp:
+            presets_payload = json.loads(resp.read().decode("utf-8"))
+            assert "databases" in presets_payload
+            assert "santos_2012_cdtn_5x5" in {p["id"] for p in presets_payload["presets"]}
+            yaml_ids = {p["id"] for p in presets_payload["yaml_presets"]}
+            assert {"grade_detalhada_materiais", "db:materials_db", "db:grids_db"} <= yaml_ids
+
+        # 3. Templates de bancos YAML carregam e validam no YAML Studio
+        for db_id, expected_mode in (("db:materials_db", "materials_db"), ("db:grids_db", "grids_db")):
+            with urlopen(f"{base}/api/yaml/preset/{db_id}") as resp:
+                tpl_data = json.loads(resp.read().decode("utf-8"))
+                assert tpl_data["kind"] == "database"
+                tpl_yaml = tpl_data["yaml"]
+            val_req = Request(
+                f"{base}/api/yaml/validate",
+                data=json.dumps({"yaml": tpl_yaml}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(val_req) as resp:
+                val_res = json.loads(resp.read().decode("utf-8"))
+                assert val_res["ok"] is True
+                assert val_res["mode"] == expected_mode
+
+        # 4. Simulação GUI usando Opções Avançadas: Anexo A (chun_oh_in) + Yang-Chung + ATF vs UO2
+        common_adv = {
+            "preset": "santos_2012_cdtn_5x5",
+            "n_z": 10,
+            "fluid_source": "analytic",
+            "solve_fuel": True,
+            "grid_loss_model": "chun_oh_in",
+            "grid_strap_thickness_mm": 0.48,
+            "grid_strap_shape": "rounded",
+            "grid_mixing_decay_model": "yang_chung_1996",
+            "max_outer_iter": 150,
+        }
+        req_uo2 = Request(
+            f"{base}/api/simulate",
+            data=json.dumps({**common_adv, "fuel_material": "uo2_95td", "clad_material": "zircaloy_4"}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req_uo2) as resp:
+            res_uo2 = json.loads(resp.read().decode("utf-8"))
+            assert res_uo2["summary"]["mass_conservation_rel_err"] < 1e-12
+            assert res_uo2["summary"]["energy_conservation_rel_err"] < 1e-11
+            assert res_uo2["meta"]["fuel_material"] == "uo2_95td"
+
+        req_atf = Request(
+            f"{base}/api/simulate",
+            data=json.dumps({**common_adv, "fuel_material": "u3si2", "clad_material": "fecral"}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req_atf) as resp:
+            res_atf = json.loads(resp.read().decode("utf-8"))
+            assert res_atf["summary"]["mass_conservation_rel_err"] < 1e-12
+            assert res_atf["summary"]["energy_conservation_rel_err"] < 1e-11
+            assert res_atf["meta"]["fuel_material"] == "u3si2"
+            assert res_atf["meta"]["clad_material"] == "fecral"
+            assert res_atf["fuel"]["fuel_material"] == "u3si2"
+            # U3Si2 possui condutividade bem maior que UO2 -> T_centro muito menor
+            assert (
+                res_atf["summary"]["max_t_fuel_centerline_K"]
+                < res_uo2["summary"]["max_t_fuel_centerline_K"] - 150.0
+            )
+
+        # 5. Exportação YAML a partir das Opções Avançadas faz round-trip limpo
+        exp_req = Request(
+            f"{base}/api/yaml/export",
+            data=json.dumps({**common_adv, "fuel_material": "u3si2", "clad_material": "fecral"}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(exp_req) as resp:
+            exp_data = json.loads(resp.read().decode("utf-8"))
+            yml_txt = exp_data["yaml"]
+            assert "u3si2" in yml_txt
+            assert "fecral" in yml_txt
+            assert "chun_oh_in" in yml_txt
+            assert "yang_chung_1996" in yml_txt
+            assert "rounded" in yml_txt
+
+        reval_req = Request(
+            f"{base}/api/yaml/validate",
+            data=json.dumps({"yaml": yml_txt}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(reval_req) as resp:
+            assert json.loads(resp.read().decode("utf-8"))["ok"] is True
     finally:
         httpd.shutdown()
         httpd.server_close()

@@ -1,0 +1,107 @@
+# Banco de Dados de Validacao Experimental e Analitica — Tese Santos (2012) & Karoutas et al. (1995)
+# Referencia primaria:
+#   Santos, A. A. C. (2012), "Investigacao Numerica e Experimental do Escoamento de Agua em Feixe
+#   de Varetas Representativo de Elementos Combustiveis Nucleares de Reatores do Tipo PWR",
+#   Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Novembro de 2012.
+# Todas as grandezas em unidades SI (m, Pa, kg/s, m/s, K, kg/m^3, Pa.s).
+schema_version: 1
+
+water_properties_ambient:
+  citation: "Santos (2012), Sec. 3.1.3.1, Eqs. (3.16) e (3.18), pp. 65-66 (IAPWS-IF97, 5 C < T < 60 C)."
+  t_c_min: 5.0
+  t_c_max: 60.0
+  rho_poly_tc: [1000.52806, -3.731448e-2, -4.20822e-3]     # kg/m^3 = c0 + c1*Tc + c2*Tc^2
+  mu_poly_tc: [1.748098e-3, -5.10784e-5, 7.8748e-7, -4.88346e-9]  # Pa.s = c0 + c1*Tc + c2*Tc^2 + c3*Tc^3
+  rho_rel_uncertainty: 0.0004
+  mu_rel_uncertainty: 0.01
+
+karoutas_1995_as:
+  description: "Grade split-vane AS (sem corte, 25 deg) — Karoutas et al. (1995) / Santos (2012) Sec. 3.2.1 & 4.1"
+  assembly: karoutas_1995_5x5
+  grid_template: karoutas_1995_as
+  geometry:
+    n_rods: 5
+    pitch: 12.70e-3
+    rod_diameter: 9.53e-3
+    duct_width: 67.59e-3
+    dh_central: 12.018e-3
+    area_2x2_central: 359.84e-6
+    domain_length: 0.660
+    z_station_o: 0.050
+    z_grid_bottom: 0.100
+    z_grid_top: 0.140
+    z_station_a: 0.1527
+    z_station_g: 0.6185
+  operating_conditions:
+    citation: "Santos (2012), Tabela III.14, p. 102."
+    temperature_c: 26.67
+    pressure_pa: 4.83e5
+    u_bulk: 6.79
+    rho_ref: 996.54
+    mu_ref: 8.533e-4
+    re_ref: 95314.0
+    q_dyn_pa: 22972.0
+  pressure_drop:
+    citation: "Santos (2012), Tabelas IV.1, IV.2 e IV.7 (Anexo A / Chun-Oh & In; incerteza +/- 15%)."
+    dp_grid_oa_pa: 19810.0         # Estacao O (0.050 m) ate A (0.1527 m), L_OA = 0.1027 m
+    dp_rods_ag_pa: 16560.0         # Estacao A (0.1527 m) ate G (0.6185 m), L_AG = 0.4658 m
+    k_grid_total_ref: 0.765
+    correlation_rel_uncertainty: 0.15
+  secondary_flow_ldv:
+    citation: "Karoutas et al. (1995); Santos (2012), Fig. 4.7 e Tabela IV.4 (incerteza +/- 10%)."
+    rel_uncertainty: 0.10
+    stations:
+      - {label: "A", z_over_p: 1.00,  sf_exp: 0.210}
+      - {label: "B", z_over_p: 2.00,  sf_exp: 0.185}
+      - {label: "C", z_over_p: 4.00,  sf_exp: 0.161}
+      - {label: "D", z_over_p: 8.00,  sf_exp: 0.123}
+      - {label: "E", z_over_p: 16.18, sf_exp: 0.078}
+      - {label: "F", z_over_p: 26.18, sf_exp: 0.032}
+      - {label: "G", z_over_p: 37.68, sf_exp: 0.013}
+
+santos_2012_cdtn_asc:
+  description: "Grade prototipo split-vane com corte ASC — Experimento CDTN 5x5 (Santos, 2012, Sec. 3.1, 3.2.2 & 4.2)"
+  assembly: santos_2012_cdtn_5x5
+  grid_template: santos_2012_cdtn_asc
+  geometry:
+    n_rods: 5
+    pitch: 12.32e-3
+    rod_diameter: 9.20e-3
+    duct_width: 68.35e-3
+    area_free: 3009.82e-6
+    dh_bundle: 12.088e-3
+    rod_length: 1.850
+    grid_spacing: 0.523
+    strap_height: 0.040
+  operating_conditions:
+    citation: "Santos (2012), Tabela IV.8, p. 151."
+    mass_flow_kg_s: 11.97
+    mass_flow_unc_kg_s: 0.05
+    temperature_c: 26.0
+    temperature_unc_c: 1.0
+    pressure_pa: 4.73e5            # P_man = 3.72 bar + P_atm (~1.01 bar)
+    u_bulk: 3.96
+    u_bulk_unc: 0.09
+    re_ref: 56000.0
+    re_unc: 3000.0
+  pressure_drop:
+    citation: "Santos (2012), Tabela III.8, Fig. 4.14, Fig. 4.15 e Tabela IV.9 (p. 163)."
+    dp_one_pitch_corr_pa: 14892.0  # Tomadas 2-9 (L = 0.523 m, 1 grade ASC + feixe) = 148.92 mbar
+    dp_taps_2_5_1_corr_pa: 11288.0 # 112.88 mbar
+    dp_taps_2_6_corr_pa: 12101.0   # 121.01 mbar
+    dp_taps_2_7_corr_pa: 12870.0   # 128.70 mbar
+    dp_taps_2_8_corr_pa: 13639.0   # 136.39 mbar
+    dp_taps_3_10_corr_pa: 14786.0  # 147.86 mbar
+    k_grid_total_ref: 0.955
+    exp_vs_corr_error: 0.136       # Erro de comparacao experimental vs Chun-Oh/In: E = 13.6%
+    exp_rel_uncertainty: 0.130     # U_exp = 13.0% (Tabela IV.9)
+    correlation_rel_uncertainty: 0.15
+  secondary_flow_ldv:
+    citation: "Santos (2012), Fig. 3.15, Fig. 4.18 e Tabela IV.9 (U_exp = 18.3%)."
+    rel_uncertainty: 0.183
+    stations:
+      - {label: "P1", z_m: 0.015, z_over_p: 1.22,  sf_exp: 0.148}
+      - {label: "P2", z_m: 0.030, z_over_p: 2.44,  sf_exp: 0.102}
+      - {label: "P3", z_m: 0.090, z_over_p: 7.31,  sf_exp: 0.071}
+      - {label: "P4", z_m: 0.230, z_over_p: 18.67, sf_exp: 0.028}
+      - {label: "P5", z_m: 0.450, z_over_p: 36.53, sf_exp: 0.013}

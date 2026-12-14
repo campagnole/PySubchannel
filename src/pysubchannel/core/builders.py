@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from pysubchannel.core.database import AssemblyDatabase
 from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr
 from pysubchannel.core.grids import (
     SpacerGridSpec,
@@ -14,39 +15,16 @@ from pysubchannel.core.grids import (
     compile_spacer_grids_into_geometry,
 )
 
-# Posições canônicas (ry, rx) 0-indexadas dos tubos guias / instrumentação em elementos PWR padrão
-
-# Westinghouse 17x17 (VERA/BEAVRS): 24 tubos guias + 1 tubo de instrumentação central (8, 8) = 25
+# Posições canônicas (ry, rx) 0-indexadas carregadas do banco modular `assemblies.yaml`
+_DEFAULT_ASSEMBLY_DB = AssemblyDatabase.default()
 WESTINGHOUSE_17X17_GUIDE_TUBES: tuple[tuple[int, int], ...] = (
-    (2, 5), (2, 8), (2, 11),
-    (3, 3), (3, 13),
-    (5, 2), (5, 5), (5, 8), (5, 11), (5, 14),
-    (8, 2), (8, 5), (8, 8), (8, 11), (8, 14),
-    (11, 2), (11, 5), (11, 8), (11, 11), (11, 14),
-    (13, 3), (13, 13),
-    (14, 5), (14, 8), (14, 11),
+    _DEFAULT_ASSEMBLY_DB.get("westinghouse_17x17").guide_tube_positions
 )
-
-# Siemens/KWU 16x16-20 (Konvoi / Angra 2): 20 tubos guias com simetria octante (236 varetas)
 KWU_16X16_GUIDE_TUBES: tuple[tuple[int, int], ...] = (
-    (2, 4), (2, 11),
-    (4, 2), (4, 6), (4, 9), (4, 13),
-    (6, 4), (6, 6), (6, 9), (6, 11),
-    (9, 4), (9, 6), (9, 9), (9, 11),
-    (11, 2), (11, 6), (11, 9), (11, 13),
-    (13, 4), (13, 11),
+    _DEFAULT_ASSEMBLY_DB.get("kwu_16x16").guide_tube_positions
 )
-
-# Westinghouse 16x16-21 (Angra 1 / Krško): 20 tubos guias + 1 tubo de instrumentação (7, 7) = 21
 WESTINGHOUSE_16X16_GUIDE_TUBES: tuple[tuple[int, int], ...] = (
-    (2, 4), (2, 8), (2, 11),
-    (4, 2), (4, 13),
-    (5, 5), (5, 8), (5, 10),
-    (7, 2), (7, 5), (7, 7),
-    (8, 10), (8, 13),
-    (10, 5), (10, 7), (10, 10),
-    (11, 2), (11, 13),
-    (13, 4), (13, 7), (13, 11),
+    _DEFAULT_ASSEMBLY_DB.get("westinghouse_16x16").guide_tube_positions
 )
 
 
@@ -351,33 +329,72 @@ class PWRAssembly:
         )
 
     @classmethod
+    def from_database(
+        cls,
+        name: str,
+        *,
+        n_z: int = 24,
+        assemblies_db_path: str | None = None,
+        height: float | None = None,
+        pitch: float | None = None,
+        rod_diameter: float | None = None,
+        guide_tube_diameter: float | None = None,
+        wall_distance: float | None = None,
+        include_wall_friction: bool | None = None,
+        boundary_condition: str | None = None,
+        spacer_grids: tuple[SpacerGridSpec, ...] = (),
+        decay_superposition: str = "max",
+    ) -> PWRAssembly:
+        """Constrói um `PWRAssembly` a partir do banco modular `assemblies.yaml`."""
+        rec = AssemblyDatabase.load(assemblies_db_path).get(name)
+        return cls(
+            n_rods=rec.n_rods,
+            pitch=rec.pitch if pitch is None else float(pitch),
+            rod_diameter=rec.rod_diameter if rod_diameter is None else float(rod_diameter),
+            height=rec.height if height is None else float(height),
+            n_z=n_z,
+            wall_distance=rec.wall_distance if wall_distance is None else float(wall_distance),
+            include_wall_friction=include_wall_friction,
+            boundary_condition=(
+                rec.boundary_condition if boundary_condition is None else boundary_condition
+            ),
+            guide_tube_positions=rec.guide_tube_positions,
+            guide_tube_diameter=(
+                rec.guide_tube_diameter
+                if guide_tube_diameter is None
+                else float(guide_tube_diameter)
+            ),
+            arrangement_name=rec.name,
+            spacer_grids=spacer_grids,
+            decay_superposition=decay_superposition,
+        )
+
+    @classmethod
     def westinghouse_17x17(
         cls,
         *,
         n_z: int = 24,
-        height: float = 3.66,
-        pitch: float = 12.60e-3,
-        rod_diameter: float = 9.50e-3,
-        guide_tube_diameter: float = 12.24e-3,
+        height: float | None = None,
+        pitch: float | None = None,
+        rod_diameter: float | None = None,
+        guide_tube_diameter: float | None = None,
         wall_distance: float | None = None,
         include_wall_friction: bool | None = None,
         boundary_condition: str = "wall",
         spacer_grids: tuple[SpacerGridSpec, ...] = (),
         decay_superposition: str = "max",
     ) -> PWRAssembly:
-        """Elemento combustível padrão Westinghouse 17x17 (264 varetas + 25 tubos guias/inst.)."""
-        return cls(
-            n_rods=17,
+        """Elemento combustível padrão Westinghouse 17x17 carregado de `assemblies.yaml`."""
+        return cls.from_database(
+            "westinghouse_17x17",
+            n_z=n_z,
+            height=height,
             pitch=pitch,
             rod_diameter=rod_diameter,
-            height=height,
-            n_z=n_z,
+            guide_tube_diameter=guide_tube_diameter,
             wall_distance=wall_distance,
             include_wall_friction=include_wall_friction,
             boundary_condition=boundary_condition,
-            guide_tube_positions=WESTINGHOUSE_17X17_GUIDE_TUBES,
-            guide_tube_diameter=guide_tube_diameter,
-            arrangement_name="westinghouse_17x17",
             spacer_grids=spacer_grids,
             decay_superposition=decay_superposition,
         )
@@ -387,29 +404,27 @@ class PWRAssembly:
         cls,
         *,
         n_z: int = 24,
-        height: float = 3.90,
-        pitch: float = 14.30e-3,
-        rod_diameter: float = 10.75e-3,
-        guide_tube_diameter: float = 13.70e-3,
+        height: float | None = None,
+        pitch: float | None = None,
+        rod_diameter: float | None = None,
+        guide_tube_diameter: float | None = None,
         wall_distance: float | None = None,
         include_wall_friction: bool | None = None,
         boundary_condition: str = "wall",
         spacer_grids: tuple[SpacerGridSpec, ...] = (),
         decay_superposition: str = "max",
     ) -> PWRAssembly:
-        """Elemento combustível padrão Siemens/KWU 16x16-20 (Angra 2: 236 varetas + 20 tubos)."""
-        return cls(
-            n_rods=16,
+        """Elemento combustível padrão Siemens/KWU 16x16-20 carregado de `assemblies.yaml`."""
+        return cls.from_database(
+            "kwu_16x16",
+            n_z=n_z,
+            height=height,
             pitch=pitch,
             rod_diameter=rod_diameter,
-            height=height,
-            n_z=n_z,
+            guide_tube_diameter=guide_tube_diameter,
             wall_distance=wall_distance,
             include_wall_friction=include_wall_friction,
             boundary_condition=boundary_condition,
-            guide_tube_positions=KWU_16X16_GUIDE_TUBES,
-            guide_tube_diameter=guide_tube_diameter,
-            arrangement_name="kwu_16x16",
             spacer_grids=spacer_grids,
             decay_superposition=decay_superposition,
         )
@@ -419,29 +434,57 @@ class PWRAssembly:
         cls,
         *,
         n_z: int = 24,
-        height: float = 3.66,
-        pitch: float = 12.32e-3,
-        rod_diameter: float = 9.50e-3,
-        guide_tube_diameter: float = 12.01e-3,
+        height: float | None = None,
+        pitch: float | None = None,
+        rod_diameter: float | None = None,
+        guide_tube_diameter: float | None = None,
         wall_distance: float | None = None,
         include_wall_friction: bool | None = None,
         boundary_condition: str = "wall",
         spacer_grids: tuple[SpacerGridSpec, ...] = (),
         decay_superposition: str = "max",
     ) -> PWRAssembly:
-        """Elemento combustível padrão Westinghouse 16x16-21 (Angra 1: 235 varetas + 21 tubos)."""
-        return cls(
-            n_rods=16,
+        """Elemento combustível padrão Westinghouse 16x16-21 (16STD) carregado de `assemblies.yaml`."""
+        return cls.from_database(
+            "westinghouse_16x16",
+            n_z=n_z,
+            height=height,
             pitch=pitch,
             rod_diameter=rod_diameter,
-            height=height,
-            n_z=n_z,
+            guide_tube_diameter=guide_tube_diameter,
             wall_distance=wall_distance,
             include_wall_friction=include_wall_friction,
             boundary_condition=boundary_condition,
-            guide_tube_positions=WESTINGHOUSE_16X16_GUIDE_TUBES,
+            spacer_grids=spacer_grids,
+            decay_superposition=decay_superposition,
+        )
+
+    @classmethod
+    def westinghouse_16x16_ngf(
+        cls,
+        *,
+        n_z: int = 24,
+        height: float | None = None,
+        pitch: float | None = None,
+        rod_diameter: float | None = None,
+        guide_tube_diameter: float | None = None,
+        wall_distance: float | None = None,
+        include_wall_friction: bool | None = None,
+        boundary_condition: str = "wall",
+        spacer_grids: tuple[SpacerGridSpec, ...] = (),
+        decay_superposition: str = "max",
+    ) -> PWRAssembly:
+        """Elemento avançado Westinghouse/INB 16x16-21 16NGF (Angra 1, D=9,144 mm, ZIRLO) de `assemblies.yaml`."""
+        return cls.from_database(
+            "westinghouse_16x16_ngf",
+            n_z=n_z,
+            height=height,
+            pitch=pitch,
+            rod_diameter=rod_diameter,
             guide_tube_diameter=guide_tube_diameter,
-            arrangement_name="westinghouse_16x16",
+            wall_distance=wall_distance,
+            include_wall_friction=include_wall_friction,
+            boundary_condition=boundary_condition,
             spacer_grids=spacer_grids,
             decay_superposition=decay_superposition,
         )
@@ -652,6 +695,9 @@ def build_pwr_square_bundle(
             grids_tuple,
             placements,
             n_rods=n_rods,
+            pitch=pitch,
+            wall_distance=w_dist,
+            boundary_condition=bc,
             decay_superposition=decay_superposition,
         )
     return geom

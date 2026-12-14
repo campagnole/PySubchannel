@@ -260,6 +260,7 @@
                 <option value="direct">Direto (K_loss)</option>
                 <option value="rehme">Rehme (1973) C_v(Re)·ε²</option>
                 <option value="detailed_geometric">Geométrico (In 2001)</option>
+                <option value="chun_oh_in">Chun &amp; Oh / In / Santos 2012 (Anexo A)</option>
               </select>
             </div>
             <div class="field">
@@ -432,46 +433,290 @@
           </label>
           <label class="check-row" id="solve-fuel-row">
             <input id="solve_fuel" name="solve_fuel" type="checkbox" checked />
-            <span>Condução radial 1D na vareta (UO₂ + Zry-4)</span>
+            <span id="solve-fuel-label">Condução radial 1D na vareta (Banco de Materiais)</span>
           </label>
         </section>
 
-        <!-- Opções Avançadas -->
-        <details class="cfg-group cfg-details">
-          <summary>Opções Avançadas (Solver &amp; Vareta)</summary>
-          <div class="field-grid advanced-grid">
-            <div class="field">
-              <label for="beta_mixing">Mistura β<sub>T</sub> [-]</label>
-              <input id="beta_mixing" name="beta_mixing" type="number" min="0" max="0.2" step="any" value="0.01" />
+        <!-- Menu de Opções Avançadas (Materiais YAML · Grade Anexo A · Física · Solver) -->
+        <details class="cfg-group cfg-details" id="advanced-options-panel">
+          <summary class="adv-summary">
+            <span>Opções Avançadas</span>
+            <span id="adv-override-badge" class="adv-badge">padrão</span>
+          </summary>
+
+          <div class="adv-tabs" role="tablist" aria-label="Menu de Opções Avançadas">
+            <button type="button" class="adv-tab active" data-adv-tab="materials" role="tab" aria-selected="true">Materiais</button>
+            <button type="button" class="adv-tab" data-adv-tab="grid" role="tab" aria-selected="false">Grade</button>
+            <button type="button" class="adv-tab" data-adv-tab="physics" role="tab" aria-selected="false">Física</button>
+            <button type="button" class="adv-tab" data-adv-tab="solver" role="tab" aria-selected="false">Solver</button>
+          </div>
+
+          <!-- Sub-painel 1: Materiais Modulares (materials.yaml) & Vareta 1D -->
+          <div class="adv-pane" id="adv-pane-materials" data-adv-pane="materials">
+            <div class="field-grid advanced-grid">
+              <div class="field field-full">
+                <label for="fuel_material">Material combustível (<code>materials.yaml</code>)</label>
+                <select id="fuel_material" name="fuel_material"></select>
+              </div>
+              <div class="field field-full">
+                <label for="clad_material">Material revestimento (<code>materials.yaml</code>)</label>
+                <select id="clad_material" name="clad_material"></select>
+              </div>
+              <div class="field">
+                <label for="fuel_porosity">Porosidade p [-]</label>
+                <input
+                  id="fuel_porosity"
+                  name="fuel_porosity"
+                  type="number"
+                  min="0"
+                  max="0.25"
+                  step="0.005"
+                  placeholder="padrão"
+                />
+              </div>
+              <div class="field">
+                <label for="h_gap">h<sub>gap</sub> [W/(m²·K)]</label>
+                <input id="h_gap" name="h_gap" type="number" min="1000" max="50000" step="any" value="10000" />
+              </div>
+              <div class="field">
+                <label for="n_fuel_rings">Anéis combustível</label>
+                <input id="n_fuel_rings" name="n_fuel_rings" type="number" min="4" max="30" step="1" value="10" />
+              </div>
+              <div class="field">
+                <label for="n_clad_rings">Anéis revestimento</label>
+                <input id="n_clad_rings" name="n_clad_rings" type="number" min="1" max="10" step="1" value="3" />
+              </div>
+              <div class="field field-full">
+                <label for="materials_db_path">Banco YAML customizado (opcional)</label>
+                <input
+                  id="materials_db_path"
+                  name="materials_db_path"
+                  type="text"
+                  placeholder="ex.: ./meus_materiais.yaml"
+                />
+              </div>
             </div>
-            <div class="field">
-              <label for="max_outer_iter">Máx. iterações</label>
-              <input id="max_outer_iter" name="max_outer_iter" type="number" min="20" max="1500" step="1" value="250" />
+            <div id="material-audit-card" class="adv-audit-card">
+              Carregando propriedades do banco <code>materials.yaml</code>...
             </div>
-            <div class="field">
-              <label for="relax_axial_flow">Relax. ṁ</label>
-              <input id="relax_axial_flow" name="relax_axial_flow" type="number" min="0.1" max="1.0" step="any" value="0.6" />
+            <div class="adv-inline-row">
+              <button type="button" id="open-materials-template-btn" class="btn-mini">
+                Template YAML Materiais
+              </button>
             </div>
-            <div class="field">
-              <label for="relax_crossflow">Relax. w'</label>
-              <input id="relax_crossflow" name="relax_crossflow" type="number" min="0.1" max="1.0" step="any" value="0.4" />
+          </div>
+
+          <!-- Sub-painel 2: Grade Espaçadora Detalhada (Anexo A Santos 2012) & Mistura Pós-Grade -->
+          <div class="adv-pane hidden" id="adv-pane-grid" data-adv-pane="grid">
+            <div class="field-grid advanced-grid">
+              <div class="field field-full">
+                <label for="grid_template">Template de grade (<code>spacer_grids.yaml</code>)</label>
+                <select id="grid_template" name="grid_template"></select>
+              </div>
+              <div class="field field-full adv-inline-row">
+                <button
+                  type="button"
+                  id="grid-fill-template-btn"
+                  class="btn-mini"
+                  title="Preenche os campos abaixo com os parâmetros geométricos do template selecionado"
+                >
+                  Preencher campos do template
+                </button>
+                <button type="button" id="open-grids-template-btn" class="btn-mini">
+                  Template YAML Grades
+                </button>
+              </div>
+              <div class="field">
+                <label for="grid_strap_thickness_mm">Espessura tira t<sub>s</sub> [mm]</label>
+                <input id="grid_strap_thickness_mm" name="grid_strap_thickness_mm" type="number" min="0.1" max="3.0" step="0.01" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_strap_height_mm">Altura tira H<sub>g</sub> [mm]</label>
+                <input id="grid_strap_height_mm" name="grid_strap_height_mm" type="number" min="5" max="120" step="0.5" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_strap_shape">Forma tira (Tab. A.1)</label>
+                <select id="grid_strap_shape" name="grid_strap_shape">
+                  <option value="">(padrão banco)</option>
+                  <option value="straight">Reta (Cd=0.90)</option>
+                  <option value="rounded">Arredondada (Cd=0.45)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="grid_spring_shape">Forma mola (Tab. A.1)</label>
+                <select id="grid_spring_shape" name="grid_spring_shape">
+                  <option value="">(padrão banco)</option>
+                  <option value="horizontal">Horizontal (Cd=0.45)</option>
+                  <option value="vertical">Vertical (Cd=1.20)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="grid_dimple_shape">Forma apoio (Tab. A.1)</label>
+                <select id="grid_dimple_shape" name="grid_dimple_shape">
+                  <option value="">(padrão banco)</option>
+                  <option value="horizontal">Horizontal (Cd=0.45)</option>
+                  <option value="oval">Oval (Cd=0.76)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="grid_vane_drag_type">Arrasto aleta (Tab. A.1)</label>
+                <select id="grid_vane_drag_type" name="grid_vane_drag_type">
+                  <option value="">(padrão banco)</option>
+                  <option value="as_chun_oh_1998">AS Chun-Oh 1998 (1.17)</option>
+                  <option value="as_in_2002_22deg">AS In 2002 22° (0.72)</option>
+                  <option value="none">Sem aleta (0.00)</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <label for="grid_chun_oh_form_mode">Modo forma Anexo A (Eq. A.2 vs A.3)</label>
+                <select id="grid_chun_oh_form_mode" name="grid_chun_oh_form_mode">
+                  <option value="">(padrão banco)</option>
+                  <option value="component_sum">Soma por componente (Chun &amp; Oh Eq. A.2)</option>
+                  <option value="in_reynolds">Arrasto global C_d0(Re) (In et al. Eq. A.3)</option>
+                </select>
+              </div>
+
+              <div class="field field-full adv-subhead">Áreas Projetadas ε<sub>i</sub> = A<sub>proj,i</sub> / A<sub>0</sub></div>
+              <div class="field">
+                <label for="grid_eps_strap">ε<sub>tira</sub> [-]</label>
+                <input id="grid_eps_strap" name="grid_eps_strap" type="number" min="0" max="0.6" step="0.005" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_eps_spring">ε<sub>mola</sub> [-]</label>
+                <input id="grid_eps_spring" name="grid_eps_spring" type="number" min="0" max="0.4" step="0.005" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_eps_dimple">ε<sub>dimple</sub> [-]</label>
+                <input id="grid_eps_dimple" name="grid_eps_dimple" type="number" min="0" max="0.4" step="0.005" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_eps_vane">ε<sub>aleta</sub> [-]</label>
+                <input id="grid_eps_vane" name="grid_eps_vane" type="number" min="0" max="0.6" step="0.005" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_eps_weld_up">ε<sub>solda mont.</sub> [-]</label>
+                <input id="grid_eps_weld_up" name="grid_eps_weld_up" type="number" min="0" max="0.2" step="0.005" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_eps_weld_down">ε<sub>solda jus.</sub> [-]</label>
+                <input id="grid_eps_weld_down" name="grid_eps_weld_down" type="number" min="0" max="0.2" step="0.005" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_vane_angle_deg">Ângulo aleta [°]</label>
+                <input id="grid_vane_angle_deg" name="grid_vane_angle_deg" type="number" min="0" max="60" step="1" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_mixing_decay_model">Decaimento pós-grade</label>
+                <select id="grid_mixing_decay_model" name="grid_mixing_decay_model">
+                  <option value="">(padrão banco)</option>
+                  <option value="exponential">Exponencial padrão</option>
+                  <option value="yang_chung_1996">Yang &amp; Chung (1996b)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="grid_decay_length_mix_dh">L<sub>dec,mix</sub> [D<sub>h</sub>]</label>
+                <input id="grid_decay_length_mix_dh" name="grid_decay_length_mix_dh" type="number" min="0.5" max="60" step="0.5" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_decay_length_vane_dh">L<sub>dec,SF</sub> longe [D<sub>h</sub>]</label>
+                <input id="grid_decay_length_vane_dh" name="grid_decay_length_vane_dh" type="number" min="0.5" max="60" step="0.5" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_vane_decay_near_weight">Peso SF próximo [-]</label>
+                <input id="grid_vane_decay_near_weight" name="grid_vane_decay_near_weight" type="number" min="0" max="1" step="0.05" placeholder="padrão" />
+              </div>
+              <div class="field">
+                <label for="grid_decay_length_vane_near_dh">L<sub>dec,SF</sub> próx. [D<sub>h</sub>]</label>
+                <input id="grid_decay_length_vane_near_dh" name="grid_decay_length_vane_near_dh" type="number" min="0.2" max="30" step="0.1" placeholder="padrão" />
+              </div>
+              <div class="field field-full">
+                <label for="grids_db_path">Banco YAML de grades customizado (opcional)</label>
+                <input
+                  id="grids_db_path"
+                  name="grids_db_path"
+                  type="text"
+                  placeholder="ex.: ./minhas_grades.yaml"
+                />
+              </div>
             </div>
-            <div class="field">
-              <label for="relax_pressure">Relax. P'</label>
-              <input id="relax_pressure" name="relax_pressure" type="number" min="0.1" max="1.0" step="any" value="0.4" />
+            <div id="grid-audit-card" class="adv-audit-card">
+              Carregando Tabela A.1 de <code>spacer_grids.yaml</code>...
             </div>
-            <div class="field">
-              <label for="h_gap">h<sub>gap</sub> [W/(m²·K)]</label>
-              <input id="h_gap" name="h_gap" type="number" min="1000" max="50000" step="any" value="10000" />
+          </div>
+
+          <!-- Sub-painel 3: Fechamentos Bifásicos & CHF -->
+          <div class="adv-pane hidden" id="adv-pane-physics" data-adv-pane="physics">
+            <div class="field-grid advanced-grid">
+              <div class="field field-full">
+                <label for="subcooled_boiling_model">Ebulição sub-resfriada</label>
+                <select id="subcooled_boiling_model" name="subcooled_boiling_model">
+                  <option value="bowring">Bowring (1962) + Levy</option>
+                  <option value="saha_zuber">Saha-Zuber (1974)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="two_phase_mixing_model">Mistura bifásica</label>
+                <select id="two_phase_mixing_model" name="two_phase_mixing_model">
+                  <option value="beus">Beus (1972)</option>
+                  <option value="none">Monofásica</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="beus_theta_m">Beus θ<sub>M</sub> [-]</label>
+                <input id="beus_theta_m" name="beus_theta_m" type="number" min="1" max="15" step="0.5" value="5.0" />
+              </div>
+              <div class="field">
+                <label for="void_drift_model">Void-drift (EMVD)</label>
+                <select id="void_drift_model" name="void_drift_model">
+                  <option value="none">Desativado (EM)</option>
+                  <option value="lahey_moody">Lahey-Moody (EMVD)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="void_drift_km">K<sub>m</sub> void-drift [-]</label>
+                <input id="void_drift_km" name="void_drift_km" type="number" min="0" max="5" step="0.1" value="1.4" />
+              </div>
+              <div class="field field-full">
+                <label for="chf_model">Correlação de CHF / DNBR</label>
+                <select id="chf_model" name="chf_model">
+                  <option value="epri">EPRI-1 / Columbia (recomendado)</option>
+                  <option value="w3">Westinghouse W-3 (Tong)</option>
+                </select>
+              </div>
             </div>
-            <div class="field">
-              <label for="n_fuel_rings">Anéis UO₂</label>
-              <input id="n_fuel_rings" name="n_fuel_rings" type="number" min="4" max="30" step="1" value="10" />
+          </div>
+
+          <!-- Sub-painel 4: Solver Numérico SIMPLE -->
+          <div class="adv-pane hidden" id="adv-pane-solver" data-adv-pane="solver">
+            <div class="field-grid advanced-grid">
+              <div class="field">
+                <label for="beta_mixing">Mistura β<sub>T</sub> [-]</label>
+                <input id="beta_mixing" name="beta_mixing" type="number" min="0" max="0.2" step="any" value="0.01" />
+              </div>
+              <div class="field">
+                <label for="max_outer_iter">Máx. iterações</label>
+                <input id="max_outer_iter" name="max_outer_iter" type="number" min="20" max="1500" step="1" value="250" />
+              </div>
+              <div class="field">
+                <label for="relax_axial_flow">Relax. ṁ</label>
+                <input id="relax_axial_flow" name="relax_axial_flow" type="number" min="0.1" max="1.0" step="any" value="0.6" />
+              </div>
+              <div class="field">
+                <label for="relax_crossflow">Relax. w'</label>
+                <input id="relax_crossflow" name="relax_crossflow" type="number" min="0.1" max="1.0" step="any" value="0.4" />
+              </div>
+              <div class="field">
+                <label for="relax_pressure">Relax. P'</label>
+                <input id="relax_pressure" name="relax_pressure" type="number" min="0.1" max="1.0" step="any" value="0.4" />
+              </div>
             </div>
-            <div class="field">
-              <label for="n_clad_rings">Anéis Zry-4</label>
-              <input id="n_clad_rings" name="n_clad_rings" type="number" min="1" max="10" step="1" value="3" />
-            </div>
+          </div>
+
+          <div class="adv-footer-bar">
+            <button type="button" id="adv-reset-btn" class="btn-mini">Restaurar padrão</button>
+            <button type="button" id="adv-open-yaml-tpl-btn" class="btn-mini">
+              Abrir Template Completo YAML
+            </button>
           </div>
         </details>
       </form>
@@ -539,7 +784,7 @@
           <span class="kpi-sub" id="kpi-fdh-sub">F<sub>Q</sub> &amp; subcanal</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label" id="kpi-fuel-label">T<sub>centro</sub> UO₂ Máx.</span>
+          <span class="kpi-label" id="kpi-fuel-label">T<sub>centro</sub> Comb. Máx.</span>
           <strong class="kpi-value" id="kpi-fuel">—</strong>
           <span class="kpi-sub" id="kpi-fuel-sub">Condução 1D</span>
         </div>
@@ -1008,7 +1253,8 @@
               <div class="yaml-banana-tip">
                 <strong>Dica didática:</strong> digite <code>banana</code> ou <code>?</code> em qualquer campo
                 (ex.: <code>void_model: banana</code>) e clique em <strong>Validar (Banana)</strong> para listar
-                todas as opções válidas, unidades aceitas, faixas numéricas e exemplos!
+                opções válidas e unidades! Carregue <code>grade_detalhada_materiais</code> ou os templates de
+                banco <code>materials_db</code> / <code>grids_db</code> acima para customizar materiais e grades.
               </div>
               <pre id="yaml-diag-output" class="yaml-diag-output">Selecione um preset oficial (ex.: core_heterogeneous_mixed, core_nuscale, core_custom_reactor) ou clique em "Gerar da Config. Atual" para começar.</pre>
             </aside>

@@ -4,11 +4,12 @@ import copy
 import csv
 import importlib.util
 import math
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,11 @@ from pysubchannel.core.core_map import (
     SpiderSpec,
     UpperNozzleSpec,
 )
+from pysubchannel.core.database import (
+    AssemblyDatabase,
+    MaterialDatabase,
+    SpacerGridDatabase,
+)
 from pysubchannel.core.fuel import (
     FuelRodSpec,
     FuelRodState,
@@ -52,11 +58,17 @@ from pysubchannel.core.fuel import (
     solve_core_fuel_rods,
 )
 from pysubchannel.core.geometry import SubchannelGeometry
-from pysubchannel.core.grids import get_standard_spacer_grid_bank
+from pysubchannel.core.grids import SpacerGridSpec, get_standard_spacer_grid_bank
 from pysubchannel.core.properties import build_analytic_pwr_table, build_iapws_table
 from pysubchannel.core.state import FluidTable2D, SubchannelState
 from pysubchannel.io.input_file import SimulationInput
-from pysubchannel.io.presets import list_presets, load_preset_mapping, read_preset_text
+from pysubchannel.io.presets import (
+    list_db_templates,
+    list_presets,
+    load_preset_mapping,
+    read_db_template_text,
+    read_preset_text,
+)
 from pysubchannel.io.runner import build_simulation
 from pysubchannel.io.schema import InputValidationError
 from pysubchannel.io.vtk_export import export_core_vtu, export_fuel_rods_vtu, export_subchannels_vtu
@@ -110,8 +122,8 @@ YAML_BASED_CORE_PRESETS = frozenset(
 
 DEFAULT_HETEROGENEOUS_TYPES_YAML = """\
 lta_fino_ifm:
-  description: "LTA com varetas 9,14 mm, 11 grades (3 IFMs) e bocal anti-detritos"
-  rod_diameter: 9.14 mm
+  description: "LTA com varetas 9,144 mm (16NGF/ZIRLO), 11 grades (3 IFMs) e bocal anti-detritos"
+  rod_diameter: 9.144 mm
   guide_tube_diameter: 12.04 mm
   lower_nozzle_k: 2.65
   upper_nozzle_k: 1.55
@@ -120,9 +132,11 @@ lta_fino_ifm:
     loss_model: rehme
     vane_pattern: checkerboard_swirl
   fuel:
+    fuel_material: uo2_inb
+    clad_material: zirlo
     r_fuel: 3.922 mm
-    r_clad_inner: 4.000 mm
-    r_clad_outer: 4.570 mm
+    r_clad_inner: 4.001 mm
+    r_clad_outer: 4.572 mm
     h_gap: 11000 W/(m^2*K)
 
 anomalo_deformado:
@@ -216,8 +230,109 @@ def _examples_inputs_dir() -> Path | None:
     return cand if cand.is_dir() else None
 
 
+def get_databases_catalog() -> dict[str, Any]:
+    """Retorna metadados completos dos bancos YAML modulares (`materials`, `spacer_grids`, `assemblies`)."""
+    mdb = MaterialDatabase.default()
+    gdb = SpacerGridDatabase.default()
+    adb = AssemblyDatabase.default()
+
+    materials_out: list[dict[str, Any]] = []
+    for name in mdb.list_names():
+        mat = mdb.get(name)
+        tc = mat.thermal_conductivity
+        materials_out.append(
+            {
+                "name": mat.name,
+                "display_name": mat.display_name,
+                "category": mat.category,
+                "law": tc.law,
+                "t_min": round(tc.t_min, 1),
+                "t_max": round(tc.t_max, 1),
+                "k_600": round(mat.conductivity(600.0), 3),
+                "k_1200": round(mat.conductivity(1200.0), 3),
+                "density_ref": round(mat.density_ref, 2),
+                "cp_ref": round(mat.cp_ref, 2),
+                "alpha_linear": mat.alpha_linear,
+                "porosity": tc.porosity if tc.law == "fink_maxwell_eucken" else None,
+                "citation": mat.citation,
+            }
+        )
+
+    rod_presets_out: list[dict[str, Any]] = []
+    for pname in mdb.list_fuel_rod_presets():
+        pr = mdb.get_fuel_rod_preset(pname)
+        rod_presets_out.append(
+            {
+                "name": pr.name,
+                "description": pr.description,
+                "r_fuel_mm": round(pr.r_fuel * 1e3, 4),
+                "r_clad_inner_mm": round(pr.r_clad_inner * 1e3, 4),
+                "r_clad_outer_mm": round(pr.r_clad_outer * 1e3, 4),
+                "h_gap": pr.h_gap,
+                "fuel_material": pr.fuel_material,
+                "clad_material": pr.clad_material,
+                "n_fuel_rings": pr.n_fuel_rings,
+                "n_clad_rings": pr.n_clad_rings,
+            }
+        )
+
+    grid_templates_out: list[dict[str, Any]] = []
+    for tname in gdb.list_templates():
+        rec = gdb.get_template(tname)
+        flds = dict(rec.fields)
+        if "strap_thickness" in flds and flds["strap_thickness"] is not None:
+            flds["strap_thickness_mm"] = round(float(flds["strap_thickness"]) * 1e3, 4)
+        if "strap_height" in flds and flds["strap_height"] is not None:
+            flds["strap_height_mm"] = round(float(flds["strap_height"]) * 1e3, 3)
+        grid_templates_out.append(
+            {
+                "name": rec.name,
+                "description": rec.description,
+                "citation": rec.citation,
+                "fields": flds,
+            }
+        )
+
+    grid_banks_out: list[dict[str, Any]] = []
+    for bname in gdb.list_banks():
+        bk = gdb.get_bank(bname)
+        grid_banks_out.append(
+            {
+                "name": bk.name,
+                "description": bk.description,
+                "reference_height": bk.reference_height,
+                "n_grids": len(bk.entries) if bk.entries else bk.default_n_grids,
+            }
+        )
+
+    assemblies_out: list[dict[str, Any]] = []
+    for aname in adb.list_names():
+        a = adb.get(aname)
+        assemblies_out.append(
+            {
+                "name": a.name,
+                "description": a.description,
+                "n_rods": a.n_rods,
+                "pitch_mm": round(a.pitch * 1e3, 3),
+                "rod_diameter_mm": round(a.rod_diameter * 1e3, 3),
+                "height_m": a.height,
+                "n_guide_tubes": len(a.guide_tube_positions),
+                "citation": a.citation,
+            }
+        )
+
+    return {
+        "materials": materials_out,
+        "fuel_rod_presets": rod_presets_out,
+        "drag_coefficients": gdb.list_drag_table(),
+        "grid_templates": grid_templates_out,
+        "grid_banks": grid_banks_out,
+        "assemblies": assemblies_out,
+    }
+
+
 def get_yaml_presets_catalog() -> list[dict[str, Any]]:
-    """Lista os 11 presets YAML oficiais e os exemplos didáticos em `examples/inputs/`."""
+    """Lista presets YAML oficiais, exemplos didáticos e templates de bancos customizados."""
     items: list[dict[str, Any]] = []
     for p in list_presets().values():
         items.append(
@@ -229,6 +344,18 @@ def get_yaml_presets_catalog() -> list[dict[str, Any]]:
                 "category": "official",
                 "filename": f"io/presets/{p.filename}",
                 "description": p.description,
+            }
+        )
+    for t in list_db_templates().values():
+        items.append(
+            {
+                "id": f"db:{t.name}",
+                "name": t.name,
+                "label": f"[Banco YAML] {t.name}",
+                "mode": t.kind,
+                "category": "database",
+                "filename": f"data/templates/{t.filename}",
+                "description": t.description,
             }
         )
     ex_dir = _examples_inputs_dir()
@@ -258,10 +385,20 @@ def get_yaml_presets_catalog() -> list[dict[str, Any]]:
 
 
 def read_yaml_preset_text(preset_id: str) -> dict[str, Any]:
-    """Lê o conteúdo YAML comentado de um preset oficial ou exemplo didático."""
+    """Lê o conteúdo YAML comentado de um preset oficial, template de banco ou exemplo didático."""
     key = preset_id.strip()
     if not key or ".." in key or "/" in key or "\\" in key:
         raise ValueError(f"Identificador de preset YAML inválido: {preset_id!r}.")
+
+    if key.startswith("db:"):
+        stem = key.removeprefix("db:").strip()
+        text, path = read_db_template_text(stem)
+        return {
+            "id": key,
+            "filename": f"data/templates/{path.name}",
+            "kind": "database",
+            "yaml": text,
+        }
 
     if key.startswith("example:"):
         stem = key.removeprefix("example:").strip()
@@ -274,6 +411,7 @@ def read_yaml_preset_text(preset_id: str) -> dict[str, Any]:
         return {
             "id": key,
             "filename": f"examples/inputs/{fpath.name}",
+            "kind": "simulation",
             "yaml": fpath.read_text(encoding="utf-8"),
         }
 
@@ -281,6 +419,7 @@ def read_yaml_preset_text(preset_id: str) -> dict[str, Any]:
     return {
         "id": key,
         "filename": f"io/presets/{path.name}",
+        "kind": "simulation",
         "yaml": text,
     }
 
@@ -372,12 +511,33 @@ class SimulationRequest:
     height_m: float = 3.66
     n_z: int = 24
     k_grid_mid: float = 0.8
-    # Grades espaçadoras (Onda 1)
+    # Grades espaçadoras (Onda 1 + Modelo Anexo A Santos 2012 & Mistura Pós-Grade)
     spacer_grid_preset: str = "legacy_mid"
     grid_loss_model: str = "direct"
     vane_pattern: str = "checkerboard_swirl"
     vane_crossflow_mode: str = "momentum"
     decay_superposition: str = "max"
+    grid_template: str = ""
+    grid_strap_thickness_mm: float | None = None
+    grid_strap_height_mm: float | None = None
+    grid_strap_shape: str = ""
+    grid_spring_shape: str = ""
+    grid_dimple_shape: str = ""
+    grid_eps_strap: float | None = None
+    grid_eps_spring: float | None = None
+    grid_eps_dimple: float | None = None
+    grid_eps_weld_up: float | None = None
+    grid_eps_weld_down: float | None = None
+    grid_eps_vane: float | None = None
+    grid_vane_angle_deg: float | None = None
+    grid_vane_drag_type: str = ""
+    grid_chun_oh_form_mode: str = ""
+    grid_mixing_decay_model: str = ""
+    grid_decay_length_mix_dh: float | None = None
+    grid_decay_length_vane_dh: float | None = None
+    grid_vane_decay_near_weight: float | None = None
+    grid_decay_length_vane_near_dh: float | None = None
+    grids_db_path: str = ""
     # Condições de contorno e potência
     pressure_mpa: float = 15.5
     mass_flux: float = 3200.0
@@ -400,8 +560,12 @@ class SimulationRequest:
     void_drift_model: str = "none"  # "none" (EM) ou "lahey_moody" (EMVD)
     void_drift_km: float = 1.4
     chf_model: str = "epri"  # "epri" ou "w3"
-    # Condução 1D na vareta combustível
+    # Condução 1D na vareta combustível (Banco Modular `materials.yaml`)
     solve_fuel: bool = True
+    fuel_material: str = "uo2_95td"
+    clad_material: str = "zircaloy_4"
+    fuel_porosity: float | None = None
+    materials_db_path: str = ""
     h_gap: float = 10000.0
     n_fuel_rings: int = 10
     n_clad_rings: int = 3
@@ -445,6 +609,16 @@ class SimulationRequest:
 
         def _f(key: str, default: float) -> float:
             return float(base.get(key, default))
+
+        def _f_opt(key: str) -> float | None:
+            val = base.get(key, None)
+            if val in (None, ""):
+                return None
+            return float(val)
+
+        def _s_opt(key: str) -> str:
+            val = base.get(key, "")
+            return "" if val is None else str(val).strip()
 
         def _i(key: str, default: int) -> int:
             return int(base.get(key, default))
@@ -502,6 +676,27 @@ class SimulationRequest:
             vane_pattern=str(base.get("vane_pattern", "checkerboard_swirl")),
             vane_crossflow_mode=str(base.get("vane_crossflow_mode", "momentum")),
             decay_superposition=str(base.get("decay_superposition", "max")),
+            grid_template=_s_opt("grid_template"),
+            grid_strap_thickness_mm=_f_opt("grid_strap_thickness_mm"),
+            grid_strap_height_mm=_f_opt("grid_strap_height_mm"),
+            grid_strap_shape=_s_opt("grid_strap_shape").lower(),
+            grid_spring_shape=_s_opt("grid_spring_shape").lower(),
+            grid_dimple_shape=_s_opt("grid_dimple_shape").lower(),
+            grid_eps_strap=_f_opt("grid_eps_strap"),
+            grid_eps_spring=_f_opt("grid_eps_spring"),
+            grid_eps_dimple=_f_opt("grid_eps_dimple"),
+            grid_eps_weld_up=_f_opt("grid_eps_weld_up"),
+            grid_eps_weld_down=_f_opt("grid_eps_weld_down"),
+            grid_eps_vane=_f_opt("grid_eps_vane"),
+            grid_vane_angle_deg=_f_opt("grid_vane_angle_deg"),
+            grid_vane_drag_type=_s_opt("grid_vane_drag_type").lower(),
+            grid_chun_oh_form_mode=_s_opt("grid_chun_oh_form_mode").lower(),
+            grid_mixing_decay_model=_s_opt("grid_mixing_decay_model").lower(),
+            grid_decay_length_mix_dh=_f_opt("grid_decay_length_mix_dh"),
+            grid_decay_length_vane_dh=_f_opt("grid_decay_length_vane_dh"),
+            grid_vane_decay_near_weight=_f_opt("grid_vane_decay_near_weight"),
+            grid_decay_length_vane_near_dh=_f_opt("grid_decay_length_vane_near_dh"),
+            grids_db_path=_s_opt("grids_db_path"),
             pressure_mpa=_f("pressure_mpa", 15.5),
             mass_flux=_f("mass_flux", 3200.0),
             t_inlet_c=_f("t_inlet_c", 296.0),
@@ -523,6 +718,10 @@ class SimulationRequest:
             void_drift_km=_f("void_drift_km", 1.4),
             chf_model=str(base.get("chf_model", "epri")),
             solve_fuel=_b("solve_fuel", True),
+            fuel_material=_s_opt("fuel_material") or "uo2_95td",
+            clad_material=_s_opt("clad_material") or "zircaloy_4",
+            fuel_porosity=_f_opt("fuel_porosity"),
+            materials_db_path=_s_opt("materials_db_path"),
             h_gap=_f("h_gap", 10000.0),
             n_fuel_rings=_i("n_fuel_rings", 10),
             n_clad_rings=_i("n_clad_rings", 3),
@@ -609,12 +808,194 @@ def get_guide_tube_arrangements_catalog() -> list[dict[str, Any]]:
     ]
 
 
+def _has_advanced_grid_overrides(req: SimulationRequest) -> bool:
+    """Indica se o usuário definiu overrides geométricos/mistura avançados de grade na GUI."""
+    return bool(
+        req.grid_template
+        or req.grid_strap_thickness_mm is not None
+        or req.grid_strap_height_mm is not None
+        or req.grid_strap_shape
+        or req.grid_spring_shape
+        or req.grid_dimple_shape
+        or req.grid_eps_strap is not None
+        or req.grid_eps_spring is not None
+        or req.grid_eps_dimple is not None
+        or req.grid_eps_weld_up is not None
+        or req.grid_eps_weld_down is not None
+        or req.grid_eps_vane is not None
+        or req.grid_vane_angle_deg is not None
+        or req.grid_vane_drag_type
+        or req.grid_chun_oh_form_mode
+        or req.grid_mixing_decay_model
+        or req.grid_decay_length_mix_dh is not None
+        or req.grid_decay_length_vane_dh is not None
+        or req.grid_vane_decay_near_weight is not None
+        or req.grid_decay_length_vane_near_dh is not None
+    )
+
+
+def _apply_advanced_grid_overrides(
+    grids: tuple[SpacerGridSpec, ...],
+    req: SimulationRequest,
+) -> tuple[SpacerGridSpec, ...]:
+    """Aplica template e overrides avançados da GUI sobre uma tupla de ``SpacerGridSpec``."""
+    if not grids:
+        return ()
+    db_path = req.grids_db_path.strip() or None
+    out: list[SpacerGridSpec] = []
+    for g in grids:
+        cur = g
+        if req.grid_template:
+            cur = SpacerGridSpec.from_template(
+                req.grid_template,
+                g.z_center,
+                grids_db_path=db_path,
+                loss_model=req.grid_loss_model,
+                vane_pattern=req.vane_pattern,
+            )
+        ovr: dict[str, Any] = {}
+        if req.grid_strap_thickness_mm is not None:
+            ovr["strap_thickness"] = float(req.grid_strap_thickness_mm) * 1.0e-3
+        if req.grid_strap_height_mm is not None:
+            ovr["strap_height"] = float(req.grid_strap_height_mm) * 1.0e-3
+        if req.grid_strap_shape:
+            ovr["strap_shape"] = req.grid_strap_shape
+        if req.grid_spring_shape:
+            ovr["spring_shape"] = req.grid_spring_shape
+        if req.grid_dimple_shape:
+            ovr["dimple_shape"] = req.grid_dimple_shape
+        if req.grid_eps_strap is not None:
+            ovr["eps_strap"] = float(req.grid_eps_strap)
+        if req.grid_eps_spring is not None:
+            ovr["eps_spring"] = float(req.grid_eps_spring)
+        if req.grid_eps_dimple is not None:
+            ovr["eps_dimple"] = float(req.grid_eps_dimple)
+        if req.grid_eps_weld_up is not None:
+            ovr["eps_weld_up"] = float(req.grid_eps_weld_up)
+        if req.grid_eps_weld_down is not None:
+            ovr["eps_weld_down"] = float(req.grid_eps_weld_down)
+        if req.grid_eps_vane is not None:
+            ovr["eps_vane"] = float(req.grid_eps_vane)
+        if req.grid_vane_angle_deg is not None:
+            ovr["vane_angle_deg"] = float(req.grid_vane_angle_deg)
+        if req.grid_vane_drag_type:
+            ovr["vane_drag_type"] = req.grid_vane_drag_type
+        if req.grid_chun_oh_form_mode:
+            ovr["chun_oh_form_mode"] = req.grid_chun_oh_form_mode
+        if req.grid_mixing_decay_model:
+            ovr["mixing_decay_model"] = req.grid_mixing_decay_model
+        if req.grid_decay_length_mix_dh is not None:
+            ovr["decay_length_mix_dh"] = float(req.grid_decay_length_mix_dh)
+        if req.grid_decay_length_vane_dh is not None:
+            ovr["decay_length_vane_dh"] = float(req.grid_decay_length_vane_dh)
+        if req.grid_vane_decay_near_weight is not None:
+            ovr["vane_decay_near_weight"] = float(req.grid_vane_decay_near_weight)
+        if req.grid_decay_length_vane_near_dh is not None:
+            ovr["decay_length_vane_near_dh"] = float(req.grid_decay_length_vane_near_dh)
+        if db_path is not None and cur.grids_db_path != db_path:
+            ovr["grids_db_path"] = db_path
+        if ovr:
+            cur = replace(cur, **ovr)
+        out.append(cur)
+    return tuple(out)
+
+
+def _resolve_gui_spacer_grids(
+    req: SimulationRequest,
+    height_m: float,
+) -> tuple[tuple[SpacerGridSpec, ...], bool]:
+    """Resolve grades espaçadoras da GUI e retorna ``(grids, use_legacy_mid_k)``."""
+    grid_preset_key = req.spacer_grid_preset.strip().lower()
+    db_path = req.grids_db_path.strip() or None
+    has_adv = _has_advanced_grid_overrides(req)
+
+    if grid_preset_key == "legacy_mid":
+        if req.grid_loss_model.strip().lower() == "chun_oh_in" or has_adv:
+            base_tpl = req.grid_template or "uniform_mv_default"
+            mid_grid = SpacerGridSpec.from_template(
+                base_tpl,
+                0.5 * height_m,
+                grids_db_path=db_path,
+                loss_model=req.grid_loss_model,
+                k_loss=req.k_grid_mid,
+                vane_pattern=req.vane_pattern,
+            )
+            return _apply_advanced_grid_overrides((mid_grid,), req), False
+        return (), True
+
+    grids = get_standard_spacer_grid_bank(
+        grid_preset_key,
+        height=height_m,
+        loss_model=req.grid_loss_model,
+        vane_pattern=req.vane_pattern,
+        grids_db_path=db_path,
+    )
+    return _apply_advanced_grid_overrides(grids, req), False
+
+
+def _grid_spec_to_yaml_item(g: SpacerGridSpec) -> dict[str, Any]:
+    """Serializa uma ``SpacerGridSpec`` em dicionário validável de `spacer_grids.items[]`."""
+    item: dict[str, Any] = {
+        "z_center": round(g.z_center, 5),
+        "strap_height": f"{g.strap_height * 1e3:.3f} mm",
+        "grid_type": g.grid_type,
+        "loss_model": g.loss_model,
+        "k_loss": round(g.k_loss, 5),
+        "blockage_ratio": round(g.blockage_ratio, 5),
+        "eps_strap": round(g.eps_strap, 5),
+        "eps_spring": round(g.eps_spring, 5),
+        "eps_dimple": round(g.eps_dimple, 5),
+        "eps_weld_up": round(g.eps_weld_up, 5),
+        "eps_weld_down": round(g.eps_weld_down, 5),
+        "eps_vane": round(g.eps_vane, 5),
+        "strap_shape": g.strap_shape,
+        "spring_shape": g.spring_shape,
+        "dimple_shape": g.dimple_shape,
+        "vane_drag_type": g.vane_drag_type,
+        "chun_oh_form_mode": g.chun_oh_form_mode,
+        "vane_pattern": g.vane_pattern,
+        "vane_angle_deg": round(g.vane_angle_deg, 3),
+        "delta_beta_mv": round(g.delta_beta_mv, 5),
+        "mixing_decay_model": g.mixing_decay_model,
+        "decay_length_mix_dh": round(g.decay_length_mix_dh, 4),
+        "decay_length_vane_dh": round(g.decay_length_vane_dh, 4),
+        "vane_decay_near_weight": round(g.vane_decay_near_weight, 4),
+        "decay_length_vane_near_dh": round(g.decay_length_vane_near_dh, 4),
+        "tdc": round(g.tdc, 5),
+    }
+    if g.strap_thickness is not None:
+        item["strap_thickness"] = f"{g.strap_thickness * 1e3:.4f} mm"
+    if g.vane_force_strength > 0.0:
+        item["vane_force_strength"] = round(g.vane_force_strength, 5)
+    if g.vane_blade_area is not None:
+        item["vane_blade_area"] = g.vane_blade_area
+    if g.vanes_per_subchannel > 0.0:
+        item["vanes_per_subchannel"] = g.vanes_per_subchannel
+    return item
+
+
+def _resolve_material_labels(
+    fuel_material: str,
+    clad_material: str,
+    materials_db_path: str | None = None,
+) -> tuple[str, str]:
+    """Retorna rótulos legíveis ``(fuel_label, clad_label)`` a partir de ``MaterialDatabase``."""
+    try:
+        mdb = MaterialDatabase.load(materials_db_path or None)
+        f_lbl = mdb.get(fuel_material).display_name
+        c_lbl = mdb.get(clad_material).display_name
+        return f_lbl, c_lbl
+    except Exception:  # noqa: BLE001
+        return fuel_material, clad_material
+
+
 def get_spacer_grid_presets_catalog() -> list[dict[str, str]]:
     """Retorna o catálogo de bancos de grades espaçadoras disponíveis na GUI."""
     return [
         {"id": "legacy_mid", "name": "Grade central única (K_mid)"},
         {"id": "none", "name": "Sem grades espaçadoras"},
         {"id": "uniform_mv", "name": "5 Grades Misturadoras Uniformes (MV)"},
+        {"id": "santos_2012_cdtn_5x5", "name": "Santos (2012) CDTN 5×5 (3 grades protótipo ASC — Anexo A)"},
         {"id": "westinghouse_17x17", "name": "Westinghouse 17×17 (8 estruturais + 3 IFMs)"},
         {"id": "westinghouse_17x17_no_ifm", "name": "Westinghouse 17×17 (8 estruturais, sem IFM)"},
         {"id": "kwu_16x16", "name": "KWU / Angra 2 16×16 (9 grades)"},
@@ -787,6 +1168,63 @@ def get_presets_catalog() -> list[dict[str, Any]]:
             },
         },
         {
+            "id": "santos_2012_cdtn_5x5",
+            "name": "Feixe 5×5 CDTN — Santos (2012) Grade Protótipo ASC (Anexo A)",
+            "description": (
+                "Feixe experimental 5×5 CDTN com grade protótipo aletada ASC (P=12,32 mm, D=9,20 mm, "
+                "H=1,85 m — Santos 2012), modelo mecanístico Chun-Oh/In (Anexo A) e decaimento Yang-Chung."
+            ),
+            "mode": "bundle",
+            "defaults": {
+                "preset": "santos_2012_cdtn_5x5",
+                "n_rods": 5,
+                "pitch_mm": 12.32,
+                "rod_diameter_mm": 9.20,
+                "guide_tube_diameter_mm": None,
+                "guide_tube_arrangement": "none",
+                "guide_tube_positions": [],
+                "wall_distance_mm": 9.535,
+                "boundary_condition": "wall",
+                "height_m": 1.85,
+                "n_z": 24,
+                "k_grid_mid": 0.95,
+                "spacer_grid_preset": "santos_2012_cdtn_5x5",
+                "grid_loss_model": "chun_oh_in",
+                "vane_pattern": "checkerboard_swirl",
+                "vane_crossflow_mode": "momentum",
+                "decay_superposition": "max",
+                "grid_template": "santos_2012_cdtn_asc",
+                "grid_mixing_decay_model": "yang_chung_1996",
+                "pressure_mpa": 15.5,
+                "mass_flux": 3400.0,
+                "t_inlet_c": 292.0,
+                "q_rod_kw_m": 22.0,
+                "hot_rod_factor": 1.35,
+                "radial_profile": "uniform",
+                "radial_peaking_factor": 1.30,
+                "radial_power_map": None,
+                "axial_profile": "sine",
+                "total_power_kw": None,
+                "fluid_source": default_fluid,
+                "two_phase": True,
+                "void_model": "chexal_lellouche",
+                "subcooled_boiling": True,
+                "solve_fuel": True,
+                "fuel_material": "uo2_95td",
+                "clad_material": "zircaloy_4",
+                "h_gap": 10000.0,
+                "n_fuel_rings": 10,
+                "n_clad_rings": 3,
+                "max_outer_iter": 250,
+                "tol_pressure": 1e-8,
+                "tol_enthalpy": 1e-8,
+                "beta_mixing": 0.01,
+                "relax_axial_flow": 0.6,
+                "relax_crossflow": 0.4,
+                "relax_pressure": 0.4,
+            },
+        },
+        {
             "id": "pwr_17x17_westinghouse",
             "name": "Elemento PWR 17×17 (Westinghouse — 25 Tubos Guias)",
             "description": (
@@ -843,8 +1281,8 @@ def get_presets_catalog() -> list[dict[str, Any]]:
             "id": "pwr_16x16_kwu",
             "name": "Elemento PWR 16×16 (KWU / Angra 2 — 20 Tubos Guias)",
             "description": (
-                "Elemento completo 16×16-20 (Siemens/KWU Konvoi): 236 varetas UO₂ e "
-                "20 tubos guias simétricos (289 subcanais, 544 gaps)."
+                "Elemento completo 16×16-20 (Siemens/KWU Konvoi — Angra 2, Faria & Sadde 2011): "
+                "236 varetas D=10,75 mm (r_f=4,555 mm, r_ci=4,650 mm) e 20 tubos guias (289 subcanais)."
             ),
             "mode": "bundle",
             "defaults": {
@@ -880,6 +1318,8 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
+                "fuel_material": "uo2_inb",
+                "clad_material": "zircaloy_4",
                 "h_gap": 10000.0,
                 "n_fuel_rings": 10,
                 "n_clad_rings": 3,
@@ -894,10 +1334,10 @@ def get_presets_catalog() -> list[dict[str, Any]]:
         },
         {
             "id": "pwr_16x16_westinghouse",
-            "name": "Elemento PWR 16×16 (Westinghouse / Angra 1 — 21 Tubos)",
+            "name": "Elemento PWR 16×16-21 Angra 1 — 16STD (Zry-4, D=9,50 mm)",
             "description": (
-                "Elemento completo 16×16-21: 235 varetas UO₂, 20 tubos guias + "
-                "1 tubo de instrumentação (289 subcanais, 544 gaps)."
+                "Elemento 16×16-21 16STD (Boone et al. 2004; Faria & Sadde 2011): 235 varetas "
+                "D=9,500 mm Zry-4 (r_f=4,096 mm, r_ci=4,178 mm), 21 tubos guias/inst., H=3,6576 m, sem IFM."
             ),
             "mode": "bundle",
             "defaults": {
@@ -910,7 +1350,7 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "guide_tube_positions": [list(p) for p in WESTINGHOUSE_16X16_GUIDE_TUBES],
                 "wall_distance_mm": 6.16,
                 "boundary_condition": "symmetry",
-                "height_m": 3.66,
+                "height_m": 3.6576,
                 "n_z": 24,
                 "k_grid_mid": 0.8,
                 "spacer_grid_preset": "westinghouse_17x17_no_ifm",
@@ -933,6 +1373,64 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                 "void_model": "chexal_lellouche",
                 "subcooled_boiling": True,
                 "solve_fuel": True,
+                "fuel_material": "uo2_inb",
+                "clad_material": "zircaloy_4",
+                "h_gap": 10000.0,
+                "n_fuel_rings": 10,
+                "n_clad_rings": 3,
+                "max_outer_iter": 250,
+                "tol_pressure": 1e-8,
+                "tol_enthalpy": 1e-8,
+                "beta_mixing": 0.01,
+                "relax_axial_flow": 0.6,
+                "relax_crossflow": 0.4,
+                "relax_pressure": 0.4,
+            },
+        },
+        {
+            "id": "pwr_16x16_angra1_ngf",
+            "name": "Elemento PWR 16×16-21 Angra 1 — 16NGF (ZIRLO™ + IFM, D=9,144 mm)",
+            "description": (
+                "Elemento avançado 16NGF (INB/KNFC/Westinghouse — Boone et al. 2004; Faria & Sadde 2011): "
+                "235 varetas ZIRLO™ D=9,144 mm (r_f=3,922 mm, r_ci=4,001 mm), 21 tubos, grades ZIRLO™ + 3 IFMs."
+            ),
+            "mode": "bundle",
+            "defaults": {
+                "preset": "pwr_16x16_angra1_ngf",
+                "n_rods": 16,
+                "pitch_mm": 12.32,
+                "rod_diameter_mm": 9.144,
+                "guide_tube_diameter_mm": 12.01,
+                "guide_tube_arrangement": "westinghouse_16x16",
+                "guide_tube_positions": [list(p) for p in WESTINGHOUSE_16X16_GUIDE_TUBES],
+                "wall_distance_mm": 6.16,
+                "boundary_condition": "symmetry",
+                "height_m": 3.6576,
+                "n_z": 24,
+                "k_grid_mid": 0.8,
+                "spacer_grid_preset": "westinghouse_17x17",
+                "grid_loss_model": "chun_oh_in",
+                "vane_pattern": "checkerboard_swirl",
+                "vane_crossflow_mode": "momentum",
+                "decay_superposition": "max",
+                "grid_mixing_decay_model": "yang_chung_1996",
+                "pressure_mpa": 15.5,
+                "mass_flux": 3400.0,
+                "t_inlet_c": 288.0,
+                "q_rod_kw_m": 18.0,
+                "hot_rod_factor": 1.30,
+                "radial_profile": "cosine",
+                "radial_peaking_factor": 1.30,
+                "radial_power_map": None,
+                "axial_profile": "sine",
+                "total_power_kw": None,
+                "fluid_source": default_fluid,
+                "two_phase": True,
+                "void_model": "chexal_lellouche",
+                "subcooled_boiling": True,
+                "solve_fuel": True,
+                "fuel_material": "uo2_inb",
+                "clad_material": "zirlo",
                 "h_gap": 10000.0,
                 "n_fuel_rings": 10,
                 "n_clad_rings": 3,
@@ -1686,9 +2184,42 @@ def _build_core_input_dict(req: SimulationRequest) -> dict[str, Any]:
         fuel_d = {}
         doc["fuel"] = fuel_d
     fuel_d["enabled"] = bool(req.solve_fuel)
+    fuel_d["fuel_material"] = req.fuel_material
+    fuel_d["clad_material"] = req.clad_material
+    if req.fuel_porosity is not None:
+        fuel_d["fuel_porosity"] = float(req.fuel_porosity)
+    else:
+        fuel_d.pop("fuel_porosity", None)
+    if req.materials_db_path.strip():
+        fuel_d["materials_db"] = req.materials_db_path.strip()
+    else:
+        fuel_d.pop("materials_db", None)
     fuel_d["h_gap"] = float(req.h_gap)
     fuel_d["n_fuel_rings"] = int(req.n_fuel_rings)
     fuel_d["n_clad_rings"] = int(req.n_clad_rings)
+
+    if req.grids_db_path.strip() or req.grid_loss_model or req.grid_mixing_decay_model:
+        sg_c = doc.get("spacer_grids")
+        if isinstance(sg_c, dict):
+            if req.grids_db_path.strip():
+                sg_c["grids_db"] = req.grids_db_path.strip()
+            if "preset" in sg_c and req.grid_loss_model:
+                sg_c["loss_model"] = req.grid_loss_model
+            elif isinstance(sg_c.get("items"), list):
+                for it in sg_c["items"]:
+                    if isinstance(it, dict):
+                        if req.grid_loss_model and req.grid_loss_model != "direct":
+                            it["loss_model"] = req.grid_loss_model
+                        if req.grid_mixing_decay_model:
+                            it["mixing_decay_model"] = req.grid_mixing_decay_model
+                        if req.grid_strap_thickness_mm is not None:
+                            it["strap_thickness"] = f"{req.grid_strap_thickness_mm:.4f} mm"
+                        if req.grid_strap_shape:
+                            it["strap_shape"] = req.grid_strap_shape
+                        if req.grid_spring_shape:
+                            it["spring_shape"] = req.grid_spring_shape
+                        if req.grid_dimple_shape:
+                            it["dimple_shape"] = req.grid_dimple_shape
 
     solver_d = doc.setdefault("solver", {})
     if not isinstance(solver_d, dict):
@@ -1775,10 +2306,16 @@ def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
         doc["fluid"] = {"source": req.fluid_source.strip().lower()}
         doc["fuel"] = {
             "enabled": bool(req.solve_fuel),
+            "fuel_material": req.fuel_material,
+            "clad_material": req.clad_material,
             "h_gap": float(req.h_gap),
             "n_fuel_rings": int(req.n_fuel_rings),
             "n_clad_rings": int(req.n_clad_rings),
         }
+        if req.fuel_porosity is not None:
+            doc["fuel"]["fuel_porosity"] = float(req.fuel_porosity)
+        if req.materials_db_path.strip():
+            doc["fuel"]["materials_db"] = req.materials_db_path.strip()
         doc["solver"].update(
             {
                 "max_outer_iter": int(req.max_outer_iter),
@@ -1834,14 +2371,39 @@ def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
     if req.radial_profile == "custom" and req.radial_power_map:
         op_b["radial_power_map"] = req.radial_power_map
 
-    sg_b: dict[str, Any] = {
-        "preset": req.spacer_grid_preset,
-        "loss_model": req.grid_loss_model,
-        "vane_pattern": req.vane_pattern,
-        "decay_superposition": req.decay_superposition,
+    resolved_grids, use_legacy_mid_k = _resolve_gui_spacer_grids(req, req.height_m)
+    sg_b: dict[str, Any]
+    if _has_advanced_grid_overrides(req) or (
+        req.spacer_grid_preset == "legacy_mid" and not use_legacy_mid_k
+    ):
+        sg_b = {
+            "decay_superposition": req.decay_superposition,
+            "items": [_grid_spec_to_yaml_item(g) for g in resolved_grids],
+        }
+    else:
+        sg_b = {
+            "preset": req.spacer_grid_preset,
+            "loss_model": req.grid_loss_model,
+            "vane_pattern": req.vane_pattern,
+            "decay_superposition": req.decay_superposition,
+        }
+        if req.spacer_grid_preset == "legacy_mid":
+            sg_b["k_grid_mid"] = float(req.k_grid_mid)
+    if req.grids_db_path.strip():
+        sg_b["grids_db"] = req.grids_db_path.strip()
+
+    fuel_b: dict[str, Any] = {
+        "enabled": bool(req.solve_fuel),
+        "fuel_material": req.fuel_material,
+        "clad_material": req.clad_material,
+        "h_gap": float(req.h_gap),
+        "n_fuel_rings": int(req.n_fuel_rings),
+        "n_clad_rings": int(req.n_clad_rings),
     }
-    if req.spacer_grid_preset == "legacy_mid":
-        sg_b["k_grid_mid"] = float(req.k_grid_mid)
+    if req.fuel_porosity is not None:
+        fuel_b["fuel_porosity"] = float(req.fuel_porosity)
+    if req.materials_db_path.strip():
+        fuel_b["materials_db"] = req.materials_db_path.strip()
 
     return {
         "case": {
@@ -1853,12 +2415,7 @@ def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
         "spacer_grids": sg_b,
         "operating": op_b,
         "fluid": {"source": req.fluid_source.strip().lower()},
-        "fuel": {
-            "enabled": bool(req.solve_fuel),
-            "h_gap": float(req.h_gap),
-            "n_fuel_rings": int(req.n_fuel_rings),
-            "n_clad_rings": int(req.n_clad_rings),
-        },
+        "fuel": fuel_b,
         "solver": {
             "max_outer_iter": int(req.max_outer_iter),
             "tol_pressure": float(req.tol_pressure),
@@ -1962,6 +2519,11 @@ def _request_from_simulation_input(sim: SimulationInput, *, preset_label: str) -
         void_drift_km=s.void_drift_km,
         chf_model=s.chf_model,
         solve_fuel=fu.enabled,
+        fuel_material=fu.fuel_material,
+        clad_material=fu.clad_material,
+        fuel_porosity=fu.fuel_porosity,
+        materials_db_path=fu.materials_db or "",
+        grids_db_path=sim.spacer_grids.grids_db or "",
         h_gap=fu.h_gap,
         n_fuel_rings=fu.n_fuel_rings,
         n_clad_rings=fu.n_clad_rings,
@@ -2321,13 +2883,7 @@ class SimulationService:
             gt_positions = _resolve_guide_tube_positions(req)
             gt_mask = build_guide_tube_mask(n_rods, guide_tube_positions=gt_positions)
 
-            grid_preset_key = req.spacer_grid_preset.strip().lower()
-            spacer_grids = get_standard_spacer_grid_bank(
-                grid_preset_key,
-                height=req.height_m,
-                loss_model=req.grid_loss_model,
-                vane_pattern=req.vane_pattern,
-            )
+            spacer_grids, use_legacy_mid_k = _resolve_gui_spacer_grids(req, req.height_m)
 
             geom = build_pwr_square_bundle(
                 n_rods=n_rods,
@@ -2342,7 +2898,7 @@ class SimulationService:
                 spacer_grids=spacer_grids,
                 decay_superposition=req.decay_superposition,
             )
-            if grid_preset_key == "legacy_mid" and req.k_grid_mid > 0.0:
+            if use_legacy_mid_k and req.k_grid_mid > 0.0:
                 geom.k_grid[geom.n_z // 2, :] = req.k_grid_mid
 
             z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
@@ -2425,17 +2981,34 @@ class SimulationService:
         spec: FuelRodSpec | None = None
         fstate: FuelRodState | None = None
         if solve_fuel and q_rod is not None and n_rods >= 1:
-            _log("info", f"Resolvendo condução radial 1D em {n_rods * n_rods} posições de pinos...")
+            _log(
+                "info",
+                f"Resolvendo condução radial 1D ({req.fuel_material} + {req.clad_material}) "
+                f"em {n_rods * n_rods} posições de pinos...",
+            )
             r_co = 0.5 * rod_d_m
-            # Mantém espessura padrão de revestimento/gap proporcional quando diâmetro muda
-            scale = rod_d_m / 9.50e-3
+            # Usa dimensões exatas do banco `materials.yaml` (Tabela 1 Faria & Sadde 2011) para presets oficiais
+            preset_rod_map = {
+                "pwr_17x17_westinghouse": "westinghouse_17x17",
+                "pwr_16x16_kwu": "kwu_16x16",
+                "pwr_16x16_westinghouse": "westinghouse_16x16_std",
+                "pwr_16x16_angra1_ngf": "westinghouse_16x16_ngf",
+            }
+            mdb_for_rod = MaterialDatabase.load(req.materials_db_path.strip() or None)
+            rod_preset_name = preset_rod_map.get(req.preset, "westinghouse_17x17")
+            rp = mdb_for_rod.get_fuel_rod_preset(rod_preset_name)
+            scale = r_co / rp.r_clad_outer
             spec = FuelRodSpec(
-                r_fuel=4.095e-3 * scale,
-                r_clad_inner=4.180e-3 * scale,
+                r_fuel=rp.r_fuel * scale,
+                r_clad_inner=rp.r_clad_inner * scale,
                 r_clad_outer=r_co,
                 h_gap=req.h_gap,
                 n_fuel_rings=req.n_fuel_rings,
                 n_clad_rings=req.n_clad_rings,
+                fuel_material=req.fuel_material,
+                clad_material=req.clad_material,
+                fuel_porosity=req.fuel_porosity,
+                materials_db_path=req.materials_db_path.strip() or None,
             )
             fstate = solve_bundle_fuel_rods(
                 geom,
@@ -2715,7 +3288,16 @@ class SimulationService:
             for n in range(geom.n_z)
             if float(np.max(geom.k_grid[n, :])) > 0.0
             or float(np.max(geom.grid_rehme_eps2[n, :])) > 0.0
+            or (
+                geom.grid_chun_oh_params.shape[0] > 0
+                and float(np.max(geom.grid_chun_oh_params[n, :, 0])) > 0.0
+            )
         ]
+        f_lbl_core, c_lbl_core = _resolve_material_labels(
+            spec.fuel_material if spec is not None else req.fuel_material,
+            spec.clad_material if spec is not None else req.clad_material,
+            spec.materials_db_path if spec is not None else (req.materials_db_path.strip() or None),
+        )
         return {
             "meta": {
                 "preset": req.preset,
@@ -2735,6 +3317,10 @@ class SimulationService:
                 "void_model": req.void_model,
                 "subcooled_boiling": req.subcooled_boiling,
                 "solve_fuel": fstate is not None,
+                "fuel_material": spec.fuel_material if spec is not None else req.fuel_material,
+                "fuel_material_label": f_lbl_core,
+                "clad_material": spec.clad_material if spec is not None else req.clad_material,
+                "clad_material_label": c_lbl_core,
                 "can_export_vtk": True,
                 "elapsed_s": round(elapsed_s, 3),
                 "request": asdict(req),
@@ -3102,9 +3688,14 @@ class SimulationService:
                 h_gap=req.h_gap,
                 n_fuel_rings=req.n_fuel_rings,
                 n_clad_rings=req.n_clad_rings,
+                fuel_material=req.fuel_material,
+                clad_material=req.clad_material,
+                fuel_porosity=req.fuel_porosity,
+                materials_db_path=req.materials_db_path.strip() or None,
             )
             topo = core_model.rod_topology
             rod_rf, rod_rci, rod_rco, rod_hgap = core_model.resolve_rod_fuel_arrays(spec)
+            mat_bank, rod_f_mid, rod_c_mid = core_model.resolve_rod_material_arrays(spec)
             _log("info", f"Resolvendo condução radial 1D paralela (CSR) em {topo.n_rods} varetas...")
             fstate = solve_core_fuel_rods(
                 geom,
@@ -3121,6 +3712,9 @@ class SimulationService:
                 rod_r_clad_inner=rod_rci,
                 rod_r_clad_outer=rod_rco,
                 rod_h_gap=rod_hgap,
+                material_bank=mat_bank,
+                rod_fuel_mat_id=rod_f_mid,
+                rod_clad_mat_id=rod_c_mid,
                 parallel=True,
             )
 
@@ -3310,6 +3904,10 @@ class SimulationService:
             for n in range(n_z)
             if float(np.max(geom.k_grid[n, :])) > 0.0
             or float(np.max(geom.grid_rehme_eps2[n, :])) > 0.0
+            or (
+                geom.grid_chun_oh_params.shape[0] > 0
+                and float(np.max(geom.grid_chun_oh_params[n, :, 0])) > 0.0
+            )
         ]
 
         def _mid(arr: np.ndarray) -> np.ndarray:
@@ -3421,12 +4019,21 @@ class SimulationService:
             else:
                 hot_rod = int(np.argmax(max_cl_per_rod))
 
+            fuel_mat_label, clad_mat_label = _resolve_material_labels(
+                spec.fuel_material,
+                spec.clad_material,
+                spec.materials_db_path,
+            )
             fuel_payload = {
                 "n_rods_side": n_rods,
                 "n_rods_tot": n_rods * n_rods,
                 "n_fuel_rods": n_fuel_rods,
                 "n_guide_tubes": n_guide_tubes,
                 "pin_types": pin_types,
+                "fuel_material": spec.fuel_material,
+                "fuel_material_label": fuel_mat_label,
+                "clad_material": spec.clad_material,
+                "clad_material_label": clad_mat_label,
                 "n_fuel_rings": spec.n_fuel_rings,
                 "n_clad_rings": spec.n_clad_rings,
                 "r_fuel_mm": round(spec.r_fuel * 1e3, 4),
@@ -3529,6 +4136,11 @@ class SimulationService:
             wall_time_s=elapsed_s,
         )
 
+        meta_fuel_label, meta_clad_label = _resolve_material_labels(
+            spec.fuel_material if spec is not None else req.fuel_material,
+            spec.clad_material if spec is not None else req.clad_material,
+            spec.materials_db_path if spec is not None else (req.materials_db_path.strip() or None),
+        )
         return {
             "meta": {
                 "preset": req.preset,
@@ -3564,6 +4176,10 @@ class SimulationService:
                 "void_drift_model": req.void_drift_model,
                 "void_drift_km": req.void_drift_km,
                 "solve_fuel": fstate is not None,
+                "fuel_material": spec.fuel_material if spec is not None else req.fuel_material,
+                "fuel_material_label": meta_fuel_label,
+                "clad_material": spec.clad_material if spec is not None else req.clad_material,
+                "clad_material_label": meta_clad_label,
                 "can_export_vtk": mode != "psbt_s1" and n_rods >= 1,
                 "elapsed_s": round(elapsed_s, 3),
                 "request": asdict(req),
@@ -4233,7 +4849,96 @@ class SimulationService:
     # ==================== ARQUIVO YAML ÚNICO & VALIDADOR "BANANA" (v0.3.1 / v0.3.2) ====================
 
     def validate_yaml_text(self, yaml_text: str) -> dict[str, Any]:
-        """Valida texto YAML com diagnóstico 'banana' e retorna resumo técnico se válido."""
+        """Valida YAML de simulação (com diagnóstico 'banana') ou de banco customizado (materiais/grades)."""
+        # Detecção inteligente de templates/bancos YAML customizados (materiais ou grades)
+        try:
+            raw_probe = yaml.safe_load(yaml_text)
+        except yaml.YAMLError:
+            raw_probe = None
+
+        if isinstance(raw_probe, Mapping) and "geometry" not in raw_probe and "preset" not in raw_probe:
+            is_mat_db = "materials" in raw_probe or "fuel_rod_presets" in raw_probe
+            is_grid_db = any(
+                k in raw_probe for k in ("drag_coefficients", "grid_templates", "grid_banks")
+            )
+            if is_mat_db:
+                try:
+                    with tempfile.TemporaryDirectory() as td:
+                        tmp_f = Path(td) / "custom_materials.yaml"
+                        tmp_f.write_text(yaml_text, encoding="utf-8")
+                        mdb = MaterialDatabase.load(tmp_f)
+                    added_mats = (
+                        list(raw_probe["materials"].keys())
+                        if isinstance(raw_probe.get("materials"), Mapping)
+                        else []
+                    )
+                    summary_lines = [
+                        f"Banco de Materiais válido ({len(mdb.list_names())} materiais disponíveis após mesclagem).",
+                        f"Entradas definidas neste arquivo: {', '.join(str(k) for k in added_mats) or '(apenas presets)'}",
+                    ]
+                    for mk in added_mats[:8]:
+                        m = mdb.get(str(mk))
+                        summary_lines.append(
+                            f"  {m.name} [{m.category}] ({m.thermal_conductivity.law}): "
+                            f"k(600K)={m.conductivity(600.0):.2f} W/(m·K), "
+                            f"k(1200K)={m.conductivity(1200.0):.2f} W/(m·K)"
+                        )
+                    summary_lines.append(
+                        "Salve como `.yaml` e aponte em `fuel.materials_db` ou em Opções Avançadas -> Materiais."
+                    )
+                    return {
+                        "ok": True,
+                        "mode": "materials_db",
+                        "case_name": "materials_db",
+                        "description": "Banco customizado de materiais sólidos",
+                        "summary_lines": summary_lines,
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    return {
+                        "ok": False,
+                        "error": f"Erro ao validar banco de materiais YAML:\n{exc}",
+                        "n_issues": 1,
+                        "has_banana": False,
+                        "issues": [],
+                    }
+            if is_grid_db:
+                try:
+                    with tempfile.TemporaryDirectory() as td:
+                        tmp_f = Path(td) / "custom_grids.yaml"
+                        tmp_f.write_text(yaml_text, encoding="utf-8")
+                        gdb = SpacerGridDatabase.load(tmp_f)
+                    added_tpls = (
+                        list(raw_probe["grid_templates"].keys())
+                        if isinstance(raw_probe.get("grid_templates"), Mapping)
+                        else []
+                    )
+                    added_banks = (
+                        list(raw_probe["grid_banks"].keys())
+                        if isinstance(raw_probe.get("grid_banks"), Mapping)
+                        else []
+                    )
+                    summary_lines = [
+                        f"Banco de Grades válido ({len(gdb.list_templates())} templates, {len(gdb.list_banks())} bancos após mesclagem).",
+                        f"Templates neste arquivo: {', '.join(str(k) for k in added_tpls) or '(nenhum)'}",
+                        f"Bancos axiais neste arquivo: {', '.join(str(k) for k in added_banks) or '(nenhum)'}",
+                        "Salve como `.yaml` e aponte em `spacer_grids.grids_db` ou em Opções Avançadas -> Grade Espaçadora.",
+                    ]
+                    return {
+                        "ok": True,
+                        "mode": "grids_db",
+                        "case_name": "grids_db",
+                        "description": "Banco customizado de grades espaçadoras",
+                        "summary_lines": summary_lines,
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    return {
+                        "ok": False,
+                        "error": f"Erro ao validar banco de grades YAML:\n{exc}",
+                        "n_issues": 1,
+                        "has_banana": False,
+                        "issues": [],
+                    }
+
         try:
             sim = SimulationInput.from_yaml(yaml_text, source_name="gui_editor.yaml")
         except InputValidationError as exc:
@@ -4293,7 +4998,8 @@ class SimulationService:
             )
         lines.append(
             f"Solver: bifásico={sim.solver.two_phase}, void={sim.solver.void_model}, "
-            f"CHF={sim.solver.chf_model}, vareta 1D={sim.fuel.enabled}"
+            f"CHF={sim.solver.chf_model}, vareta 1D={sim.fuel.enabled} "
+            f"({sim.fuel.fuel_material} / {sim.fuel.clad_material})"
         )
         return {
             "ok": True,

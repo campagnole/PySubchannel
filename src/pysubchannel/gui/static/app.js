@@ -24,7 +24,7 @@
     { key: "f_chf_grid", label: "Fator CHF de Grade (Tong F_s)", unit: "-", digits: 3 },
     { key: "dnbr", label: "DNBR (W-3)", unit: "-", digits: 3 },
     { key: "t_clad_outer_K", label: "T Revestimento Externo", unit: "K", digits: 2, fuelOnly: true },
-    { key: "t_fuel_doppler_K", label: "T Doppler UO₂ (Rowlands)", unit: "K", digits: 1, fuelOnly: true },
+    { key: "t_fuel_doppler_K", label: "T Doppler Combustível (Rowlands)", unit: "K", digits: 1, fuelOnly: true },
   ];
 
   const AXIAL_FIELDS = [
@@ -141,6 +141,8 @@
     coreMapField: "t_out_max_K",
     coreDrillField: "t_out_c",
     yamlPresets: [],
+    databases: null,
+    activeAdvTab: "materials",
     defaultHeteroTypesYaml: "",
     defaultHeteroMapSpec: "",
     yamlCurrentFilename: "caso.yaml",
@@ -280,6 +282,7 @@
       const data = await resp.json();
       appState.presets = data.presets || [];
       appState.yamlPresets = data.yaml_presets || [];
+      appState.databases = data.databases || null;
       appState.defaultHeteroTypesYaml = data.default_heterogeneous_types_yaml || "";
       appState.defaultHeteroMapSpec = data.default_heterogeneous_map_spec || "";
       appState.guideTubeArrangements = data.guide_tube_arrangements || [];
@@ -289,6 +292,7 @@
       appState.coolpropAvailable = Boolean(data.coolprop_available);
       appState.pyamgAvailable = Boolean(data.pyamg_available);
       $("app-version").textContent = `v${data.version || "0.3.2"}`;
+      populateDatabaseControls();
       populateYamlPresetSelect();
 
       const pyamgOpt = $("core_linear_solver")
@@ -404,6 +408,58 @@
     $("void_model").value = d.void_model || "chexal_lellouche";
     $("subcooled_boiling").checked = Boolean(d.subcooled_boiling);
     $("solve_fuel").checked = Boolean(d.solve_fuel);
+
+    // Opções avançadas: materiais, grade detalhada (Anexo A) e fechamentos bifásicos
+    if ($("fuel_material")) $("fuel_material").value = d.fuel_material || "uo2_95td";
+    if ($("clad_material")) $("clad_material").value = d.clad_material || "zircaloy_4";
+    if ($("fuel_porosity")) {
+      $("fuel_porosity").value =
+        d.fuel_porosity !== undefined && d.fuel_porosity !== null ? String(d.fuel_porosity) : "";
+    }
+    if ($("materials_db_path")) $("materials_db_path").value = d.materials_db_path || "";
+    if ($("grids_db_path")) $("grids_db_path").value = d.grids_db_path || "";
+
+    const advGridSelectIds = [
+      "grid_template", "grid_strap_shape", "grid_spring_shape", "grid_dimple_shape",
+      "grid_vane_drag_type", "grid_chun_oh_form_mode", "grid_mixing_decay_model",
+    ];
+    for (const id of advGridSelectIds) {
+      const el = $(id);
+      if (el) el.value = d[id] ? String(d[id]) : "";
+    }
+    const advGridNumIds = [
+      "grid_strap_thickness_mm", "grid_strap_height_mm", "grid_eps_strap", "grid_eps_spring",
+      "grid_eps_dimple", "grid_eps_weld_up", "grid_eps_weld_down", "grid_eps_vane",
+      "grid_vane_angle_deg", "grid_decay_length_mix_dh", "grid_decay_length_vane_dh",
+      "grid_vane_decay_near_weight", "grid_decay_length_vane_near_dh",
+    ];
+    for (const id of advGridNumIds) {
+      const el = $(id);
+      if (el) {
+        el.value = d[id] !== undefined && d[id] !== null ? String(d[id]) : "";
+      }
+    }
+    if ($("subcooled_boiling_model")) {
+      $("subcooled_boiling_model").value = d.subcooled_boiling_model || "bowring";
+    }
+    if ($("two_phase_mixing_model")) {
+      $("two_phase_mixing_model").value = d.two_phase_mixing_model || "beus";
+    }
+    if ($("beus_theta_m")) {
+      $("beus_theta_m").value = String(d.beus_theta_m !== undefined ? d.beus_theta_m : 5.0);
+    }
+    if ($("void_drift_model")) {
+      $("void_drift_model").value = d.void_drift_model || "none";
+    }
+    if ($("void_drift_km")) {
+      $("void_drift_km").value = String(d.void_drift_km !== undefined ? d.void_drift_km : 1.4);
+    }
+    if ($("chf_model")) {
+      $("chf_model").value = d.chf_model || "epri";
+    }
+    renderMaterialAuditCard();
+    renderGridAuditCard();
+    updateAdvancedOverrideBadge();
 
     gtArrangementSel.value = d.guide_tube_arrangement || "none";
     gtDiameterInput.value =
@@ -982,6 +1038,296 @@
     const isTwoPhase = $("two_phase").value === "true";
     $("void_model").disabled = !isTwoPhase;
     $("subcooled_boiling").disabled = !isTwoPhase;
+    if ($("subcooled_boiling_model")) $("subcooled_boiling_model").disabled = !isTwoPhase;
+    if ($("two_phase_mixing_model")) $("two_phase_mixing_model").disabled = !isTwoPhase;
+    if ($("void_drift_model")) $("void_drift_model").disabled = !isTwoPhase;
+  }
+
+  // ==================== MENU DE OPÇÕES AVANÇADAS & BANCOS YAML ====================
+  function populateDatabaseControls() {
+    const db = appState.databases;
+    if (!db) return;
+
+    const fuelSel = $("fuel_material");
+    const cladSel = $("clad_material");
+    const tplSel = $("grid_template");
+    const mats = Array.isArray(db.materials) ? db.materials : [];
+
+    if (fuelSel) {
+      fuelSel.innerHTML = "";
+      const fuels = mats.filter((m) => m.category === "fuel");
+      const others = mats.filter((m) => m.category !== "fuel");
+      const ogFuel = document.createElement("optgroup");
+      ogFuel.label = "Combustíveis Nucleares (materials.yaml)";
+      for (const m of fuels) {
+        const opt = document.createElement("option");
+        opt.value = m.name;
+        opt.textContent = `${m.display_name} — k(600K)=${m.k_600} W/(m·K)`;
+        ogFuel.appendChild(opt);
+      }
+      fuelSel.appendChild(ogFuel);
+      if (others.length > 0) {
+        const ogOther = document.createElement("optgroup");
+        ogOther.label = "Outros Sólidos (Experimental)";
+        for (const m of others) {
+          const opt = document.createElement("option");
+          opt.value = m.name;
+          opt.textContent = `${m.display_name} [${m.category}]`;
+          ogOther.appendChild(opt);
+        }
+        fuelSel.appendChild(ogOther);
+      }
+      fuelSel.value = "uo2_95td";
+    }
+
+    if (cladSel) {
+      cladSel.innerHTML = "";
+      const clads = mats.filter((m) => m.category === "cladding" || m.category === "structural");
+      const ogClad = document.createElement("optgroup");
+      ogClad.label = "Revestimentos & Estruturais (materials.yaml)";
+      for (const m of clads) {
+        const opt = document.createElement("option");
+        opt.value = m.name;
+        opt.textContent = `${m.display_name} — k(600K)=${m.k_600} W/(m·K)`;
+        ogClad.appendChild(opt);
+      }
+      cladSel.appendChild(ogClad);
+      cladSel.value = "zircaloy_4";
+    }
+
+    if (tplSel) {
+      tplSel.innerHTML = "";
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "(Padrão do banco selecionado)";
+      tplSel.appendChild(defOpt);
+      for (const tpl of db.grid_templates || []) {
+        const opt = document.createElement("option");
+        opt.value = tpl.name;
+        const tsMm = tpl.fields && tpl.fields.strap_thickness_mm ? ` · t=${tpl.fields.strap_thickness_mm} mm` : "";
+        opt.textContent = `${tpl.name}${tsMm}`;
+        opt.title = tpl.description || "";
+        tplSel.appendChild(opt);
+      }
+    }
+
+    renderMaterialAuditCard();
+    renderGridAuditCard();
+  }
+
+  function setAdvancedTab(tabName) {
+    appState.activeAdvTab = tabName;
+    document.querySelectorAll(".adv-tab").forEach((btn) => {
+      const act = btn.dataset.advTab === tabName;
+      btn.classList.toggle("active", act);
+      btn.setAttribute("aria-selected", act ? "true" : "false");
+    });
+    document.querySelectorAll(".adv-pane").forEach((pane) => {
+      pane.classList.toggle("hidden", pane.dataset.advPane !== tabName);
+    });
+  }
+
+  function renderMaterialAuditCard() {
+    const card = $("material-audit-card");
+    const db = appState.databases;
+    const fuelKey = $("fuel_material") ? $("fuel_material").value : "uo2_95td";
+    const cladKey = $("clad_material") ? $("clad_material").value : "zircaloy_4";
+    const mats = db && Array.isArray(db.materials) ? db.materials : [];
+    const fm = mats.find((m) => m.name === fuelKey);
+    const cm = mats.find((m) => m.name === cladKey);
+
+    const solveLbl = $("solve-fuel-label");
+    if (solveLbl) {
+      const fTxt = fm ? fm.display_name : fuelKey;
+      const cTxt = cm ? cm.display_name : cladKey;
+      solveLbl.textContent = `Condução radial 1D (${fTxt} + ${cTxt})`;
+    }
+
+    if (!card) return;
+    if (!fm && !cm) {
+      card.innerHTML = "Materiais customizados serão carregados do arquivo <code>materials_db</code>.";
+      return;
+    }
+    const parts = [];
+    if (fm) {
+      const porTxt = fm.porosity !== null && fm.porosity !== undefined ? ` · p=${fm.porosity}` : "";
+      parts.push(
+        `<div><strong>Comb.:</strong> ${escapeHtmlText(fm.display_name)} ` +
+          `(<code>${escapeHtmlText(fm.law)}</code>${porTxt})<br>` +
+          `k(600K)=<strong>${fm.k_600}</strong> · k(1200K)=<strong>${fm.k_1200}</strong> W/(m·K) · ` +
+          `α=${Number(fm.alpha_linear).toExponential(1)} K⁻¹</div>`
+      );
+    }
+    if (cm) {
+      parts.push(
+        `<div style="margin-top:4px;"><strong>Revest.:</strong> ${escapeHtmlText(cm.display_name)} ` +
+          `(<code>${escapeHtmlText(cm.law)}</code>)<br>` +
+          `k(600K)=<strong>${cm.k_600}</strong> · k(1200K)=<strong>${cm.k_1200}</strong> W/(m·K) · ` +
+          `α=${Number(cm.alpha_linear).toExponential(1)} K⁻¹</div>`
+      );
+    }
+    if (fm && fm.citation) {
+      parts.push(`<div style="margin-top:4px;font-size:10px;opacity:0.85;">Fonte: ${escapeHtmlText(fm.citation)}</div>`);
+    }
+    card.innerHTML = parts.join("");
+  }
+
+  function renderGridAuditCard() {
+    const card = $("grid-audit-card");
+    const db = appState.databases;
+    if (!card || !db) return;
+    const drag = db.drag_coefficients || {};
+    const tplName = $("grid_template") ? $("grid_template").value : "";
+    const tpl = (db.grid_templates || []).find((t) => t.name === tplName);
+    const f = tpl && tpl.fields ? tpl.fields : {};
+
+    const strapSh = ($("grid_strap_shape") && $("grid_strap_shape").value) || f.strap_shape || "straight";
+    const springSh = ($("grid_spring_shape") && $("grid_spring_shape").value) || f.spring_shape || "horizontal";
+    const dimpleSh = ($("grid_dimple_shape") && $("grid_dimple_shape").value) || f.dimple_shape || "horizontal";
+    const vaneKey = ($("grid_vane_drag_type") && $("grid_vane_drag_type").value) || f.vane_drag_type || "as_chun_oh_1998";
+
+    const cdStrap = drag.strap ? drag.strap[strapSh] : "—";
+    const cdSpring = drag.spring ? drag.spring[springSh] : "—";
+    const cdDimple = drag.dimple ? drag.dimple[dimpleSh] : "—";
+    const cdVane = drag.mixing_vane ? drag.mixing_vane[vaneKey] : "—";
+    const cdWUp = drag.weld ? drag.weld.upstream : "—";
+    const cdWDn = drag.weld ? drag.weld.downstream : "—";
+
+    const tplLine = tpl
+      ? `<div><strong>Template:</strong> <code>${escapeHtmlText(tpl.name)}</code> — ${escapeHtmlText(tpl.description)}</div>`
+      : `<div><strong>Tabela A.1 (Santos 2012, p. 179) — Arrasto C<sub>d</sub> ativo:</strong></div>`;
+    card.innerHTML =
+      tplLine +
+      `<div style="margin-top:3px;">Tira (<code>${escapeHtmlText(strapSh)}</code>)=<strong>${cdStrap}</strong> · ` +
+      `Mola (<code>${escapeHtmlText(springSh)}</code>)=<strong>${cdSpring}</strong> · ` +
+      `Apoio (<code>${escapeHtmlText(dimpleSh)}</code>)=<strong>${cdDimple}</strong></div>` +
+      `<div>Soldas mont/jus=<strong>${cdWUp}/${cdWDn}</strong> · ` +
+      `Aleta (<code>${escapeHtmlText(vaneKey)}</code>)=<strong>${cdVane}</strong></div>`;
+  }
+
+  function fillGridFieldsFromTemplate() {
+    const db = appState.databases;
+    const tplName = $("grid_template") ? $("grid_template").value : "";
+    if (!db || !tplName) return;
+    const tpl = (db.grid_templates || []).find((t) => t.name === tplName);
+    if (!tpl || !tpl.fields) return;
+    const f = tpl.fields;
+    if (f.loss_model && $("grid_loss_model")) {
+      $("grid_loss_model").value = f.loss_model;
+    }
+    const mapPairs = [
+      ["grid_strap_thickness_mm", f.strap_thickness_mm],
+      ["grid_strap_height_mm", f.strap_height_mm],
+      ["grid_strap_shape", f.strap_shape],
+      ["grid_spring_shape", f.spring_shape],
+      ["grid_dimple_shape", f.dimple_shape],
+      ["grid_eps_strap", f.eps_strap],
+      ["grid_eps_spring", f.eps_spring],
+      ["grid_eps_dimple", f.eps_dimple],
+      ["grid_eps_weld_up", f.eps_weld_up],
+      ["grid_eps_weld_down", f.eps_weld_down],
+      ["grid_eps_vane", f.eps_vane],
+      ["grid_vane_angle_deg", f.vane_angle_deg],
+      ["grid_vane_drag_type", f.vane_drag_type],
+      ["grid_chun_oh_form_mode", f.chun_oh_form_mode],
+      ["grid_mixing_decay_model", f.mixing_decay_model],
+      ["grid_decay_length_mix_dh", f.decay_length_mix_dh],
+      ["grid_decay_length_vane_dh", f.decay_length_vane_dh],
+      ["grid_vane_decay_near_weight", f.vane_decay_near_weight],
+      ["grid_decay_length_vane_near_dh", f.decay_length_vane_near_dh],
+    ];
+    for (const [id, val] of mapPairs) {
+      const el = $(id);
+      if (el && val !== undefined && val !== null) {
+        el.value = String(val);
+      }
+    }
+    renderGridAuditCard();
+    updateAdvancedOverrideBadge();
+  }
+
+  function resetAdvancedOptions() {
+    if ($("fuel_material")) $("fuel_material").value = "uo2_95td";
+    if ($("clad_material")) $("clad_material").value = "zircaloy_4";
+    if ($("fuel_porosity")) $("fuel_porosity").value = "";
+    if ($("materials_db_path")) $("materials_db_path").value = "";
+    if ($("grids_db_path")) $("grids_db_path").value = "";
+    if ($("h_gap")) $("h_gap").value = "10000";
+    if ($("n_fuel_rings")) $("n_fuel_rings").value = "10";
+    if ($("n_clad_rings")) $("n_clad_rings").value = "3";
+
+    const clearIds = [
+      "grid_template", "grid_strap_thickness_mm", "grid_strap_height_mm",
+      "grid_strap_shape", "grid_spring_shape", "grid_dimple_shape",
+      "grid_eps_strap", "grid_eps_spring", "grid_eps_dimple",
+      "grid_eps_weld_up", "grid_eps_weld_down", "grid_eps_vane",
+      "grid_vane_angle_deg", "grid_vane_drag_type", "grid_chun_oh_form_mode",
+      "grid_mixing_decay_model", "grid_decay_length_mix_dh", "grid_decay_length_vane_dh",
+      "grid_vane_decay_near_weight", "grid_decay_length_vane_near_dh",
+    ];
+    for (const id of clearIds) {
+      const el = $(id);
+      if (el) el.value = "";
+    }
+    if ($("subcooled_boiling_model")) $("subcooled_boiling_model").value = "bowring";
+    if ($("two_phase_mixing_model")) $("two_phase_mixing_model").value = "beus";
+    if ($("beus_theta_m")) $("beus_theta_m").value = "5.0";
+    if ($("void_drift_model")) $("void_drift_model").value = "none";
+    if ($("void_drift_km")) $("void_drift_km").value = "1.4";
+    if ($("chf_model")) $("chf_model").value = "epri";
+    if ($("beta_mixing")) $("beta_mixing").value = "0.01";
+    if ($("max_outer_iter")) $("max_outer_iter").value = "250";
+    if ($("relax_axial_flow")) $("relax_axial_flow").value = "0.6";
+    if ($("relax_crossflow")) $("relax_crossflow").value = "0.4";
+    if ($("relax_pressure")) $("relax_pressure").value = "0.4";
+
+    renderMaterialAuditCard();
+    renderGridAuditCard();
+    updateAdvancedOverrideBadge();
+  }
+
+  function updateAdvancedOverrideBadge() {
+    const badge = $("adv-override-badge");
+    if (!badge) return;
+    let count = 0;
+    if ($("fuel_material") && $("fuel_material").value !== "uo2_95td") count += 1;
+    if ($("clad_material") && $("clad_material").value !== "zircaloy_4") count += 1;
+    if ($("fuel_porosity") && $("fuel_porosity").value.trim() !== "") count += 1;
+    if ($("materials_db_path") && $("materials_db_path").value.trim() !== "") count += 1;
+    if ($("grids_db_path") && $("grids_db_path").value.trim() !== "") count += 1;
+    const gridWatchIds = [
+      "grid_template", "grid_strap_thickness_mm", "grid_strap_height_mm",
+      "grid_strap_shape", "grid_spring_shape", "grid_dimple_shape",
+      "grid_eps_strap", "grid_eps_spring", "grid_eps_dimple",
+      "grid_eps_weld_up", "grid_eps_weld_down", "grid_eps_vane",
+      "grid_vane_angle_deg", "grid_vane_drag_type", "grid_chun_oh_form_mode",
+      "grid_mixing_decay_model", "grid_decay_length_mix_dh", "grid_decay_length_vane_dh",
+      "grid_vane_decay_near_weight", "grid_decay_length_vane_near_dh",
+    ];
+    for (const id of gridWatchIds) {
+      const el = $(id);
+      if (el && el.value.trim() !== "") count += 1;
+    }
+    if ($("subcooled_boiling_model") && $("subcooled_boiling_model").value !== "bowring") count += 1;
+    if ($("two_phase_mixing_model") && $("two_phase_mixing_model").value !== "beus") count += 1;
+    if ($("void_drift_model") && $("void_drift_model").value !== "none") count += 1;
+    if ($("chf_model") && $("chf_model").value !== "epri") count += 1;
+
+    if (count > 0) {
+      badge.textContent = `${count} ativo${count > 1 ? "s" : ""}`;
+      badge.classList.add("has-overrides");
+    } else {
+      badge.textContent = "padrão";
+      badge.classList.remove("has-overrides");
+    }
+  }
+
+  async function openTemplateInYamlStudio(presetId) {
+    setActiveView("yaml");
+    if (yamlPresetSelect) {
+      yamlPresetSelect.value = presetId;
+    }
+    await loadYamlPreset(presetId);
   }
 
   function bindEvents() {
@@ -1114,6 +1460,41 @@
     }
     if (coreHeteroSampleBtn) {
       coreHeteroSampleBtn.addEventListener("click", loadHeterogeneousSampleIntoSidebar);
+    }
+
+    // Menu de Opções Avançadas (abas, auditoria de bancos YAML e templates)
+    document.querySelectorAll(".adv-tab").forEach((btn) => {
+      btn.addEventListener("click", () => setAdvancedTab(btn.dataset.advTab || "materials"));
+    });
+    const advPanel = $("advanced-options-panel");
+    if (advPanel) {
+      advPanel.addEventListener("change", () => {
+        renderMaterialAuditCard();
+        renderGridAuditCard();
+        updateAdvancedOverrideBadge();
+      });
+      advPanel.addEventListener("input", updateAdvancedOverrideBadge);
+    }
+    if ($("grid-fill-template-btn")) {
+      $("grid-fill-template-btn").addEventListener("click", fillGridFieldsFromTemplate);
+    }
+    if ($("adv-reset-btn")) {
+      $("adv-reset-btn").addEventListener("click", resetAdvancedOptions);
+    }
+    if ($("open-materials-template-btn")) {
+      $("open-materials-template-btn").addEventListener("click", () =>
+        openTemplateInYamlStudio("db:materials_db")
+      );
+    }
+    if ($("open-grids-template-btn")) {
+      $("open-grids-template-btn").addEventListener("click", () =>
+        openTemplateInYamlStudio("db:grids_db")
+      );
+    }
+    if ($("adv-open-yaml-tpl-btn")) {
+      $("adv-open-yaml-tpl-btn").addEventListener("click", () =>
+        openTemplateInYamlStudio("grade_detalhada_materiais")
+      );
     }
 
     // Controles do Studio Arquivo YAML & Validador Banana
@@ -1376,6 +1757,20 @@
     errorBanner.classList.remove("hidden");
   }
 
+  function _optFloat(id) {
+    const el = $(id);
+    if (!el) return null;
+    const raw = el.value.trim();
+    if (raw === "") return null;
+    const v = parseFloat(raw);
+    return Number.isFinite(v) ? v : null;
+  }
+
+  function _optStr(id) {
+    const el = $(id);
+    return el ? el.value.trim() : "";
+  }
+
   // ==================== EXECUÇÃO DA SIMULAÇÃO ====================
   function collectFormPayload() {
     const preset = appState.presets.find((p) => p.id === presetSelect.value);
@@ -1390,7 +1785,17 @@
       two_phase: $("two_phase").value === "true",
       void_model: $("void_model").value,
       subcooled_boiling: $("subcooled_boiling").checked,
+      subcooled_boiling_model: _optStr("subcooled_boiling_model") || "bowring",
+      two_phase_mixing_model: _optStr("two_phase_mixing_model") || "beus",
+      beus_theta_m: _optFloat("beus_theta_m") ?? 5.0,
+      void_drift_model: _optStr("void_drift_model") || "none",
+      void_drift_km: _optFloat("void_drift_km") ?? 1.4,
+      chf_model: _optStr("chf_model") || "epri",
       solve_fuel: $("solve_fuel").checked,
+      fuel_material: _optStr("fuel_material") || "uo2_95td",
+      clad_material: _optStr("clad_material") || "zircaloy_4",
+      fuel_porosity: _optFloat("fuel_porosity"),
+      materials_db_path: _optStr("materials_db_path"),
       beta_mixing: parseFloat($("beta_mixing").value),
       max_outer_iter: parseInt($("max_outer_iter").value, 10),
       relax_axial_flow: parseFloat($("relax_axial_flow").value),
@@ -1403,6 +1808,27 @@
       vane_pattern: $("vane_pattern") ? $("vane_pattern").value : "checkerboard_swirl",
       vane_crossflow_mode: $("vane_crossflow_mode") ? $("vane_crossflow_mode").value : "momentum",
       decay_superposition: $("decay_superposition") ? $("decay_superposition").value : "max",
+      grid_template: _optStr("grid_template"),
+      grid_strap_thickness_mm: _optFloat("grid_strap_thickness_mm"),
+      grid_strap_height_mm: _optFloat("grid_strap_height_mm"),
+      grid_strap_shape: _optStr("grid_strap_shape"),
+      grid_spring_shape: _optStr("grid_spring_shape"),
+      grid_dimple_shape: _optStr("grid_dimple_shape"),
+      grid_eps_strap: _optFloat("grid_eps_strap"),
+      grid_eps_spring: _optFloat("grid_eps_spring"),
+      grid_eps_dimple: _optFloat("grid_eps_dimple"),
+      grid_eps_weld_up: _optFloat("grid_eps_weld_up"),
+      grid_eps_weld_down: _optFloat("grid_eps_weld_down"),
+      grid_eps_vane: _optFloat("grid_eps_vane"),
+      grid_vane_angle_deg: _optFloat("grid_vane_angle_deg"),
+      grid_vane_drag_type: _optStr("grid_vane_drag_type"),
+      grid_chun_oh_form_mode: _optStr("grid_chun_oh_form_mode"),
+      grid_mixing_decay_model: _optStr("grid_mixing_decay_model"),
+      grid_decay_length_mix_dh: _optFloat("grid_decay_length_mix_dh"),
+      grid_decay_length_vane_dh: _optFloat("grid_decay_length_vane_dh"),
+      grid_vane_decay_near_weight: _optFloat("grid_vane_decay_near_weight"),
+      grid_decay_length_vane_near_dh: _optFloat("grid_decay_length_vane_near_dh"),
+      grids_db_path: _optStr("grids_db_path"),
     };
 
     if (mode === "bundle") {
@@ -1942,7 +2368,9 @@
     }
 
     if (s.max_t_fuel_centerline_K !== null) {
-      $("kpi-fuel-label").innerHTML = "T<sub>centro</sub> UO₂ Máx.";
+      const fMatTag = (data.meta && data.meta.fuel_material_label) || "Comb.";
+      const shortMat = fMatTag.split(" ")[0];
+      $("kpi-fuel-label").innerHTML = `T<sub>centro</sub> ${escapeHtmlText(shortMat)} Máx.`;
       $("kpi-fuel").textContent = `${s.max_t_fuel_centerline_K.toFixed(1)} K`;
       $("kpi-fuel-sub").textContent = `T_clad=${s.max_t_clad_outer_K.toFixed(1)} K · T_Dop=${s.max_t_fuel_doppler_K.toFixed(0)} K`;
     } else {
@@ -2543,8 +2971,9 @@
         rows.push(["D tubo guia", `${(data.meta.guide_tube_diameter_m * 1e3).toFixed(2)} mm`]);
         rows.push(["T parede (isotérm.)", `${data.fuel.t_bulk_K[zIdx][r].toFixed(1)} K`]);
       } else {
+        const fShort = (data.fuel.fuel_material_label || "Comb.").split(" ")[0];
         rows.push(["Vareta selecionada", `R${r} (q'=${data.fuel.linear_power_kW_m[zIdx][r].toFixed(1)} kW/m)`]);
-        rows.push(["T centro UO₂", `${data.fuel.t_fuel_centerline_K[zIdx][r].toFixed(1)} K`]);
+        rows.push([`T centro ${fShort}`, `${data.fuel.t_fuel_centerline_K[zIdx][r].toFixed(1)} K`]);
         rows.push(["T Doppler", `${data.fuel.t_fuel_doppler_K[zIdx][r].toFixed(1)} K`]);
         rows.push(["T clad externo", `${data.fuel.t_clad_outer_K[zIdx][r].toFixed(1)} K`]);
       }
@@ -2569,9 +2998,10 @@
 
     if (fMeta.source === "fuel" && data.fuel) {
       const r = appState.selectedRod;
+      const fShort = (data.fuel.fuel_material_label || "Comb.").split(" ")[0];
       zAxis = data.geometry.z_mid;
       series.push({
-        label: `Centro UO₂ (R${r})`,
+        label: `Centro ${fShort} (R${r})`,
         color: "#dc2626",
         width: 2.4,
         y: data.fuel.t_fuel_centerline_K.map((row) => row[r]),
@@ -2803,21 +3233,26 @@
     const tCo = fuel.t_clad_outer_K[zIdx][rId];
     const tBulk = fuel.t_bulk_K[zIdx][rId];
 
+    const fuelName = fuel.fuel_material_label || "Combustível";
+    const cladName = fuel.clad_material_label || "Revestimento";
+    const fuelShort = fuelName.split(" ")[0];
+    const cladShort = cladName.split(" ")[0];
+
     // Pontos contínuos (r_mm, T_K) para plotar pastilha + salto no gap + revestimento + camada limite
-    const pts = [{ r: 0, t: tCenter, tag: "Centro UO₂ (r = 0)" }];
+    const pts = [{ r: 0, t: tCenter, tag: `Centro ${fuelShort} (r = 0)` }];
     for (let k = 0; k < fuel.n_fuel_rings; k++) {
-      pts.push({ r: fuel.r_nodes_mm[k], t: tRad[k], tag: `Anel UO₂ #${k + 1}` });
+      pts.push({ r: fuel.r_nodes_mm[k], t: tRad[k], tag: `Anel ${fuelShort} #${k + 1}` });
     }
-    pts.push({ r: rFuel, t: tSurf, tag: "Superfície da pastilha UO₂" });
-    pts.push({ r: rCi, t: tCi, tag: "Face interna Zircaloy-4" });
+    pts.push({ r: rFuel, t: tSurf, tag: `Superfície ${fuelShort}` });
+    pts.push({ r: rCi, t: tCi, tag: `Face interna ${cladShort}` });
     for (let k = 0; k < fuel.n_clad_rings; k++) {
       pts.push({
         r: fuel.r_nodes_mm[fuel.n_fuel_rings + k],
         t: tRad[fuel.n_fuel_rings + k],
-        tag: `Anel Zircaloy #${k + 1}`,
+        tag: `Anel ${cladShort} #${k + 1}`,
       });
     }
-    pts.push({ r: rCo, t: tCo, tag: "Face externa Zircaloy-4" });
+    pts.push({ r: rCo, t: tCo, tag: `Face externa ${cladShort}` });
     pts.push({ r: rBulk, t: tBulk, tag: "Refrigerante (T_bulk)" });
 
     const pad = { left: 74, right: 26, top: 42, bottom: 48 };
@@ -2831,9 +3266,9 @@
 
     // Zonas materiais sombreadas
     const zones = [
-      { x0: 0, x1: rFuel, fill: "rgba(251, 146, 60, 0.13)", label: "Pastilha UO₂" },
+      { x0: 0, x1: rFuel, fill: "rgba(251, 146, 60, 0.13)", label: `Pastilha ${fuelShort}` },
       { x0: rFuel, x1: rCi, fill: "rgba(148, 163, 184, 0.25)", label: "Gap" },
-      { x0: rCi, x1: rCo, fill: "rgba(56, 189, 248, 0.18)", label: "Zry-4" },
+      { x0: rCi, x1: rCo, fill: "rgba(56, 189, 248, 0.18)", label: cladShort },
       { x0: rCo, x1: rBulk, fill: "rgba(16, 185, 129, 0.12)", label: "H₂O" },
     ];
     for (const z of zones) {
@@ -2908,16 +3343,17 @@
     // Painel lateral da fatia radial
     const metricsRows = [
       ["Vareta", `R${rId}`],
+      ["Materiais", `${fuelShort} / ${cladShort}`],
       ["Elevação z", `${data.geometry.z_mid[zIdx].toFixed(3)} m`],
       ["Potência linear q'", `${fuel.linear_power_kW_m[zIdx][rId].toFixed(2)} kW/m`],
       ["HTC convectivo", `${fuel.htc_W_m2K[zIdx][rId].toFixed(0)} W/(m²·K)`],
-      ["T centro UO₂", `${tCenter.toFixed(1)} K (${(tCenter - 273.15).toFixed(0)} °C)`],
-      ["T média UO₂", `${fuel.t_fuel_avg_K[zIdx][rId].toFixed(1)} K`],
+      [`T centro ${fuelShort}`, `${tCenter.toFixed(1)} K (${(tCenter - 273.15).toFixed(0)} °C)`],
+      [`T média ${fuelShort}`, `${fuel.t_fuel_avg_K[zIdx][rId].toFixed(1)} K`],
       ["T Doppler (Rowlands)", `${tDop.toFixed(1)} K`],
       ["T superfície pastilha", `${tSurf.toFixed(1)} K`],
       ["Salto no gap He", `${(tSurf - tCi).toFixed(1)} K`],
-      ["T revest. interno", `${tCi.toFixed(1)} K`],
-      ["T revest. externo", `${tCo.toFixed(1)} K`],
+      [`T ${cladShort} interno`, `${tCi.toFixed(1)} K`],
+      [`T ${cladShort} externo`, `${tCo.toFixed(1)} K`],
       ["T refrigerante bulk", `${tBulk.toFixed(2)} K`],
     ];
     radialMetrics.innerHTML = metricsRows
@@ -3845,7 +4281,8 @@
     if (!yamlPresetSelect) return;
     yamlPresetSelect.innerHTML = "";
     const official = appState.yamlPresets.filter((p) => p.category === "official");
-    const examples = appState.yamlPresets.filter((p) => p.category !== "official");
+    const dbTpls = appState.yamlPresets.filter((p) => p.category === "database");
+    const examples = appState.yamlPresets.filter((p) => p.category === "example");
 
     if (official.length > 0) {
       const og = document.createElement("optgroup");
@@ -3854,6 +4291,18 @@
         const opt = document.createElement("option");
         opt.value = p.id;
         opt.textContent = `${p.name} [${p.mode}]`;
+        opt.title = p.description || "";
+        og.appendChild(opt);
+      }
+      yamlPresetSelect.appendChild(og);
+    }
+    if (dbTpls.length > 0) {
+      const og = document.createElement("optgroup");
+      og.label = "Templates de Bancos YAML (Materiais & Grades)";
+      for (const p of dbTpls) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = `${p.name} [banco YAML]`;
         opt.title = p.description || "";
         og.appendChild(opt);
       }
@@ -3904,12 +4353,13 @@
       appState.yamlCurrentFilename = baseName;
       if (yamlFilenameBadge) yamlFilenameBadge.textContent = data.filename || baseName;
       updateYamlMetaBadge();
-      setYamlDiagState(
-        "idle",
-        "Carregado",
-        "",
-        `Arquivo carregado: ${data.filename}\n\nClique em "Validar (Banana)" para verificar parâmetros em SI ou em "▶ Executar YAML" para rodar e visualizar na GUI.`
-      );
+      const loadHint =
+        data.kind === "database"
+          ? `Template de banco modular carregado: ${data.filename}\n\n` +
+            `Edite as propriedades/grades desejadas, clique em "Validar (Banana)" para conferir as leis em SI e ` +
+            `em "Baixar .yaml" para salvar e referenciar via fuel.materials_db ou spacer_grids.grids_db.`
+          : `Arquivo carregado: ${data.filename}\n\nClique em "Validar (Banana)" para verificar parâmetros em SI ou em "▶ Executar YAML" para rodar e visualizar na GUI.`;
+      setYamlDiagState("idle", "Carregado", "", loadHint);
     } catch (err) {
       setYamlDiagState("error", "Erro ao carregar", "diag-err", err.message);
     }
@@ -4385,7 +4835,7 @@
           `<div>Potência: <strong>${info.power_MW.toFixed(2)} MW</strong> · Vazão: <strong>${info.mass_flow_in_kg_s.toFixed(1)} → ${info.mass_flow_out_kg_s.toFixed(1)} kg/s</strong></div>` +
           `<div>T saída máx/méd: <strong>${info.t_out_max_K.toFixed(2)} / ${info.t_out_avg_K.toFixed(2)} K</strong> · α máx: <strong>${info.max_void.toFixed(4)}</strong></div>` +
           `<div>DNBR mín: <strong>${info.min_dnbr ?? "—"}</strong> · F_ΔH: <strong>${info.f_delta_h_max.toFixed(3)}</strong> · ΔP: <strong>${info.delta_p_kPa.toFixed(2)} kPa</strong></div>` +
-          `<div>T_centro UO₂: <strong>${info.max_t_fuel_centerline_K.toFixed(1)} K</strong> · Aranha: <strong>${(info.spider_insertion * 100).toFixed(0)}%</strong> · Bloq.: <strong>${blkStr}</strong></div>`;
+          `<div>T_centro Comb.: <strong>${info.max_t_fuel_centerline_K.toFixed(1)} K</strong> · Aranha: <strong>${(info.spider_insertion * 100).toFixed(0)}%</strong> · Bloq.: <strong>${blkStr}</strong></div>`;
       }
     }
   }

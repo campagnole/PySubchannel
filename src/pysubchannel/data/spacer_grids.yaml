@@ -1,0 +1,452 @@
+# Banco de Dados Modular de Grades Espacadoras, Coeficientes de Arrasto e Correlacoes — PySubchannel
+# Todas as grandezas estao em unidades SI (m, m^2, graus, adimensional).
+#
+# Fontes primarias:
+#   - Santos, A. A. C. (2012), Tese de Doutorado PPGEM/UFMG & CDTN, Anexo A (pp. 178-180),
+#     Secoes 2.4, 3.1, 3.2, 4.1 e 4.2.
+#   - Chun, T. H., & Oh, D. S. (1998), A pressure drop model for spacer grids with and without
+#     flow mixing vanes, J. Nucl. Sci. Technol. 35(7), 508-510.
+#   - In, W. K., Oh, D. S., & Chun, T. H. (2002), Empirical and computational pressure drop
+#     correlations for PWR fuel spacer grids, Nucl. Technol. 139, 72-79.
+#   - Karoutas, Z., Gu, C. Y., & Scholin, B. (1995), 3-D flow analyses for design of nuclear
+#     fuel spacer, Proc. NURETH-7, Saratoga Springs, NY.
+#   - Yang, S. K., & Chung, M. K. (1996b), Spacer grid effects on turbulent flow in rod bundles,
+#     J. Korean Nucl. Soc. 28(1), 56-71.
+schema_version: 1
+
+# Coeficientes de arrasto Cd por componente — Tabela A.1 de Santos (2012, p. 179)
+drag_coefficients:
+  citation: "Chun & Oh (1998); In et al. (2002); Santos (2012), Tabela A.1, p. 179."
+  strap:
+    straight: 0.90     # Tira reta
+    rounded: 0.45      # Tira arredondada
+  spring:
+    horizontal: 0.45   # Mola horizontal
+    vertical: 1.20     # Mola vertical
+  dimple:
+    horizontal: 0.45   # Apoio horizontal
+    oval: 0.76         # Apoio oval
+  weld:
+    upstream: 1.17     # Solda a montante
+    downstream: 0.42   # Solda a jusante
+  mixing_vane:
+    as_chun_oh_1998: 1.17  # Aleta split-vane (Chun & Oh 1998 / Santos 2012 Eq. A.10)
+    as_in_2002_22deg: 0.72 # Aleta split-vane 22 deg (In et al. 2002)
+    none: 0.0
+
+# Parametros das correlacoes de perda de carga e mistura pos-grade
+correlations:
+  chun_oh_in:
+    citation: "Santos (2012), Anexo A, Eqs. (A.1)-(A.10), pp. 178-180."
+    re_l_crit: 30000.0
+    cf_lam_coeff: 1.328
+    cf_turb_coeff: 0.455
+    cf_turb_exp: 2.58
+    in_cd_a: 2.75
+    in_cd_b: 0.27
+    bundle_re_crit: 30000.0
+    bundle_lam_a: 0.316
+    bundle_lam_exp: -0.25
+    bundle_turb_a: 0.184
+    bundle_turb_exp: -0.20
+
+  yang_chung_1996b:
+    citation: "Yang & Chung (1996b), citado em Santos (2012), Sec. 2.4, Eq. (2.22), p. 42."
+    amplitude: 3.97558
+    decay_rate: 0.387
+    z_offset_dh: 0.57
+
+  secondary_flow_reference:
+    karoutas_1995_as:
+      citation: "Karoutas et al. (1995); Santos (2012), Sec. 4.1, Fig. 4.7 e Tabela IV.4."
+      sf0: 0.2182
+      decay_length_dh: 15.09
+      near_weight: 0.0
+      decay_length_near_dh: 15.09
+      regime: swirl_dominated
+    santos_2012_cdtn_asc:
+      citation: "Santos (2012), Sec. 4.2, Fig. 4.18, Fig. 4.21 e Tabela IV.9."
+      sf0: 0.240
+      decay_length_dh: 15.70
+      near_weight: 0.558
+      decay_length_near_dh: 1.16
+      decay_length_far_dh: 15.70
+      regime: crossflow_dominated
+
+# Modelos geometricos e hidraulicos de grades individuais (templates reutilizaveis)
+grid_templates:
+  westinghouse_17x17_nmv:
+    description: "Grade estrutural sem aletas (NMV) Westinghouse 17x17"
+    citation: "VERA/BEAVRS; Westinghouse 17x17 OFA/Vantage-5H"
+    grid_type: nmv
+    strap_height: 0.038
+    strap_thickness: 0.45e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.80
+    blockage_ratio: 0.21
+    eps_strap: 0.14
+    eps_spring: 0.06
+    eps_dimple: 0.02
+    eps_weld_up: 0.01
+    eps_weld_down: 0.01
+    eps_vane: 0.0
+    vane_pattern: none
+    vane_angle_deg: 0.0
+    vane_drag_type: none
+    delta_beta_mv: 0.004
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.019
+
+  westinghouse_17x17_mv:
+    description: "Grade estrutural com aletas misturadoras (MV) Westinghouse 17x17"
+    citation: "VERA/BEAVRS; Westinghouse 17x17 OFA/Vantage-5H"
+    grid_type: mv
+    strap_height: 0.042
+    strap_thickness: 0.45e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 1.05
+    blockage_ratio: 0.26
+    eps_strap: 0.14
+    eps_spring: 0.05
+    eps_dimple: 0.02
+    eps_weld_up: 0.01
+    eps_weld_down: 0.01
+    eps_vane: 0.07
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28.0
+    vane_drag_type: as_chun_oh_1998
+    delta_beta_mv: 0.020
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+
+  westinghouse_17x17_ifm:
+    description: "Grade misturadora intermediaria (IFM) Westinghouse 17x17"
+    citation: "VERA/BEAVRS; Westinghouse 17x17 IFM"
+    grid_type: ifm
+    strap_height: 0.025
+    strap_thickness: 0.35e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.65
+    blockage_ratio: 0.20
+    eps_strap: 0.10
+    eps_spring: 0.02
+    eps_dimple: 0.01
+    eps_weld_up: 0.0
+    eps_weld_down: 0.0
+    eps_vane: 0.07
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 30.0
+    vane_drag_type: as_chun_oh_1998
+    delta_beta_mv: 0.022
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.052
+
+  kwu_16x16_nmv:
+    description: "Grade estrutural sem aletas (NMV) Siemens/KWU 16x16-20 (Angra 2)"
+    citation: "Siemens/KWU Konvoi 16x16-20"
+    grid_type: nmv
+    strap_height: 0.040
+    strap_thickness: 0.45e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.75
+    blockage_ratio: 0.20
+    eps_strap: 0.14
+    eps_spring: 0.05
+    eps_dimple: 0.02
+    eps_weld_up: 0.01
+    eps_weld_down: 0.01
+    eps_vane: 0.0
+    vane_pattern: none
+    vane_angle_deg: 0.0
+    vane_drag_type: none
+    delta_beta_mv: 0.004
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.019
+
+  kwu_16x16_mv:
+    description: "Grade estrutural com aletas misturadoras (MV) Siemens/KWU 16x16-20 (Angra 2)"
+    citation: "Siemens/KWU Konvoi 16x16-20"
+    grid_type: mv
+    strap_height: 0.042
+    strap_thickness: 0.45e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 1.00
+    blockage_ratio: 0.25
+    eps_strap: 0.14
+    eps_spring: 0.05
+    eps_dimple: 0.02
+    eps_weld_up: 0.01
+    eps_weld_down: 0.01
+    eps_vane: 0.06
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 26.0
+    vane_drag_type: as_chun_oh_1998
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.036
+
+  psbt_b5_nmv:
+    description: "Grade sem aletas (NMV) OECD/NEA PSBT Feixe 5x5 B5"
+    citation: "OECD/NEA PSBT Benchmark Specification, Vol. 1 (2012)"
+    grid_type: nmv
+    strap_height: 0.035
+    strap_thickness: 0.42e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.70
+    blockage_ratio: 0.20
+    eps_strap: 0.14
+    eps_spring: 0.05
+    eps_dimple: 0.01
+    eps_weld_up: 0.0
+    eps_weld_down: 0.0
+    eps_vane: 0.0
+    vane_pattern: none
+    vane_angle_deg: 0.0
+    vane_drag_type: none
+    delta_beta_mv: 0.003
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.019
+
+  psbt_b5_mv:
+    description: "Grade com aletas misturadoras (MV) OECD/NEA PSBT Feixe 5x5 B5"
+    citation: "OECD/NEA PSBT Benchmark Specification, Vol. 1 (2012)"
+    grid_type: mv
+    strap_height: 0.040
+    strap_thickness: 0.42e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 1.00
+    blockage_ratio: 0.25
+    eps_strap: 0.14
+    eps_spring: 0.05
+    eps_dimple: 0.01
+    eps_weld_up: 0.0
+    eps_weld_down: 0.0
+    eps_vane: 0.06
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28.0
+    vane_drag_type: as_chun_oh_1998
+    delta_beta_mv: 0.015
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+
+  psbt_b5_simple:
+    description: "Grade de suporte simples (SS) OECD/NEA PSBT Feixe 5x5 B5"
+    citation: "OECD/NEA PSBT Benchmark Specification, Vol. 1 (2012)"
+    grid_type: simple
+    strap_height: 0.025
+    strap_thickness: 0.30e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.40
+    blockage_ratio: 0.14
+    eps_strap: 0.11
+    eps_spring: 0.01
+    eps_dimple: 0.0
+    eps_weld_up: 0.0
+    eps_weld_down: 0.0
+    eps_vane: 0.0
+    vane_pattern: none
+    vane_angle_deg: 0.0
+    vane_drag_type: none
+    delta_beta_mv: 0.0
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.0
+
+  uniform_mv_default:
+    description: "Grade misturadora generica para arranjos uniformes"
+    citation: "PySubchannel default MV reference"
+    grid_type: mv
+    strap_height: 0.040
+    strap_thickness: 0.45e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.90
+    blockage_ratio: 0.24
+    eps_strap: 0.14
+    eps_spring: 0.04
+    eps_dimple: 0.01
+    eps_weld_up: 0.0
+    eps_weld_down: 0.0
+    eps_vane: 0.06
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28.0
+    vane_drag_type: as_chun_oh_1998
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+
+  karoutas_1995_as:
+    description: "Grade aletada split-vane AS (sem corte, 25 deg) de Karoutas et al. (1995)"
+    citation: "Karoutas et al. (1995); Santos (2012), Secoes 3.2.1 e 4.1, Tabela III.14 e Anexo A."
+    grid_type: mv
+    loss_model: chun_oh_in
+    strap_height: 0.040
+    strap_thickness: 0.48e-3
+    strap_shape: straight
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.765
+    blockage_ratio: 0.1330
+    eps_strap: 0.1330
+    eps_spring: 0.0
+    eps_dimple: 0.0
+    eps_weld_up: 0.0
+    eps_weld_down: 0.0
+    eps_vane: 0.3051
+    vane_blade_area: 32.4e-6
+    vanes_per_subchannel: 2.0
+    vane_drag_type: as_chun_oh_1998
+    chun_oh_form_mode: component_sum
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 25.0
+    vane_force_strength: 0.2182
+    decay_length_vane_dh: 15.09
+    vane_decay_near_weight: 0.0
+    decay_length_vane_near_dh: 15.09
+    mixing_decay_model: yang_chung_1996
+    delta_beta_mv: 0.020
+    decay_length_mix_dh: 15.09
+    tdc: 0.038
+
+  santos_2012_cdtn_asc:
+    description: "Grade prototipo aletada split-vane com corte ASC (feixe 5x5 experimental CDTN — Santos 2012)"
+    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Secoes 3.1, 3.2.2, 4.2 e Anexo A."
+    grid_type: mv
+    loss_model: chun_oh_in
+    strap_height: 0.040
+    strap_thickness: 0.45e-3
+    strap_shape: straight
+    spring_shape: vertical
+    dimple_shape: oval
+    k_loss: 1.08
+    blockage_ratio: 0.255
+    eps_strap: 0.120
+    eps_spring: 0.060
+    eps_dimple: 0.045
+    eps_weld_up: 0.020
+    eps_weld_down: 0.020
+    eps_vane: 0.305
+    vane_drag_type: as_chun_oh_1998
+    chun_oh_form_mode: component_sum
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 25.0
+    vane_force_strength: 0.240
+    decay_length_vane_dh: 15.70
+    vane_decay_near_weight: 0.558
+    decay_length_vane_near_dh: 1.16
+    mixing_decay_model: yang_chung_1996
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 10.08
+    tdc: 0.038
+
+# Bancos axiais padrao de grades espaçadoras
+grid_banks:
+  westinghouse_17x17:
+    description: "Banco tipico Westinghouse 17x17 (2 NMV + 6 MV + 3 IFM)"
+    reference_height: 3.66
+    scale_with_height: true
+    entries:
+      - {template: westinghouse_17x17_nmv, z_center: 0.04}
+      - {template: westinghouse_17x17_mv,  z_center: 0.61}
+      - {template: westinghouse_17x17_mv,  z_center: 1.13}
+      - {template: westinghouse_17x17_mv,  z_center: 1.65}
+      - {template: westinghouse_17x17_ifm, z_center: 1.91}
+      - {template: westinghouse_17x17_mv,  z_center: 2.17}
+      - {template: westinghouse_17x17_ifm, z_center: 2.43}
+      - {template: westinghouse_17x17_mv,  z_center: 2.69}
+      - {template: westinghouse_17x17_ifm, z_center: 2.95}
+      - {template: westinghouse_17x17_mv,  z_center: 3.21}
+      - {template: westinghouse_17x17_nmv, z_center: 3.62}
+
+  westinghouse_17x17_no_ifm:
+    description: "Banco Westinghouse 17x17 sem IFMs (2 NMV + 6 MV)"
+    reference_height: 3.66
+    scale_with_height: true
+    entries:
+      - {template: westinghouse_17x17_nmv, z_center: 0.04}
+      - {template: westinghouse_17x17_mv,  z_center: 0.61}
+      - {template: westinghouse_17x17_mv,  z_center: 1.13}
+      - {template: westinghouse_17x17_mv,  z_center: 1.65}
+      - {template: westinghouse_17x17_mv,  z_center: 2.17}
+      - {template: westinghouse_17x17_mv,  z_center: 2.69}
+      - {template: westinghouse_17x17_mv,  z_center: 3.21}
+      - {template: westinghouse_17x17_nmv, z_center: 3.62}
+
+  kwu_16x16:
+    description: "Banco tipico Siemens/KWU 16x16-20 (Angra 2 / Konvoi: 2 NMV + 7 MV)"
+    reference_height: 3.90
+    scale_with_height: true
+    entries:
+      - {template: kwu_16x16_nmv, z_center: 0.06}
+      - {template: kwu_16x16_mv,  z_center: 0.55}
+      - {template: kwu_16x16_mv,  z_center: 1.08}
+      - {template: kwu_16x16_mv,  z_center: 1.61}
+      - {template: kwu_16x16_mv,  z_center: 2.14}
+      - {template: kwu_16x16_mv,  z_center: 2.67}
+      - {template: kwu_16x16_mv,  z_center: 3.20}
+      - {template: kwu_16x16_mv,  z_center: 3.55}
+      - {template: kwu_16x16_nmv, z_center: 3.84}
+
+  psbt_b5:
+    description: "17 grades reais OECD/NEA PSBT Fase I Exercicio 2 (Feixe 5x5 B5, H = 3.658 m)"
+    reference_height: 3.658
+    scale_with_height: false
+    entries:
+      - {template: psbt_b5_nmv,    z_center: 0.0025}
+      - {template: psbt_b5_simple, z_center: 0.237}
+      - {template: psbt_b5_mv,     z_center: 0.471}
+      - {template: psbt_b5_simple, z_center: 0.698}
+      - {template: psbt_b5_mv,     z_center: 0.925}
+      - {template: psbt_b5_simple, z_center: 1.151}
+      - {template: psbt_b5_mv,     z_center: 1.378}
+      - {template: psbt_b5_simple, z_center: 1.605}
+      - {template: psbt_b5_mv,     z_center: 1.832}
+      - {template: psbt_b5_simple, z_center: 2.059}
+      - {template: psbt_b5_mv,     z_center: 2.285}
+      - {template: psbt_b5_simple, z_center: 2.512}
+      - {template: psbt_b5_mv,     z_center: 2.739}
+      - {template: psbt_b5_simple, z_center: 2.993}
+      - {template: psbt_b5_mv,     z_center: 3.247}
+      - {template: psbt_b5_simple, z_center: 3.501}
+      - {template: psbt_b5_nmv,    z_center: 3.638}
+
+  uniform_mv:
+    description: "Banco uniforme parametrizavel de grades MV"
+    reference_height: 3.66
+    scale_with_height: true
+    uniform_template: uniform_mv_default
+    default_n_grids: 5
+
+  santos_2012_cdtn_5x5:
+    description: "Banco de 3 grades prototipo aletadas ASC do feixe 5x5 CDTN (Santos 2012, espacamento 0.523 m)"
+    reference_height: 1.850
+    scale_with_height: true
+    entries:
+      - {template: santos_2012_cdtn_asc, z_center: 0.250}
+      - {template: santos_2012_cdtn_asc, z_center: 0.773}
+      - {template: santos_2012_cdtn_asc, z_center: 1.296}

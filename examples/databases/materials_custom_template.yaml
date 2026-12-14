@@ -1,0 +1,115 @@
+# ==============================================================================
+# PySubchannel — Template de Banco Customizado de Materiais Sólidos
+# ==============================================================================
+# Como usar este template:
+#   1. Gere sua cópia:  pysubchannel init materials_db -o meus_materiais.yaml
+#   2. Edite ou adicione materiais em `materials:` e/ou presets em `fuel_rod_presets:`.
+#      Qualquer entrada definida aqui sobrescreve ou estende o banco padrão
+#      (`src/pysubchannel/data/materials.yaml`) sem modificar uma linha de Python!
+#   3. Aponte o arquivo no seu caso de simulação YAML:
+#        fuel:
+#          enabled: true
+#          materials_db: ./meus_materiais.yaml
+#          fuel_material: meu_uo2_gd_95td
+#          clad_material: meu_revestimento_cr
+#      Ou informe o caminho no menu "Opções Avançadas -> Materiais da Vareta" da GUI.
+#   4. Inspecione e valide via CLI:
+#        pysubchannel db materials --db-file meus_materiais.yaml
+#
+# Unidades OBRIGATÓRIAS (SI estrito):
+#   - Temperatura T: K
+#   - Condutividade térmica k(T): W/(m·K)
+#   - Densidade rho_ref: kg/m^3
+#   - Calor específico cp_ref: J/(kg·K)
+#   - Dilatação térmica linear alpha_linear: 1/K
+#   - Raios de vareta (r_fuel, r_clad_inner, r_clad_outer): m
+#   - Condutância de gap (h_gap): W/(m^2·K)
+#
+# Leis suportadas em `thermal_conductivity.law`:
+#   1. `fink_maxwell_eucken`: k_100(T) = 100/(a0 + a1*tau + a2*tau^2)
+#                                        + (b0/tau^b1)*exp(-b2/tau), tau = T*1e-3,
+#                             k(T) = k_100(T) * (1 - p) / (1 + beta * p)
+#   2. `polynomial`:          k(T) = sum_{j=0}^{m} coeffs[j] * T^j  (até grau 5)
+#   3. `tabulated`:           interpolação linear por partes em (t_k, k_w_mk)
+#   4. `constant`:            k(T) = k
+# ==============================================================================
+schema_version: 1
+
+materials:
+  # Exemplo 1 — Lei Fink + Maxwell-Eucken (ex.: UO2 dopado com Gd2O3 ou alta queima)
+  meu_uo2_gd_95td:
+    category: fuel
+    display_name: "UO2 + 4% Gd2O3 (95% TD — Exemplo Customizado)"
+    citation: "Exemplo didático baseado em Fink (2000) + correção de gadolínia IAEA-TECDOC-1496."
+    density_ref: 10280.0          # kg/m^3
+    cp_ref: 305.0                 # J/(kg·K)
+    alpha_linear: 1.02e-5         # 1/K
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0                # K (limite inferior de truncamento seguro)
+      t_max: 3000.0               # K (limite superior de truncamento seguro)
+      a0: 11.20                   # Termo de impureza/fonons aumentado pela Gd2O3
+      a1: 18.20
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.05              # 5% de porosidade (95% TD)
+      porosity_beta: 0.5          # Fator geométrico de poro Maxwell-Eucken
+
+  # Exemplo 2 — Lei Polinomial (ex.: combustível cerâmico ATF UN)
+  meu_un_atf:
+    category: fuel
+    display_name: "UN Nitreto de Urânio (ATF — Exemplo Polinomial)"
+    citation: "Exemplo didático — Hayes et al. (1990), J. Nucl. Mater. 171."
+    density_ref: 13600.0
+    cp_ref: 230.0
+    alpha_linear: 9.0e-6
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 2400.0
+      coeffs: [10.2, 1.15e-2, -2.10e-6]   # c0 + c1*T + c2*T^2 [W/(m·K)]
+
+  # Exemplo 3 — Lei Tabulada (ex.: revestimento Zircaloy revestido com Cr / ATF)
+  meu_revestimento_cr:
+    category: cladding
+    display_name: "Zr-Cr Revestido (ATF — Exemplo Tabulado)"
+    citation: "Exemplo didático de tabela k(T) experimental em unidades SI."
+    density_ref: 6620.0
+    cp_ref: 335.0
+    alpha_linear: 5.8e-6
+    thermal_conductivity:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1600.0
+      t_k:    [300.0, 500.0, 700.0, 900.0, 1200.0, 1600.0]
+      k_w_mk: [13.5,  15.8,  18.1,  20.6,  24.5,   29.0]
+
+  # Exemplo 4 — Lei Constante (ex.: material de verificação analítica)
+  meu_solido_constante:
+    category: structural
+    display_name: "Sólido Condutividade Constante (Teste)"
+    citation: "Material sintético para verificação analítica 1D."
+    density_ref: 7800.0
+    cp_ref: 480.0
+    alpha_linear: 1.2e-5
+    thermal_conductivity:
+      law: constant
+      t_min: 250.0
+      t_max: 2000.0
+      k: 20.0
+
+# Presets opcionais de geometria e materiais de vareta combustível (tudo em SI)
+fuel_rod_presets:
+  minha_vareta_atf_17x17:
+    description: "Vareta 17x17 com combustível UN e revestimento Zr-Cr"
+    citation: "Exemplo customizado PySubchannel"
+    r_fuel: 4.095e-3              # m (4.095 mm)
+    r_clad_inner: 4.180e-3        # m (4.180 mm)
+    r_clad_outer: 4.750e-3        # m (4.750 mm)
+    h_gap: 11000.0                # W/(m^2·K)
+    fuel_material: meu_un_atf
+    clad_material: meu_revestimento_cr
+    n_fuel_rings: 10
+    n_clad_rings: 3

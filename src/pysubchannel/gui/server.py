@@ -17,6 +17,7 @@ from pysubchannel.gui.service import (
     DEFAULT_HETEROGENEOUS_TYPES_YAML,
     SimulationRequest,
     SimulationService,
+    get_databases_catalog,
     get_guide_tube_arrangements_catalog,
     get_optimization_variables_catalog,
     get_presets_catalog,
@@ -116,6 +117,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     "dakota_available": is_dakota_available(),
                     "presets": get_presets_catalog(),
                     "yaml_presets": get_yaml_presets_catalog(),
+                    "databases": get_databases_catalog(),
                     "default_heterogeneous_types_yaml": DEFAULT_HETEROGENEOUS_TYPES_YAML,
                     "default_heterogeneous_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
                     "guide_tube_arrangements": get_guide_tube_arrangements_catalog(),
@@ -123,6 +125,10 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     "optimization_variables": get_optimization_variables_catalog(),
                 },
             )
+            return
+
+        if path == "/api/databases":
+            self._send_json(HTTPStatus.OK, get_databases_catalog())
             return
 
         if path == "/api/yaml/presets":

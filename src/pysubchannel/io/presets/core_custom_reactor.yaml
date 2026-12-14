@@ -145,7 +145,7 @@ spacer_grids:
     - z_center: 0.12 m
       strap_height: 36 mm
       grid_type: nmv
-      loss_model: direct            # direct | rehme | detailed_geometric
+      loss_model: direct            # direct | rehme | detailed_geometric | chun_oh_in
       k_loss: 0.75
       blockage_ratio: 0.20
       vane_pattern: none
@@ -243,16 +243,19 @@ fluid:
 # ------------------------------------------------------------------------------
 fuel:
   enabled: true
+  # Materiais modulares do banco `materials.yaml` (ou `materials_db: ./meus_materiais.yaml`):
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
   # Raios consistentes com rod_diameter = 9.60 mm (r_clad_outer = 4.80 mm):
-  #   • Espessura do revestimento Zry-4 = 4.80 - 4.21 = 0.59 mm
-  #   • Folga radial (gap de hélio)     = 4.21 - 4.12 = 0.09 mm (90 um)
+  #   • Espessura do revestimento = 4.80 - 4.21 = 0.59 mm
+  #   • Folga radial (gap de hélio) = 4.21 - 4.12 = 0.09 mm (90 um)
   r_fuel: 4.12 mm
   r_clad_inner: 4.21 mm
   r_clad_outer: 4.80 mm
   h_gap: 10000 W/(m^2*K)
   n_fuel_rings: 8
   n_clad_rings: 3
-  constant_k: false                 # false = k(T) não-linear Fink (UO2) + MATPRO (Zry-4)
+  constant_k: false                 # false = k(T) não-linear via banco `materials.yaml`
 
 # ------------------------------------------------------------------------------
 # 6. CONFIGURAÇÃO DO SOLVER SIMPLE E FECHAMENTOS BIFÁSICOS

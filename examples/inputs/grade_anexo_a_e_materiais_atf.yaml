@@ -1,0 +1,38 @@
+# ==============================================================================
+# Exemplo Didático: Grade Espaçadora Anexo A (Santos 2012) + Combustível ATF
+# ==============================================================================
+# Execução direta:
+#   pysubchannel run examples/inputs/grade_anexo_a_e_materiais_atf.yaml
+#
+# Este exemplo herda o preset oficial `grade_detalhada_materiais`, executa com
+# tabela termodinâmica analítica (zero dependências externas) e demonstra:
+#   • Perda de carga mecanística Chun-Oh / In / Santos (2012, Anexo A)
+#   • Mistura turbulenta pós-grade Yang & Chung (1996b) + decaimento 2 escalas
+#   • Materiais ATF do banco YAML `materials.yaml` (U3Si2 + FeCrAl)
+# ==============================================================================
+preset: grade_detalhada_materiais
+
+case:
+  name: exemplo_grade_anexo_a_atf
+  description: "Feixe 5x5 com grades Anexo A (Santos 2012), decaimento Yang-Chung e vareta ATF (U3Si2 + FeCrAl)"
+
+geometry:
+  n_z: 16
+
+fluid:
+  source: analytic
+
+fuel:
+  enabled: true
+  fuel_material: u3si2
+  clad_material: fecral
+  n_fuel_rings: 8
+  n_clad_rings: 2
+
+outputs:
+  directory: results/exemplo_grade_anexo_a_atf
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  print_summary: true

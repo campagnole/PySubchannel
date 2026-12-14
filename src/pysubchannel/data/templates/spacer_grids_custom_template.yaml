@@ -1,0 +1,139 @@
+# ==============================================================================
+# PySubchannel — Template de Banco Customizado de Grades Espaçadoras
+# ==============================================================================
+# Como usar este template:
+#   1. Gere sua cópia:  pysubchannel init grids_db -o minhas_grades.yaml
+#   2. Edite coeficientes de arrasto (`drag_coefficients`), templates individuais
+#      (`grid_templates`) e/ou bancos axiais completos (`grid_banks`).
+#      Tudo definido aqui é mesclado sobre `src/pysubchannel/data/spacer_grids.yaml`
+#      sem modificar o código-fonte!
+#   3. Aponte o arquivo no seu caso YAML de simulação:
+#        spacer_grids:
+#          grids_db: ./minhas_grades.yaml
+#          preset: meu_banco_5_grades
+#          loss_model: chun_oh_in
+#      Ou em cada item:
+#        spacer_grids:
+#          grids_db: ./minhas_grades.yaml
+#          items:
+#            - z_center: 0.75 m
+#              template: minha_grade_aletada_asc
+#      Ou informe o caminho no menu "Opções Avançadas -> Grade Espaçadora" da GUI.
+#   4. Inspecione via CLI:
+#        pysubchannel db grids --db-file minhas_grades.yaml
+#
+# Modelo mecanístico de perda de carga (Santos 2012, Anexo A, Eqs. A.1–A.10):
+#   K_grid = K_forma + K_atrito_tira + K_aleta + K_atrito_vareta
+#   - K_forma = [sum(Cd_i * eps_i)] / (1 - eps_total)^2  (component_sum)
+#               ou C_d0(Re) * eps_total / (1 - eps_total)^2  (in_reynolds)
+#   - K_aleta = Cd_aleta * (A_aleta * sin(theta)) / A_0  (ou via eps_vane)
+#   - Espessura real da tira `strap_thickness` [m] e altura `strap_height` [m]
+#     calculam a área molhada da tira e o atrito de camada limite C_f(Re_l).
+#   - Decaimento pós-grade de mistura/escoamento secundário:
+#       `mixing_decay_model`: exponential | yang_chung_1996
+#       Duas escalas (Santos 2012, Fig. 4.18): `vane_decay_near_weight` +
+#       `decay_length_vane_near_dh` (campo próximo) e `decay_length_vane_dh` (longe).
+#
+# Todas as grandezas neste banco de dados estão estritamente em unidades SI
+# (m, m^2, graus, adimensional).
+# ==============================================================================
+schema_version: 1
+
+# Sobrescritas opcionais na Tabela A.1 de coeficientes de arrasto C_d (Santos 2012, p. 179)
+drag_coefficients:
+  citation: "Tabela A.1 (Chun & Oh 1998; In et al. 2002; Santos 2012, p. 179) — customizável"
+  strap:
+    straight: 0.90        # Tira com bordo reto
+    rounded: 0.45         # Tira com bordo arredondado
+  spring:
+    horizontal: 0.45      # Mola horizontal
+    vertical: 1.20        # Mola vertical
+  dimple:
+    horizontal: 0.45      # Apoio (dimple) horizontal
+    oval: 0.76            # Apoio (dimple) oval
+  weld:
+    upstream: 1.17        # Ponto de solda a montante
+    downstream: 0.42      # Ponto de solda a jusante
+  mixing_vane:
+    as_chun_oh_1998: 1.17 # Aleta split-vane (Chun & Oh 1998 / Santos 2012 Eq. A.10)
+    as_in_2002_22deg: 0.72
+    none: 0.0
+
+# Templates reutilizáveis de grades individuais
+grid_templates:
+  minha_grade_aletada_asc:
+    description: "Grade aletada split-vane customizada (baseada no Anexo A de Santos 2012)"
+    citation: "Projeto customizado a partir de Santos (2012), Anexo A e Sec. 4.2"
+    grid_type: mv
+    loss_model: chun_oh_in            # direct | rehme | detailed_geometric | chun_oh_in
+    strap_height: 0.040               # Altura axial da tira H_g [m] (40 mm)
+    strap_thickness: 0.45e-3          # Espessura real da tira t_s [m] (0.45 mm)
+    strap_shape: straight             # straight | rounded
+    spring_shape: vertical            # horizontal | vertical
+    dimple_shape: oval                # horizontal | oval
+    k_loss: 1.05                      # Referência fallback se loss_model == direct
+    blockage_ratio: 0.25              # Referência Rehme/YHL (soma efetiva usada em chun_oh_in)
+    # Razões de área projetada por componente (A_proj,i / A_0):
+    eps_strap: 0.120                  # Tiras (straps)
+    eps_spring: 0.055                 # Molas (springs)
+    eps_dimple: 0.045                 # Apoios (dimples)
+    eps_weld_up: 0.015                # Soldas a montante
+    eps_weld_down: 0.015              # Soldas a jusante
+    eps_vane: 0.280                   # Razão de área projetada das aletas (se vane_blade_area omitido)
+    # Alternativa exata por lâmina (descomente se tiver área real de 1 aleta em m^2):
+    # vane_blade_area: 32.4e-6
+    # vanes_per_subchannel: 2.0
+    vane_drag_type: as_chun_oh_1998   # as_chun_oh_1998 | as_in_2002_22deg | none
+    chun_oh_form_mode: component_sum  # component_sum (Eq. A.2) | in_reynolds (Eq. A.3)
+    # Aletas misturadoras e decaimento pós-grade (Santos 2012 / Yang & Chung 1996b):
+    vane_pattern: checkerboard_swirl  # none | checkerboard_swirl | uniform_x | uniform_y
+    vane_angle_deg: 26.0              # Ângulo de deflexão das aletas [graus]
+    vane_force_strength: 0.230        # Intensidade inicial SF_0 = v_lat / u_ax na saída da grade
+    mixing_decay_model: yang_chung_1996  # exponential | yang_chung_1996
+    delta_beta_mv: 0.019              # Incremento de mistura turbulenta Δβ na saída da grade
+    decay_length_mix_dh: 11.0         # Comprimento de decaimento turbulento [D_h]
+    decay_length_vane_dh: 15.5        # Comprimento de decaimento do escoamento secundário (longe) [D_h]
+    vane_decay_near_weight: 0.50      # Fração de decaimento rápido de campo próximo [0..1]
+    decay_length_vane_near_dh: 1.25   # Comprimento de decaimento rápido (campo próximo) [D_h]
+    tdc: 0.038                        # Thermal Diffusion Coefficient para CHF W-3 (Tong)
+
+  minha_grade_estrutural_nmv:
+    description: "Grade estrutural de extremidade sem aletas com bordas arredondadas"
+    citation: "Projeto customizado PySubchannel"
+    grid_type: nmv
+    loss_model: chun_oh_in
+    strap_height: 0.038               # 38 mm
+    strap_thickness: 0.48e-3          # 0.48 mm
+    strap_shape: rounded              # Bordo arredondado -> Cd_strap = 0.45 (Tabela A.1)
+    spring_shape: horizontal
+    dimple_shape: horizontal
+    k_loss: 0.72
+    blockage_ratio: 0.20
+    eps_strap: 0.130
+    eps_spring: 0.045
+    eps_dimple: 0.020
+    eps_weld_up: 0.005
+    eps_weld_down: 0.005
+    eps_vane: 0.0
+    vane_drag_type: none
+    chun_oh_form_mode: component_sum
+    vane_pattern: none
+    vane_angle_deg: 0.0
+    mixing_decay_model: exponential
+    delta_beta_mv: 0.004
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.019
+
+# Bancos axiais reutilizáveis (elevações z_center em metros na altura de referência)
+grid_banks:
+  meu_banco_5_grades:
+    description: "Banco de 5 grades (2 NMV extremidade + 3 ASC aletadas internas)"
+    reference_height: 3.66
+    scale_with_height: true
+    entries:
+      - {template: minha_grade_estrutural_nmv, z_center: 0.08}
+      - {template: minha_grade_aletada_asc,    z_center: 0.95}
+      - {template: minha_grade_aletada_asc,    z_center: 1.83}
+      - {template: minha_grade_aletada_asc,    z_center: 2.71}
+      - {template: minha_grade_estrutural_nmv, z_center: 3.58}
