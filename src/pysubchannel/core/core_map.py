@@ -10,11 +10,15 @@ from numpy.typing import NDArray
 
 from pysubchannel.closures.nozzles import blockage_loss_coefficient, spider_proximity_factor
 from pysubchannel.core.builders import PWRAssembly
+from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr
 from pysubchannel.core.grids import (
+    LocalAxialBlockageSpec,
     SpacerGridSpec,
     build_grid_aligned_z_nodes,
+    build_heterogeneous_grid_aligned_z_nodes,
     compile_core_spacer_grids,
+    compile_heterogeneous_core_spacer_grids,
 )
 from pysubchannel.core.properties import interp_bilinear
 from pysubchannel.core.state import FluidTable2D, SubchannelState
@@ -298,6 +302,225 @@ class CoreBypassSpec:
             raise ValueError("CoreBypassSpec.gamma_heating_fraction deve estar em [0, 0.2).")
 
 
+def circle_rect_area_and_arc(
+    cx: float,
+    cy: float,
+    r: float,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> tuple[float, float]:
+    """Calcula analiticamente `(area_intersecao, arco_intersecao)` entre círculo e retângulo.
+
+    Usado para calcular exatamente a área obstruída e o perímetro molhado/aquecido de pinos
+    com *bowing* lateral `(dx, dy)` em subcanais retangulares, garantindo conservação exata
+    `sum(area) == pi * r^2` e `sum(arc) == 2 * pi * r` à precisão de máquina (`< 1e-15`).
+    """
+    if r <= 0.0 or x1 <= x0 or y1 <= y0:
+        return 0.0, 0.0
+    if cx + r <= x0 or cx - r >= x1 or cy + r <= y0 or cy - r >= y1:
+        return 0.0, 0.0
+
+    a = x0 - cx
+    b = x1 - cx
+    c = y0 - cy
+    d = y1 - cy
+    r2 = r * r
+
+    # 1. Área exata via antiderivada analítica F(x) = 0.5 * (x*sqrt(r^2-x^2) + r^2*asin(x/r))
+    xl = max(a, -r)
+    xr = min(b, r)
+    area = 0.0
+    if xr > xl:
+        x_pts: list[float] = [xl, xr]
+        for yv in (c, d):
+            if abs(yv) < r:
+                x_cut = math.sqrt(max(0.0, r2 - yv * yv))
+                if xl + 1.0e-15 < -x_cut < xr - 1.0e-15:
+                    x_pts.append(-x_cut)
+                if xl + 1.0e-15 < x_cut < xr - 1.0e-15:
+                    x_pts.append(x_cut)
+        x_pts.sort()
+
+        def _int_sqrt(xv: float) -> float:
+            ratio = max(-1.0, min(1.0, xv / r))
+            return 0.5 * (xv * math.sqrt(max(0.0, r2 - xv * xv)) + r2 * math.asin(ratio))
+
+        for k in range(len(x_pts) - 1):
+            u = x_pts[k]
+            v = x_pts[k + 1]
+            if v - u <= 1.0e-15:
+                continue
+            xm = 0.5 * (u + v)
+            ym = math.sqrt(max(0.0, r2 - xm * xm))
+            top_m = min(d, ym)
+            bot_m = max(c, -ym)
+            if top_m <= bot_m:
+                continue
+            if d <= ym:
+                int_top = d * (v - u)
+            else:
+                int_top = _int_sqrt(v) - _int_sqrt(u)
+            if c >= -ym:
+                int_bot = c * (v - u)
+            else:
+                int_bot = -(_int_sqrt(v) - _int_sqrt(u))
+            area += max(0.0, int_top - int_bot)
+
+    # 2. Comprimento de arco exato via particionamento angular nos cruzamentos com as 4 bordas
+    two_pi = 2.0 * math.pi
+    angles: list[float] = [0.0, two_pi]
+    for xv in (a, b):
+        if abs(xv) < r:
+            th = math.acos(max(-1.0, min(1.0, xv / r)))
+            angles.append(th)
+            angles.append(two_pi - th)
+    for yv in (c, d):
+        if abs(yv) < r:
+            th = math.asin(max(-1.0, min(1.0, yv / r)))
+            angles.append(th % two_pi)
+            angles.append((math.pi - th) % two_pi)
+    angles.sort()
+
+    arc = 0.0
+    tol_b = 1.0e-12 * max(1.0, r)
+    for k in range(len(angles) - 1):
+        t0 = angles[k]
+        t1 = angles[k + 1]
+        if t1 - t0 <= 1.0e-14:
+            continue
+        tm = 0.5 * (t0 + t1)
+        px = r * math.cos(tm)
+        py = r * math.sin(tm)
+        if (a - tol_b <= px <= b + tol_b) and (c - tol_b <= py <= d + tol_b):
+            arc += r * (t1 - t0)
+
+    return max(0.0, area), max(0.0, arc)
+
+
+@dataclass(frozen=True)
+class CoreAssemblyTypeSpec:
+    """Especificação de um tipo distinto de elemento combustível no núcleo heterogêneo (v0.3.2).
+
+    Permite combinar elementos de fornecedores/projetos diferentes (LTAs, núcleos mistos) ou
+    estudar combustíveis anômalos com dilatação/swelling de varetas, envergamento lateral
+    (bowing), grades espaçadoras distintas, bocais distintos, bloqueios axiais localizados
+    e propriedades radiais 1D de vareta próprias dentro do mesmo núcleo.
+    """
+
+    name: str
+    assembly: PWRAssembly
+    description: str = ""
+    # None -> herda grades padrão do núcleo; () -> sem grades neste tipo
+    spacer_grids: tuple[SpacerGridSpec, ...] | None = None
+    local_blockages: tuple[LocalAxialBlockageSpec, ...] = ()
+    # Bocais base específicos deste tipo (None -> herda do núcleo)
+    lower_nozzle_k: float | None = None
+    lower_nozzle_blockage: float | None = None
+    upper_nozzle_k: float | None = None
+    upper_nozzle_blockage: float | None = None
+    # Deformações locais por pino (ry, rx): diâmetro [m] e bowing (dx, dy) [m]
+    rod_diameter_overrides: tuple[tuple[tuple[int, int], float], ...] = ()
+    rod_bowing_offsets: tuple[tuple[tuple[int, int], tuple[float, float]], ...] = ()
+    # Condução 1D específica deste tipo (None -> herda FuelRodSpec padrão da sessão)
+    fuel_spec: FuelRodSpec | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name or not self.name.strip():
+            raise ValueError("CoreAssemblyTypeSpec.name deve ser uma string não vazia.")
+        if self.lower_nozzle_k is not None and (
+            not math.isfinite(self.lower_nozzle_k) or self.lower_nozzle_k < 0.0
+        ):
+            raise ValueError(f"lower_nozzle_k deve ser >= 0, recebido {self.lower_nozzle_k}.")
+        if self.upper_nozzle_k is not None and (
+            not math.isfinite(self.upper_nozzle_k) or self.upper_nozzle_k < 0.0
+        ):
+            raise ValueError(f"upper_nozzle_k deve ser >= 0, recebido {self.upper_nozzle_k}.")
+        if self.lower_nozzle_blockage is not None and not (0.0 <= self.lower_nozzle_blockage <= 1.0):
+            raise ValueError(
+                f"lower_nozzle_blockage deve estar em [0, 1], recebido {self.lower_nozzle_blockage}."
+            )
+        if self.upper_nozzle_blockage is not None and not (0.0 <= self.upper_nozzle_blockage <= 1.0):
+            raise ValueError(
+                f"upper_nozzle_blockage deve estar em [0, 1], recebido {self.upper_nozzle_blockage}."
+            )
+        n_r = self.assembly.n_rods
+        for (ry, rx), d_val in self.rod_diameter_overrides:
+            if not (0 <= ry < n_r and 0 <= rx < n_r):
+                raise ValueError(
+                    f"rod_diameter_overrides posição ({ry}, {rx}) fora de [0, {n_r - 1}] "
+                    f"no tipo '{self.name}'."
+                )
+            if not math.isfinite(d_val) or d_val <= 0.0:
+                raise ValueError(
+                    f"Diâmetro inválido em rod_diameter_overrides[({ry}, {rx})]: {d_val}."
+                )
+        for (ry, rx), (dx, dy) in self.rod_bowing_offsets:
+            if not (0 <= ry < n_r and 0 <= rx < n_r):
+                raise ValueError(
+                    f"rod_bowing_offsets posição ({ry}, {rx}) fora de [0, {n_r - 1}] "
+                    f"no tipo '{self.name}'."
+                )
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                raise ValueError(
+                    f"Deslocamento bowing inválido em ({ry}, {rx}): ({dx}, {dy})."
+                )
+        n_sub = n_r + 1
+        for b_idx, blk in enumerate(self.local_blockages):
+            for sy, sx in blk.subchannels:
+                if not (0 <= sy < n_sub and 0 <= sx < n_sub):
+                    raise ValueError(
+                        f"Bloqueio axial #{b_idx} do tipo '{self.name}' referencia subcanal "
+                        f"({sy}, {sx}) fora de [0, {n_sub - 1}]."
+                    )
+
+    @classmethod
+    def create(
+        cls,
+        name: str,
+        assembly: PWRAssembly,
+        *,
+        description: str = "",
+        spacer_grids: Sequence[SpacerGridSpec] | None = None,
+        local_blockages: Sequence[LocalAxialBlockageSpec] | None = None,
+        lower_nozzle_k: float | None = None,
+        lower_nozzle_blockage: float | None = None,
+        upper_nozzle_k: float | None = None,
+        upper_nozzle_blockage: float | None = None,
+        rod_diameter_overrides: Mapping[tuple[int, int], float] | None = None,
+        rod_bowing_offsets: Mapping[tuple[int, int], tuple[float, float]] | None = None,
+        fuel_spec: FuelRodSpec | None = None,
+    ) -> CoreAssemblyTypeSpec:
+        """Construtor ergonômico aceitando dicionários Python para overrides de pinos."""
+        d_ovr = tuple(
+            sorted(
+                ((int(k[0]), int(k[1])), float(v))
+                for k, v in (rod_diameter_overrides or {}).items()
+            )
+        )
+        b_ovr = tuple(
+            sorted(
+                ((int(k[0]), int(k[1])), (float(v[0]), float(v[1])))
+                for k, v in (rod_bowing_offsets or {}).items()
+            )
+        )
+        return cls(
+            name=name.strip(),
+            assembly=assembly,
+            description=description,
+            spacer_grids=tuple(spacer_grids) if spacer_grids is not None else None,
+            local_blockages=tuple(local_blockages) if local_blockages is not None else (),
+            lower_nozzle_k=lower_nozzle_k,
+            lower_nozzle_blockage=lower_nozzle_blockage,
+            upper_nozzle_k=upper_nozzle_k,
+            upper_nozzle_blockage=upper_nozzle_blockage,
+            rod_diameter_overrides=d_ovr,
+            rod_bowing_offsets=b_ovr,
+            fuel_spec=fuel_spec,
+        )
+
+
 @dataclass(frozen=True)
 class RodTopology:
     """Topologia SoA arbitrária vareta <-> subcanais para condução radial 1D e mapeamento."""
@@ -311,6 +534,8 @@ class RodTopology:
     rod_xy: NDArray[np.float64]           # (n_rods_tot, 2) [m]
     rod_local_ij: NDArray[np.int32]       # (n_rods_tot, 2) — (ry, rx) ou (-1, -1) em coarse
     rod_is_coarse: NDArray[np.bool_]      # (n_rods_tot,)
+    rod_diameter: NDArray[np.float64] | None = None          # (n_rods_tot,) [m] (v0.3.2)
+    rod_has_diameter_override: NDArray[np.bool_] | None = None  # (n_rods_tot,) (v0.3.2)
 
     @property
     def n_rods(self) -> int:
@@ -333,6 +558,8 @@ class AssemblySlotInfo:
     local_grid_channel_ids: tuple[tuple[int, ...], ...]  # (ny_local, nx_local) -> ch_id global
     n_fuel_rods_equiv: float
     spider_insertion: float
+    assembly_type: str = "default"
+    assembly_type_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -358,6 +585,8 @@ class AssemblySummary:
     spider_insertion: float
     has_inlet_blockage: bool
     has_outlet_blockage: bool
+    assembly_type: str = "default"
+    has_axial_blockage: bool = False
 
 
 @dataclass(frozen=True)
@@ -388,6 +617,88 @@ class CoreModel:
     lower_nozzle: LowerNozzleSpec | None
     upper_nozzle: UpperNozzleSpec | None
     _slot_by_coord: dict[tuple[int, int], int] = field(default_factory=dict, repr=False)
+    # Metadados de heterogeneidade por tipo de elemento (v0.3.2)
+    assembly_type_names: tuple[str, ...] = ("default",)
+    channel_assembly_type_id: NDArray[np.int32] | None = None
+    type_fuel_specs: tuple[FuelRodSpec | None, ...] = (None,)
+    slot_has_axial_blockage: tuple[bool, ...] = ()
+    is_heterogeneous: bool = False
+
+    def resolve_rod_fuel_arrays(
+        self, default_spec: FuelRodSpec
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
+        """Resolve arrays SoA contíguos `(r_fuel, r_clad_inner, r_clad_outer, h_gap)` por vareta.
+
+        Preserva equivalência bit-a-bit com `default_spec` em núcleos homogêneos sem overrides.
+        """
+        topo = self.rod_topology
+        n_rods = topo.n_rods
+        r_fuel = np.full(n_rods, default_spec.r_fuel, dtype=np.float64)
+        r_ci = np.full(n_rods, default_spec.r_clad_inner, dtype=np.float64)
+        r_co = np.full(n_rods, default_spec.r_clad_outer, dtype=np.float64)
+        h_gap = np.full(n_rods, default_spec.h_gap, dtype=np.float64)
+
+        has_custom_specs = any(fs is not None for fs in self.type_fuel_specs)
+        has_diam_ovr = (
+            topo.rod_has_diameter_override is not None
+            and bool(np.any(topo.rod_has_diameter_override))
+        )
+        if not self.is_heterogeneous and not has_custom_specs and not has_diam_ovr:
+            return r_fuel, r_ci, r_co, h_gap
+
+        rod_assy = topo.rod_assembly_idx
+        rod_gt = topo.rod_is_guide_tube
+        rod_d = topo.rod_diameter
+        rod_d_ovr = topo.rod_has_diameter_override
+
+        for r in range(n_rods):
+            if rod_gt[r]:
+                continue
+            s_idx = int(rod_assy[r])
+            if s_idx < 0 or s_idx >= len(self.assembly_slots):
+                continue
+            slot = self.assembly_slots[s_idx]
+            t_id = slot.assembly_type_id
+            explicit_fs = (
+                self.type_fuel_specs[t_id]
+                if 0 <= t_id < len(self.type_fuel_specs)
+                else None
+            )
+            fs = explicit_fs if explicit_fs is not None else default_spec
+            rf_v = fs.r_fuel
+            rci_v = fs.r_clad_inner
+            rco_v = fs.r_clad_outer
+            hg_v = fs.h_gap
+
+            is_pin_ovr = bool(rod_d_ovr[r]) if rod_d_ovr is not None else False
+            if rod_d is not None and (is_pin_ovr or (explicit_fs is None and t_id > 0)):
+                rco_target = 0.5 * float(rod_d[r])
+                if abs(rco_target - rco_v) > 1.0e-7 and rco_target > 1.0e-5:
+                    if is_pin_ovr and rco_target > rco_v:
+                        # Ballooning/swelling: pastilha mantém r_fuel, revestimento desloca para fora
+                        t_clad = max(rco_v - rci_v, 1.0e-5)
+                        rci_new = max(rf_v + 1.0e-5, rco_target - t_clad)
+                        if rci_new < rco_target - 1.0e-6:
+                            rci_v = rci_new
+                            rco_v = rco_target
+                    else:
+                        # Vareta de projeto com diâmetro diferente sem fuel_spec explícito: escala proporcional
+                        sc = rco_target / rco_v
+                        rf_v *= sc
+                        rci_v *= sc
+                        rco_v = rco_target
+
+            r_fuel[r] = rf_v
+            r_ci[r] = rci_v
+            r_co[r] = rco_v
+            h_gap[r] = hg_v
+
+        return r_fuel, r_ci, r_co, h_gap
 
     @property
     def n_assemblies(self) -> int:
@@ -810,6 +1121,12 @@ class CoreModel:
                 )
             )
 
+            has_ax_blk = (
+                bool(self.slot_has_axial_blockage[slot.slot_index])
+                if slot.slot_index < len(self.slot_has_axial_blockage)
+                else False
+            )
+
             summaries.append(
                 AssemblySummary(
                     slot_index=slot.slot_index,
@@ -831,6 +1148,8 @@ class CoreModel:
                     spider_insertion=slot.spider_insertion,
                     has_inlet_blockage=has_in_blk,
                     has_outlet_blockage=has_out_blk,
+                    assembly_type=slot.assembly_type,
+                    has_axial_blockage=has_ax_blk,
                 )
             )
         return summaries
@@ -868,6 +1187,7 @@ class CoreModel:
             "ay": ay,
             "ax": ax,
             "fidelity": slot.fidelity,
+            "assembly_type": slot.assembly_type,
             "ny": ny,
             "nx": nx,
             "channel_ids": ch_grid.tolist(),
@@ -915,6 +1235,262 @@ class _CellRec:
     outlet_eps: float = 0.0
     coarse_group_hint: int = 0
     local_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
+    # Metadados de heterogeneidade por tipo de elemento (v0.3.2)
+    assembly_type_id: int = 0
+    type_area_contrib: dict[int, float] = field(default_factory=dict)
+    slot_orig_cells: dict[int, tuple[int, int]] = field(default_factory=dict)
+
+
+@dataclass
+class _CompiledAssemblyType:
+    """Pré-computação geométrica local `[0, P_assy] x [0, P_assy]` de um tipo de elemento."""
+
+    type_id: int
+    spec: CoreAssemblyTypeSpec
+    n_rods: int
+    n_side: int
+    pin_p: float
+    w_edge: float
+    local_edges: NDArray[np.float64]
+    gt_mask: NDArray[np.bool_]
+    pin_radii: NDArray[np.float64]
+    pin_has_diam_ovr: NDArray[np.bool_]
+    pin_x_loc: NDArray[np.float64]
+    pin_y_loc: NDArray[np.float64]
+    has_bowing: bool
+    base_cell_area: NDArray[np.float64]
+    base_cell_pw_rod: NDArray[np.float64]
+    base_cell_ph: NDArray[np.float64]
+    base_cell_has_gt: NDArray[np.bool_]
+    base_cell_fuel_equiv: NDArray[np.float64]
+    pin_cell_weights: dict[tuple[int, int], list[tuple[int, int, float]]]
+    coarse_free_frac: float
+    spacer_grids: tuple[SpacerGridSpec, ...]
+    local_blockages: tuple[LocalAxialBlockageSpec, ...]
+
+
+def _compile_assembly_type(
+    type_id: int,
+    spec: CoreAssemblyTypeSpec,
+    p_assy: float,
+    default_spacer_grids: tuple[SpacerGridSpec, ...],
+) -> _CompiledAssemblyType:
+    """Pré-computa subcanais base, bowing exato e verificações de folga de um tipo de elemento."""
+    assy = spec.assembly
+    n_rods = assy.n_rods
+    pin_p = assy.pitch
+    g_inter = p_assy - n_rods * pin_p
+    if g_inter < -1.0e-12:
+        raise ValueError(
+            f"Tipo de elemento '{spec.name}' tem n_rods*pitch = {n_rods * pin_p * 1e3:.3f} mm "
+            f"> assembly_pitch = {p_assy * 1e3:.3f} mm."
+        )
+    w_edge = 0.5 * pin_p + 0.5 * max(0.0, g_inter)
+    n_side = n_rods + 1
+    local_widths = np.full(n_side, pin_p, dtype=np.float64)
+    local_widths[0] = w_edge
+    local_widths[-1] = w_edge
+    local_edges = np.zeros(n_side + 1, dtype=np.float64)
+    local_edges[1:] = np.cumsum(local_widths)
+
+    gt_mask = assy.guide_tube_mask()
+    r_rod = 0.5 * assy.rod_diameter
+    r_gt = 0.5 * assy.effective_guide_tube_diameter
+    pin_radii = np.where(gt_mask, r_gt, r_rod).astype(np.float64)
+    pin_has_diam_ovr = np.zeros((n_rods, n_rods), dtype=np.bool_)
+
+    for (ry, rx), d_ovr in spec.rod_diameter_overrides:
+        pin_radii[ry, rx] = 0.5 * d_ovr
+        pin_has_diam_ovr[ry, rx] = True
+
+    pin_x_loc = np.empty((n_rods, n_rods), dtype=np.float64)
+    pin_y_loc = np.empty((n_rods, n_rods), dtype=np.float64)
+    for ry in range(n_rods):
+        y_nom = w_edge + ry * pin_p
+        for rx in range(n_rods):
+            pin_x_loc[ry, rx] = w_edge + rx * pin_p
+            pin_y_loc[ry, rx] = y_nom
+
+    has_bowing = False
+    for (ry, rx), (dx, dy) in spec.rod_bowing_offsets:
+        if abs(dx) > 1.0e-12 or abs(dy) > 1.0e-12:
+            has_bowing = True
+            pin_x_loc[ry, rx] += dx
+            pin_y_loc[ry, rx] += dy
+
+    # Guarda física estrita: nenhum pino pode colidir com vizinho nem com a borda do elemento
+    min_clear = 1.0e-5
+    for ry in range(n_rods):
+        for rx in range(n_rods):
+            px = float(pin_x_loc[ry, rx])
+            py = float(pin_y_loc[ry, rx])
+            rp = float(pin_radii[ry, rx])
+            if (
+                px - rp < min_clear
+                or p_assy - (px + rp) < min_clear
+                or py - rp < min_clear
+                or p_assy - (py + rp) < min_clear
+            ):
+                raise ValueError(
+                    f"Pino ({ry}, {rx}) do tipo '{spec.name}' ultrapassa ou toca a fronteira "
+                    f"do elemento após dilatação/bowing (centro=({px * 1e3:.3f}, {py * 1e3:.3f}) mm, "
+                    f"R={rp * 1e3:.3f} mm, P_assy={p_assy * 1e3:.3f} mm)."
+                )
+            for dry, drx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+                ny, nx = ry + dry, rx + drx
+                if 0 <= ny < n_rods and 0 <= nx < n_rods:
+                    dist = math.hypot(
+                        float(pin_x_loc[ny, nx]) - px,
+                        float(pin_y_loc[ny, nx]) - py,
+                    )
+                    clearance = dist - (rp + float(pin_radii[ny, nx]))
+                    if clearance < min_clear:
+                        raise ValueError(
+                            f"Colisão/interpenetração entre pinos ({ry}, {rx}) e ({ny}, {nx}) no tipo "
+                            f"'{spec.name}' após dilatação/bowing: folga = {clearance * 1e3:.4f} mm "
+                            f"(mínimo permitido = 0.0100 mm)."
+                        )
+
+    base_cell_area = np.empty((n_side, n_side), dtype=np.float64)
+    base_cell_pw_rod = np.zeros((n_side, n_side), dtype=np.float64)
+    base_cell_ph = np.zeros((n_side, n_side), dtype=np.float64)
+    base_cell_has_gt = np.zeros((n_side, n_side), dtype=np.bool_)
+    base_cell_fuel_equiv = np.zeros((n_side, n_side), dtype=np.float64)
+    pin_cell_weights: dict[tuple[int, int], list[tuple[int, int, float]]] = {}
+
+    if not has_bowing:
+        quarter_pi = 0.25 * math.pi
+        half_pi = 0.5 * math.pi
+        for iy in range(n_side):
+            ry_cands = [ry for ry in (iy - 1, iy) if 0 <= ry < n_rods]
+            for ix in range(n_side):
+                rx_cands = [rx for rx in (ix - 1, ix) if 0 <= rx < n_rods]
+                s_area = 0.0
+                s_pw = 0.0
+                s_ph = 0.0
+                has_gt = False
+                n_f_eq = 0.0
+                for ry in ry_cands:
+                    for rx in rx_cands:
+                        rp = float(pin_radii[ry, rx])
+                        s_area += quarter_pi * rp * rp
+                        pq = half_pi * rp
+                        s_pw += pq
+                        if gt_mask[ry, rx]:
+                            has_gt = True
+                        else:
+                            s_ph += pq
+                            n_f_eq += 0.25
+                a_c = float(local_widths[ix] * local_widths[iy]) - s_area
+                if a_c <= 0.0:
+                    raise ValueError(
+                        f"Área não positiva no subcanal base ({iy}, {ix}) do tipo '{spec.name}'."
+                    )
+                base_cell_area[iy, ix] = a_c
+                base_cell_pw_rod[iy, ix] = s_pw
+                base_cell_ph[iy, ix] = s_ph
+                base_cell_has_gt[iy, ix] = has_gt
+                base_cell_fuel_equiv[iy, ix] = n_f_eq
+        for ry in range(n_rods):
+            for rx in range(n_rods):
+                pin_cell_weights[(ry, rx)] = [
+                    (ry, rx, 0.25),
+                    (ry, rx + 1, 0.25),
+                    (ry + 1, rx, 0.25),
+                    (ry + 1, rx + 1, 0.25),
+                ]
+    else:
+        for iy in range(n_side):
+            for ix in range(n_side):
+                base_cell_area[iy, ix] = float(local_widths[ix] * local_widths[iy])
+
+        two_pi = 2.0 * math.pi
+        for ry in range(n_rods):
+            for rx in range(n_rods):
+                px = float(pin_x_loc[ry, rx])
+                py = float(pin_y_loc[ry, rx])
+                rp = float(pin_radii[ry, rx])
+                is_gt_pin = bool(gt_mask[ry, rx])
+                circ = two_pi * rp
+                # Identifica todas as células (iy, ix) intersectadas pelo círculo deslocado
+                iy_lo = max(0, int(np.searchsorted(local_edges, py - rp, side="right")) - 1)
+                iy_hi = min(n_side - 1, int(np.searchsorted(local_edges, py + rp, side="left")))
+                ix_lo = max(0, int(np.searchsorted(local_edges, px - rp, side="right")) - 1)
+                ix_hi = min(n_side - 1, int(np.searchsorted(local_edges, px + rp, side="left")))
+
+                raw_w: list[tuple[int, int, float]] = []
+                w_sum = 0.0
+                for iy in range(iy_lo, iy_hi + 1):
+                    by0 = float(local_edges[iy])
+                    by1 = float(local_edges[iy + 1])
+                    for ix in range(ix_lo, ix_hi + 1):
+                        bx0 = float(local_edges[ix])
+                        bx1 = float(local_edges[ix + 1])
+                        a_int, arc_int = circle_rect_area_and_arc(px, py, rp, bx0, by0, bx1, by1)
+                        if a_int <= 0.0 and arc_int <= 0.0:
+                            continue
+                        base_cell_area[iy, ix] -= a_int
+                        base_cell_pw_rod[iy, ix] += arc_int
+                        if is_gt_pin:
+                            base_cell_has_gt[iy, ix] = True
+                        else:
+                            base_cell_ph[iy, ix] += arc_int
+                            frac_arc = arc_int / circ
+                            base_cell_fuel_equiv[iy, ix] += frac_arc
+                        if arc_int > 1.0e-12:
+                            raw_w.append((iy, ix, arc_int))
+                            w_sum += arc_int
+                if w_sum > 0.0:
+                    pin_cell_weights[(ry, rx)] = [
+                        (iy, ix, wv / w_sum) for iy, ix, wv in raw_w
+                    ]
+                else:
+                    pin_cell_weights[(ry, rx)] = [
+                        (ry, rx, 0.25),
+                        (ry, rx + 1, 0.25),
+                        (ry + 1, rx, 0.25),
+                        (ry + 1, rx + 1, 0.25),
+                    ]
+
+        if np.any(base_cell_area <= 0.0):
+            bad = np.argwhere(base_cell_area <= 0.0)[0]
+            raise ValueError(
+                f"Área não positiva no subcanal base ({int(bad[0])}, {int(bad[1])}) do tipo "
+                f"'{spec.name}' após dilatação/bowing."
+            )
+
+    d_avg = float(np.mean(2.0 * pin_radii))
+    coarse_free_frac = max(0.10, (pin_p - d_avg) / pin_p)
+    resolved_grids = (
+        spec.spacer_grids
+        if spec.spacer_grids is not None
+        else (tuple(assy.spacer_grids) if assy.spacer_grids else default_spacer_grids)
+    )
+
+    return _CompiledAssemblyType(
+        type_id=type_id,
+        spec=spec,
+        n_rods=n_rods,
+        n_side=n_side,
+        pin_p=pin_p,
+        w_edge=w_edge,
+        local_edges=local_edges,
+        gt_mask=gt_mask,
+        pin_radii=pin_radii,
+        pin_has_diam_ovr=pin_has_diam_ovr,
+        pin_x_loc=pin_x_loc,
+        pin_y_loc=pin_y_loc,
+        has_bowing=has_bowing,
+        base_cell_area=base_cell_area,
+        base_cell_pw_rod=base_cell_pw_rod,
+        base_cell_ph=base_cell_ph,
+        base_cell_has_gt=base_cell_has_gt,
+        base_cell_fuel_equiv=base_cell_fuel_equiv,
+        pin_cell_weights=pin_cell_weights,
+        coarse_free_frac=coarse_free_frac,
+        spacer_grids=resolved_grids,
+        local_blockages=spec.local_blockages,
+    )
 
 
 def _clip_box_to_quadrant(
@@ -960,6 +1536,8 @@ class ReactorCoreBuilder:
         spacer_grids: Sequence[SpacerGridSpec] | None = None,
         decay_superposition: str = "max",
         compute_divfree_swirl: bool = False,
+        assembly_types: Mapping[str, CoreAssemblyTypeSpec] | Sequence[CoreAssemblyTypeSpec] | None = None,
+        assembly_type_map: Sequence[Sequence[str | None]] | Mapping[tuple[int, int], str] | None = None,
     ) -> None:
         mask = np.asarray(core_mask, dtype=np.bool_)
         if mask.ndim != 2 or mask.shape[0] < 1 or mask.shape[1] < 1:
@@ -1019,6 +1597,76 @@ class ReactorCoreBuilder:
                     raise ValueError(f"Fidelidade inválida em {(ay, ax)}: '{fid}'.")
                 self.assembly_fidelities[(int(ay), int(ax))] = fk
 
+        # Catálogo opcional de tipos distintos de elementos combustíveis (v0.3.2)
+        self.assembly_types: dict[str, CoreAssemblyTypeSpec] = {}
+        if assembly_types is not None:
+            if isinstance(assembly_types, Mapping):
+                for tname, tspec in assembly_types.items():
+                    key_t = str(tname).strip()
+                    if not key_t:
+                        raise ValueError("Nome de tipo em `assembly_types` não pode ser vazio.")
+                    self.assembly_types[key_t] = tspec
+            else:
+                for tspec in assembly_types:
+                    self.assembly_types[tspec.name.strip()] = tspec
+
+        for tname, tspec in self.assembly_types.items():
+            if abs(tspec.assembly.height - assembly.height) > 1.0e-6:
+                raise ValueError(
+                    f"Tipo de elemento '{tname}' tem height={tspec.assembly.height:.4f} m, "
+                    f"diferente da altura ativa do núcleo ({assembly.height:.4f} m)."
+                )
+            if tspec.assembly.n_rods * tspec.assembly.pitch > self.assembly_pitch + 1.0e-12:
+                raise ValueError(
+                    f"Tipo de elemento '{tname}' tem n_rods*pitch = "
+                    f"{tspec.assembly.n_rods * tspec.assembly.pitch * 1e3:.3f} mm > "
+                    f"assembly_pitch ({self.assembly_pitch * 1e3:.3f} mm)."
+                )
+
+        self.assembly_type_map: dict[tuple[int, int], str] = {}
+        valid_type_keys = {"default"} | set(self.assembly_types.keys())
+        n_ay_m, n_ax_m = mask.shape
+        if assembly_type_map is not None:
+            if isinstance(assembly_type_map, Mapping):
+                for (ay, ax), tname in assembly_type_map.items():
+                    if tname is None:
+                        continue
+                    tk = str(tname).strip()
+                    if not tk or tk == ".":
+                        continue
+                    if tk not in valid_type_keys:
+                        raise ValueError(
+                            f"Tipo de elemento desconhecido '{tk}' em {(ay, ax)}. "
+                            f"Tipos disponíveis: {sorted(valid_type_keys)}."
+                        )
+                    self.assembly_type_map[(int(ay), int(ax))] = tk
+            else:
+                if len(assembly_type_map) != n_ay_m:
+                    raise ValueError(
+                        f"assembly_type_map deve ter {n_ay_m} linhas (mesmo shape de core_mask), "
+                        f"recebido {len(assembly_type_map)}."
+                    )
+                for ay, row in enumerate(assembly_type_map):
+                    if len(row) != n_ax_m:
+                        raise ValueError(
+                            f"Linha {ay} de assembly_type_map deve ter {n_ax_m} colunas, "
+                            f"recebido {len(row)}."
+                        )
+                    for ax, cell_val in enumerate(row):
+                        if cell_val is None:
+                            continue
+                        tk = str(cell_val).strip()
+                        if not tk or tk == ".":
+                            continue
+                        if not mask[ay, ax]:
+                            continue
+                        if tk not in valid_type_keys:
+                            raise ValueError(
+                                f"Tipo de elemento desconhecido '{tk}' em ({ay}, {ax}). "
+                                f"Tipos disponíveis: {sorted(valid_type_keys)}."
+                            )
+                        self.assembly_type_map[(ay, ax)] = tk
+
     @classmethod
     def beavrs_17x17(
         cls,
@@ -1034,6 +1682,8 @@ class ReactorCoreBuilder:
         upper_nozzle: UpperNozzleSpec | None = None,
         spacer_grids: Sequence[SpacerGridSpec] | None = None,
         include_baffle_wall_friction: bool = True,
+        assembly_types: Mapping[str, CoreAssemblyTypeSpec] | Sequence[CoreAssemblyTypeSpec] | None = None,
+        assembly_type_map: Sequence[Sequence[str | None]] | Mapping[tuple[int, int], str] | None = None,
     ) -> ReactorCoreBuilder:
         """Preset de referência Westinghouse 17x17 VERA/BEAVRS (193 elementos, P_assy=215.036 mm)."""
         assy = PWRAssembly.westinghouse_17x17(
@@ -1060,6 +1710,8 @@ class ReactorCoreBuilder:
             lower_nozzle=lower_nozzle,
             upper_nozzle=upper_nozzle,
             spacer_grids=spacer_grids,
+            assembly_types=assembly_types,
+            assembly_type_map=assembly_type_map,
         )
 
     @classmethod
@@ -1078,6 +1730,8 @@ class ReactorCoreBuilder:
         lower_nozzle: LowerNozzleSpec | None = None,
         upper_nozzle: UpperNozzleSpec | None = None,
         spacer_grids: Sequence[SpacerGridSpec] | None = None,
+        assembly_types: Mapping[str, CoreAssemblyTypeSpec] | Sequence[CoreAssemblyTypeSpec] | None = None,
+        assembly_type_map: Sequence[Sequence[str | None]] | Mapping[tuple[int, int], str] | None = None,
     ) -> ReactorCoreBuilder:
         """Constrói um mini-núcleo quadrado N x N elementos (ex.: 2x2 ou 3x3 VERA Prob. 4)."""
         if n_assemblies_side < 1:
@@ -1098,21 +1752,16 @@ class ReactorCoreBuilder:
             lower_nozzle=lower_nozzle,
             upper_nozzle=upper_nozzle,
             spacer_grids=spacer_grids,
+            assembly_types=assembly_types,
+            assembly_type_map=assembly_type_map,
         )
 
     def build(self) -> CoreModel:
-        """Compila a especificação multi-escala em um `CoreModel` com `SubchannelGeometry` SoA."""
+        """Compila a especificação multi-escala (homogênea ou heterogênea) em `CoreModel` SoA."""
         tol = 1.0e-9
         assy = self.assembly
-        n_rods = assy.n_rods
         pin_p = assy.pitch
-        r_rod = 0.5 * assy.rod_diameter
-        r_gt = 0.5 * assy.effective_guide_tube_diameter
-        gt_mask = assy.guide_tube_mask()
-        pin_radii = np.where(gt_mask, r_gt, r_rod).astype(np.float64)
         p_assy = self.assembly_pitch
-        g_inter = p_assy - n_rods * pin_p
-        w_edge = 0.5 * pin_p + 0.5 * g_inter
 
         n_ay, n_ax = self.core_mask.shape
         quarter = self.symmetry == "quarter"
@@ -1132,56 +1781,7 @@ class ReactorCoreBuilder:
         un_sub_blk = dict(un.subchannel_blockage) if un else {}
         spider = un.spider if un else None
 
-        # Pré-computa grades locais do elemento (1 elemento completo)
-        n_side = n_rods + 1
-        local_widths = np.full(n_side, pin_p, dtype=np.float64)
-        local_widths[0] = w_edge
-        local_widths[-1] = w_edge
-        local_edges = np.zeros(n_side + 1, dtype=np.float64)
-        local_edges[1:] = np.cumsum(local_widths)
-
-        quarter_pi = 0.25 * math.pi
-        half_pi = 0.5 * math.pi
-
-        # Pré-computa propriedades das (n_side x n_side) células base de 1 elemento completo
-        base_cell_area = np.empty((n_side, n_side), dtype=np.float64)
-        base_cell_pw_rod = np.empty((n_side, n_side), dtype=np.float64)
-        base_cell_ph = np.empty((n_side, n_side), dtype=np.float64)
-        base_cell_has_gt = np.zeros((n_side, n_side), dtype=np.bool_)
-        base_cell_fuel_equiv = np.zeros((n_side, n_side), dtype=np.float64)
-
-        for iy in range(n_side):
-            ry_cands = [ry for ry in (iy - 1, iy) if 0 <= ry < n_rods]
-            for ix in range(n_side):
-                rx_cands = [rx for rx in (ix - 1, ix) if 0 <= rx < n_rods]
-                s_area = 0.0
-                s_pw = 0.0
-                s_ph = 0.0
-                has_gt = False
-                n_f_eq = 0.0
-                for ry in ry_cands:
-                    for rx in rx_cands:
-                        rp = float(pin_radii[ry, rx])
-                        s_area += quarter_pi * rp * rp
-                        pq = half_pi * rp
-                        s_pw += pq
-                        if gt_mask[ry, rx]:
-                            has_gt = True
-                        else:
-                            s_ph += pq
-                            n_f_eq += 0.25
-                a_c = float(local_widths[ix] * local_widths[iy]) - s_area
-                if a_c <= 0.0:
-                    raise ValueError(
-                        f"Área não positiva no subcanal base ({iy}, {ix}) do elemento."
-                    )
-                base_cell_area[iy, ix] = a_c
-                base_cell_pw_rod[iy, ix] = s_pw
-                base_cell_ph[iy, ix] = s_ph
-                base_cell_has_gt[iy, ix] = has_gt
-                base_cell_fuel_equiv[iy, ix] = n_f_eq
-
-        # 1. Identifica os elementos ativos no domínio (full ou quarter)
+        # 1. Identifica os elementos ativos no domínio (full ou quarter) e seus tipos
         active_coords: list[tuple[int, int]] = []
         active_fid: dict[tuple[int, int], str] = {}
         for ay in range(n_ay):
@@ -1202,27 +1802,80 @@ class ReactorCoreBuilder:
         if not active_coords:
             raise ValueError("Nenhum elemento combustível ativo encontrado no setor selecionado.")
 
+        # 1b. Compila catálogo ativo de tipos de elementos combustíveis (tipo 0 = 'default')
+        default_type_spec = self.assembly_types.get(
+            "default",
+            CoreAssemblyTypeSpec(
+                name="default",
+                assembly=self.assembly,
+                spacer_grids=self.spacer_grids,
+            ),
+        )
+        type_name_to_id: dict[str, int] = {"default": 0}
+        ordered_specs: list[CoreAssemblyTypeSpec] = [default_type_spec]
+        slot_type_id_list: list[int] = []
+        slot_type_name_list: list[str] = []
+
+        for ay, ax in active_coords:
+            t_name = self.assembly_type_map.get((ay, ax), "default")
+            if t_name not in type_name_to_id:
+                type_name_to_id[t_name] = len(ordered_specs)
+                ordered_specs.append(self.assembly_types[t_name])
+            slot_type_id_list.append(type_name_to_id[t_name])
+            slot_type_name_list.append(t_name)
+
+        compiled_types: list[_CompiledAssemblyType] = [
+            _compile_assembly_type(tid, spec_t, p_assy, self.spacer_grids)
+            for tid, spec_t in enumerate(ordered_specs)
+        ]
+        n_types = len(compiled_types)
+        has_any_local_blk = any(len(ct.local_blockages) > 0 for ct in compiled_types)
+        is_heterogeneous = (
+            n_types > 1
+            or compiled_types[0].has_bowing
+            or bool(np.any(compiled_types[0].pin_has_diam_ovr))
+            or has_any_local_blk
+            or compiled_types[0].spec.lower_nozzle_k is not None
+            or compiled_types[0].spec.lower_nozzle_blockage is not None
+            or compiled_types[0].spec.upper_nozzle_k is not None
+            or compiled_types[0].spec.upper_nozzle_blockage is not None
+            or compiled_types[0].spec.fuel_spec is not None
+        )
+
         # 2. Gera lista inicial de células (antes da fusão shared_boundary) e registra varetas
         cells: list[_CellRec] = []
-        # Mapa (ay, ax, iy_loc, ix_loc) -> índice atual em `cells`
         local_cell_map: dict[tuple[int, int, int, int], int] = {}
         slot_bounds_list: list[tuple[float, float, float, float]] = []
+        slot_full_origins: list[tuple[float, float]] = []
         slot_area_frac_list: list[float] = []
         slot_ny_nx_list: list[tuple[int, int]] = []
         slot_fuel_equiv_list: list[float] = []
         slot_spider_ins_list: list[float] = []
         slot_local_cell_grid_raw: list[list[list[int]]] = []
+        slot_sub_raw_by_orig_list: list[dict[tuple[int, int], int]] = []
+        # Para bloqueios axiais em modos coarse: (raw_cid, { (iy_fine, ix_fine): area_overlap })
+        slot_coarse_overlaps_list: list[list[tuple[int, dict[tuple[int, int], float], float]]] = []
 
-        # Armazena registros temporários de varetas (antes de resolver índices finais pós-fusão)
-        # (slot_idx, rod_x, rod_y, ry_loc, rx_loc, is_gt, is_coarse, power_scale, [(raw_cell_id, w), ...])
+        # (slot_idx, rod_x, rod_y, ry_loc, rx_loc, is_gt, is_coarse, power_scale, rod_diam, has_d_ovr, [(raw_c, w)])
         raw_rods: list[
-            tuple[int, float, float, int, int, bool, bool, float, list[tuple[int, float]]]
+            tuple[
+                int,
+                float,
+                float,
+                int,
+                int,
+                bool,
+                bool,
+                float,
+                float,
+                bool,
+                list[tuple[int, float]],
+            ]
         ] = []
 
-        # Armazena todas as posições físicas de pinos para subtração exata em gaps
-        # (x_pin, y_pin, r_pin) em elementos pin_by_pin
-        pin_centers_x: dict[int, list[tuple[float, float]]] = {}  # snapped x -> [(y, r)]
-        pin_centers_y: dict[int, list[tuple[float, float]]] = {}  # snapped y -> [(x, r)]
+        # Posições físicas de pinos para subtração exata em gaps: snapped x_nom -> [(y_actual, dx_perp, r)]
+        pin_centers_x: dict[int, list[tuple[float, float, float]]] = {}
+        pin_centers_y: dict[int, list[tuple[float, float, float]]] = {}
 
         def _snap(val: float) -> int:
             return int(round(val * 1.0e7))
@@ -1231,10 +1884,24 @@ class ReactorCoreBuilder:
 
         for s_idx, (ay, ax) in enumerate(active_coords):
             fid = active_fid[(ay, ax)]
+            t_id = slot_type_id_list[s_idx]
+            ctype = compiled_types[t_id]
+            n_rods_t = ctype.n_rods
+            n_side_t = ctype.n_side
+            local_edges_t = ctype.local_edges
+            base_cell_area_t = ctype.base_cell_area
+            base_cell_pw_rod_t = ctype.base_cell_pw_rod
+            base_cell_ph_t = ctype.base_cell_ph
+            base_cell_has_gt_t = ctype.base_cell_has_gt
+            base_cell_fuel_equiv_t = ctype.base_cell_fuel_equiv
+            gt_mask_t = ctype.gt_mask
+            pin_radii_t = ctype.pin_radii
+
             ax_x0_full = (ax - 0.5 * n_ax) * p_assy
             ay_y0_full = (ay - 0.5 * n_ay) * p_assy
             ax_x1_full = ax_x0_full + p_assy
             ay_y1_full = ay_y0_full + p_assy
+            slot_full_origins.append((ax_x0_full, ay_y0_full))
 
             if quarter:
                 clipped_a = _clip_box_to_quadrant(ax_x0_full, ay_y0_full, ax_x1_full, ay_y1_full)
@@ -1250,7 +1917,6 @@ class ReactorCoreBuilder:
             sp_ins = spider.insertion_for(ay, ax) if spider is not None else 0.0
             slot_spider_ins_list.append(sp_ins)
 
-            # Verifica quais faces externas do elemento tocam o baffle (parede sem vizinho e sem simetria)
             has_left_nb = (ax - 1 >= 0) and bool(self.core_mask[ay, ax - 1])
             has_right_nb = (ax + 1 < n_ax) and bool(self.core_mask[ay, ax + 1])
             has_bot_nb = (ay - 1 >= 0) and bool(self.core_mask[ay - 1, ax])
@@ -1267,18 +1933,16 @@ class ReactorCoreBuilder:
             a_out_blk = un_assy_blk.get((ay, ax), 0.0)
 
             if fid == "pin_by_pin":
-                # Particiona o elemento fino em até 2x2 blocos grossos (se n_rods > 6) para o 2-level PCG
-                n_cg_side = 2 if n_rods > 6 else 1
+                n_cg_side = 2 if n_rods_t > 6 else 1
                 base_cg = next_coarse_group
                 next_coarse_group += n_cg_side * n_cg_side
                 xc_slot = 0.5 * (sx0 + sx1)
                 yc_slot = 0.5 * (sy0 + sy1)
 
-                # Seleciona faixas (iy, ix) que intersectam o domínio (full ou quarter)
                 kept_iy: list[tuple[int, float, float, float, float]] = []
-                for iy in range(n_side):
-                    cy0_orig = ay_y0_full + float(local_edges[iy])
-                    cy1 = ay_y0_full + float(local_edges[iy + 1])
+                for iy in range(n_side_t):
+                    cy0_orig = ay_y0_full + float(local_edges_t[iy])
+                    cy1 = ay_y0_full + float(local_edges_t[iy + 1])
                     if quarter:
                         if cy1 <= tol:
                             continue
@@ -1289,9 +1953,9 @@ class ReactorCoreBuilder:
                         kept_iy.append((iy, cy0_orig, cy1, 1.0, cy0_orig))
 
                 kept_ix: list[tuple[int, float, float, float, float]] = []
-                for ix in range(n_side):
-                    cx0_orig = ax_x0_full + float(local_edges[ix])
-                    cx1 = ax_x0_full + float(local_edges[ix + 1])
+                for ix in range(n_side_t):
+                    cx0_orig = ax_x0_full + float(local_edges_t[ix])
+                    cx1 = ax_x0_full + float(local_edges_t[ix + 1])
                     if quarter:
                         if cx1 <= tol:
                             continue
@@ -1311,10 +1975,10 @@ class ReactorCoreBuilder:
 
                 for loc_y, (iy, cy0, cy1, fy, cy0_phys) in enumerate(kept_iy):
                     is_bot_cell = iy == 0
-                    is_top_cell = iy == n_side - 1
+                    is_top_cell = iy == n_side_t - 1
                     for loc_x, (ix, cx0, cx1, fx, cx0_phys) in enumerate(kept_ix):
                         is_left_cell = ix == 0
-                        is_right_cell = ix == n_side - 1
+                        is_right_cell = ix == n_side_t - 1
                         ff = fx * fy
 
                         wall_p = 0.0
@@ -1340,7 +2004,7 @@ class ReactorCoreBuilder:
                         if spider is not None and spider.spatial_mode.strip().lower() == "uniform":
                             sp_w = 1.0
                         else:
-                            sp_w = 1.0 if bool(base_cell_has_gt[iy, ix]) else 0.0
+                            sp_w = 1.0 if bool(base_cell_has_gt_t[iy, ix]) else 0.0
 
                         cg_x = 1 if (n_cg_side == 2 and 0.5 * (cx0 + cx1) >= xc_slot) else 0
                         cg_y = 1 if (n_cg_side == 2 and 0.5 * (cy0 + cy1) >= yc_slot) else 0
@@ -1350,6 +2014,7 @@ class ReactorCoreBuilder:
                         sub_out_k = un_sub_k.get((ay, ax, iy, ix), 0.0)
                         sub_out_blk = un_sub_blk.get((ay, ax, iy, ix), 0.0)
 
+                        cell_area_v = float(base_cell_area_t[iy, ix]) * ff
                         cid = len(cells)
                         cells.append(
                             _CellRec(
@@ -1357,9 +2022,9 @@ class ReactorCoreBuilder:
                                 y0=cy0,
                                 x1=cx1,
                                 y1=cy1,
-                                area=float(base_cell_area[iy, ix]) * ff,
-                                wetted_perim=float(base_cell_pw_rod[iy, ix]) * ff + wall_p,
-                                heated_perim=float(base_cell_ph[iy, ix]) * ff,
+                                area=cell_area_v,
+                                wetted_perim=float(base_cell_pw_rod_t[iy, ix]) * ff + wall_p,
+                                heated_perim=float(base_cell_ph_t[iy, ix]) * ff,
                                 slot_index=s_idx,
                                 ay=ay,
                                 ax=ax,
@@ -1376,42 +2041,48 @@ class ReactorCoreBuilder:
                                 outlet_eps=a_out_blk + sub_out_blk,
                                 coarse_group_hint=base_cg + cg_y * n_cg_side + cg_x,
                                 local_keys=[(ay, ax, loc_y, loc_x)],
+                                assembly_type_id=t_id,
+                                type_area_contrib={t_id: cell_area_v},
+                                slot_orig_cells={s_idx: (iy, ix)},
                             )
                         )
                         grid_raw[loc_y][loc_x] = cid
                         local_cell_map[(ay, ax, loc_y, loc_x)] = cid
                         sub_raw_by_orig[(iy, ix)] = cid
-                        fuel_eq_slot += float(base_cell_fuel_equiv[iy, ix]) * ff
+                        fuel_eq_slot += float(base_cell_fuel_equiv_t[iy, ix]) * ff
 
                 slot_fuel_equiv_list.append(fuel_eq_slot)
                 slot_local_cell_grid_raw.append(grid_raw)
+                slot_sub_raw_by_orig_list.append(sub_raw_by_orig)
+                slot_coarse_overlaps_list.append([])
 
                 # Registra varetas reais (e tubos guias) dentro do domínio deste elemento
-                for ry in range(n_rods):
-                    py = ay_y0_full + w_edge + ry * pin_p
-                    if quarter and py < -tol:
-                        continue
-                    sym_fy = 0.5 if (quarter and abs(py) <= tol) else 1.0
-                    for rx in range(n_rods):
-                        px = ax_x0_full + w_edge + rx * pin_p
-                        if quarter and px < -tol:
+                for ry in range(n_rods_t):
+                    py_nom = ay_y0_full + ctype.w_edge + ry * ctype.pin_p
+                    for rx in range(n_rods_t):
+                        px_nom = ax_x0_full + ctype.w_edge + rx * ctype.pin_p
+                        px = ax_x0_full + float(ctype.pin_x_loc[ry, rx])
+                        py = ay_y0_full + float(ctype.pin_y_loc[ry, rx])
+                        if quarter and (py_nom < -tol or px_nom < -tol):
                             continue
-                        sym_fx = 0.5 if (quarter and abs(px) <= tol) else 1.0
-                        rp = float(pin_radii[ry, rx])
+                        sym_fy = 0.5 if (quarter and abs(py_nom) <= tol) else 1.0
+                        sym_fx = 0.5 if (quarter and abs(px_nom) <= tol) else 1.0
+                        rp = float(pin_radii_t[ry, rx])
 
-                        pin_centers_x.setdefault(_snap(px), []).append((py, rp))
-                        pin_centers_y.setdefault(_snap(py), []).append((px, rp))
+                        pin_centers_x.setdefault(_snap(px_nom), []).append((py, px - px_nom, rp))
+                        pin_centers_y.setdefault(_snap(py_nom), []).append((px, py - py_nom, rp))
 
                         adj: list[tuple[int, float]] = []
-                        for dy_i in (0, 1):
-                            for dx_i in (0, 1):
-                                c_raw = sub_raw_by_orig.get((ry + dy_i, rx + dx_i))
-                                if c_raw is not None:
-                                    adj.append((c_raw, 1.0))
-                        if not adj:
+                        w_tot_adj = 0.0
+                        for c_iy, c_ix, c_w in ctype.pin_cell_weights[(ry, rx)]:
+                            c_raw = sub_raw_by_orig.get((c_iy, c_ix))
+                            if c_raw is not None:
+                                adj.append((c_raw, c_w))
+                                w_tot_adj += c_w
+                        if not adj or w_tot_adj <= 0.0:
                             continue
-                        inv_n = 1.0 / float(len(adj))
-                        adj_w = [(c_id, inv_n) for c_id, _ in adj]
+                        inv_w = 1.0 / w_tot_adj
+                        adj_w = [(c_id, wv * inv_w) for c_id, wv in adj]
                         raw_rods.append(
                             (
                                 s_idx,
@@ -1419,15 +2090,16 @@ class ReactorCoreBuilder:
                                 py,
                                 ry,
                                 rx,
-                                bool(gt_mask[ry, rx]),
+                                bool(gt_mask_t[ry, rx]),
                                 False,
                                 sym_fx * sym_fy,
+                                2.0 * rp,
+                                bool(ctype.pin_has_diam_ovr[ry, rx]),
                                 adj_w,
                             )
                         )
 
             else:
-                # Modo coarse: lumped_1ch (1x1) ou lumped_4ch (2x2 quadrantes sobre o elemento)
                 n_q_y = 2 if (fid == "lumped_4ch" and (sy1 - sy0) > 0.6 * p_assy) else 1
                 n_q_x = 2 if (fid == "lumped_4ch" and (sx1 - sx0) > 0.6 * p_assy) else 1
                 slot_ny_nx_list.append((n_q_y, n_q_x))
@@ -1436,6 +2108,7 @@ class ReactorCoreBuilder:
                 y_splits = np.linspace(sy0, sy1, n_q_y + 1, dtype=np.float64)
                 grid_raw = [[-1] * n_q_x for _ in range(n_q_y)]
                 fuel_eq_slot = 0.0
+                coarse_overlaps: list[tuple[int, dict[tuple[int, int], float], float]] = []
 
                 cg_slot = next_coarse_group
                 next_coarse_group += 1
@@ -1445,33 +2118,34 @@ class ReactorCoreBuilder:
                     for qx in range(n_q_x):
                         qx0, qx1 = float(x_splits[qx]), float(x_splits[qx + 1])
 
-                        # Integra exatamente as células-base de pinos que caem neste bloco [qx0,qx1]x[qy0,qy1]
                         a_sum = 0.0
                         pw_rod_sum = 0.0
                         ph_sum = 0.0
                         fuel_eq = 0.0
                         gt_hits = 0
-                        cell_hits = 0
-                        for iy in range(n_side):
-                            cy0 = ay_y0_full + float(local_edges[iy])
-                            cy1 = ay_y0_full + float(local_edges[iy + 1])
+                        sub_area_map: dict[tuple[int, int], float] = {}
+                        for iy in range(n_side_t):
+                            cy0 = ay_y0_full + float(local_edges_t[iy])
+                            cy1 = ay_y0_full + float(local_edges_t[iy + 1])
                             oy = min(cy1, qy1) - max(cy0, qy0)
                             if oy <= tol:
                                 continue
                             fy = oy / (cy1 - cy0)
-                            for ix in range(n_side):
-                                cx0 = ax_x0_full + float(local_edges[ix])
-                                cx1 = ax_x0_full + float(local_edges[ix + 1])
+                            for ix in range(n_side_t):
+                                cx0 = ax_x0_full + float(local_edges_t[ix])
+                                cx1 = ax_x0_full + float(local_edges_t[ix + 1])
                                 ox = min(cx1, qx1) - max(cx0, qx0)
                                 if ox <= tol:
                                     continue
                                 ff = fy * (ox / (cx1 - cx0))
-                                a_sum += float(base_cell_area[iy, ix]) * ff
-                                pw_rod_sum += float(base_cell_pw_rod[iy, ix]) * ff
-                                ph_sum += float(base_cell_ph[iy, ix]) * ff
-                                fuel_eq += float(base_cell_fuel_equiv[iy, ix]) * ff
-                                cell_hits += 1
-                                if base_cell_has_gt[iy, ix]:
+                                a_piece = float(base_cell_area_t[iy, ix]) * ff
+                                a_sum += a_piece
+                                pw_rod_sum += float(base_cell_pw_rod_t[iy, ix]) * ff
+                                ph_sum += float(base_cell_ph_t[iy, ix]) * ff
+                                fuel_eq += float(base_cell_fuel_equiv_t[iy, ix]) * ff
+                                if ctype.local_blockages:
+                                    sub_area_map[(iy, ix)] = a_piece
+                                if base_cell_has_gt_t[iy, ix]:
                                     gt_hits += 1
 
                         wall_p = 0.0
@@ -1488,7 +2162,6 @@ class ReactorCoreBuilder:
                         if spider is not None and spider.spatial_mode.strip().lower() == "uniform":
                             sp_w = 1.0
                         else:
-                            # Fração de subcanais com tubos guias (em 17x17 simétrico é ~0.3-1.0; normaliza a 1.0 se há GT)
                             sp_w = 1.0 if gt_hits > 0 else 0.0
 
                         sub_in_k = ln_sub_k.get((ay, ax, qy, qx), 0.0)
@@ -1524,13 +2197,17 @@ class ReactorCoreBuilder:
                                 outlet_eps=a_out_blk + sub_out_blk,
                                 coarse_group_hint=cg_slot,
                                 local_keys=[(ay, ax, qy, qx)],
+                                assembly_type_id=t_id,
+                                type_area_contrib={t_id: a_sum},
+                                slot_orig_cells={s_idx: (qy, qx)},
                             )
                         )
                         grid_raw[qy][qx] = cid
                         local_cell_map[(ay, ax, qy, qx)] = cid
                         fuel_eq_slot += fuel_eq
+                        if ctype.local_blockages:
+                            coarse_overlaps.append((cid, sub_area_map, a_sum))
 
-                        # Vareta representativa média do bloco coarse (para T_fuel/Doppler)
                         if fuel_eq > 0.0:
                             raw_rods.append(
                                 (
@@ -1542,12 +2219,16 @@ class ReactorCoreBuilder:
                                     False,
                                     True,
                                     fuel_eq,
+                                    ctype.spec.assembly.rod_diameter,
+                                    False,
                                     [(cid, 1.0)],
                                 )
                             )
 
                 slot_fuel_equiv_list.append(fuel_eq_slot)
                 slot_local_cell_grid_raw.append(grid_raw)
+                slot_sub_raw_by_orig_list.append({})
+                slot_coarse_overlaps_list.append(coarse_overlaps)
 
         # 3. Fusão de subcanais inter-elementos no modo `shared_boundary` (2 passes: X depois Y)
         n_raw = len(cells)
@@ -1586,10 +2267,12 @@ class ReactorCoreBuilder:
             ca.outlet_eps = max(ca.outlet_eps, cb.outlet_eps)
             ca.label = "interior"
             ca.local_keys.extend(cb.local_keys)
+            for kt, va in cb.type_area_contrib.items():
+                ca.type_area_contrib[kt] = ca.type_area_contrib.get(kt, 0.0) + va
+            ca.slot_orig_cells.update(cb.slot_orig_cells)
             parent[rb] = ra
 
         if self.boundary_mode == "shared" and len(active_coords) > 1:
-            # Costuras verticais entre dois elementos pin_by_pin adjacentes em X
             x_seams: set[int] = set()
             y_seams: set[int] = set()
             for ay, ax in active_coords:
@@ -1600,7 +2283,6 @@ class ReactorCoreBuilder:
                 if (ay + 1, ax) in active_fid and active_fid[(ay + 1, ax)] == "pin_by_pin":
                     y_seams.add(_snap((ay + 1 - 0.5 * n_ay) * p_assy))
 
-            # Passe 1: fusão horizontal através de costuras verticais x_seams
             if x_seams:
                 left_by_face: dict[tuple[int, int, int], int] = {}
                 right_by_face: dict[tuple[int, int, int], int] = {}
@@ -1621,7 +2303,6 @@ class ReactorCoreBuilder:
                     if cid_r is not None:
                         _merge_pair(cid_l, cid_r)
 
-            # Passe 2: fusão vertical através de costuras horizontais y_seams
             if y_seams:
                 bot_by_face: dict[tuple[int, int, int], int] = {}
                 top_by_face: dict[tuple[int, int, int], int] = {}
@@ -1669,7 +2350,6 @@ class ReactorCoreBuilder:
                 else (self.bypass.area_fraction * total_active_area)
             )
             byp_pw = 4.0 * byp_area / self.bypass.dh
-            # Posiciona o prisma de bypass adjacente à borda externa do núcleo (para visualização VTK)
             max_x = max(c.x1 for c in final_cells)
             min_y = min(c.y0 for c in final_cells)
             max_y = max(c.y1 for c in final_cells)
@@ -1696,14 +2376,34 @@ class ReactorCoreBuilder:
                     spider_weight=0.0,
                     is_bypass=True,
                     coarse_group_hint=next_coarse_group,
+                    assembly_type_id=-1,
                 )
             )
             next_coarse_group += 1
 
         n_ch = len(final_cells)
 
+        # Pesos de pertencimento por tipo (n_ch, n_types): f_{i,t} = A_{i,t} / A_i (0 no bypass)
+        ch_type_weights = np.zeros((n_ch, n_types), dtype=np.float64)
+        ch_type_id_arr = np.full(n_ch, -1, dtype=np.int32)
+        for i, c in enumerate(final_cells):
+            if c.is_bypass:
+                continue
+            tot_w = sum(c.type_area_contrib.values())
+            if tot_w > 0.0:
+                best_t = c.assembly_type_id
+                best_a = -1.0
+                for kt, va in c.type_area_contrib.items():
+                    ch_type_weights[i, kt] = va / tot_w
+                    if va > best_a:
+                        best_a = va
+                        best_t = kt
+                ch_type_id_arr[i] = best_t
+            else:
+                ch_type_weights[i, c.assembly_type_id] = 1.0
+                ch_type_id_arr[i] = c.assembly_type_id
+
         # 5. Constrói conectividade lateral (gaps) por varredura de faces compartilhadas O(N log N)
-        # Apenas sobre canais ativos (bypass não tem gaps laterais atravessando o baffle)
         x_right_buckets: dict[int, list[int]] = {}
         x_left_buckets: dict[int, list[int]] = {}
         y_top_buckets: dict[int, list[int]] = {}
@@ -1724,30 +2424,86 @@ class ReactorCoreBuilder:
         g_beta_mult: list[float] = []
         g_swirl_sign: list[float] = []
         g_active: list[bool] = []
-
-        # Fração média de passagem livre através de fileiras de varetas para gaps coarse
-        d_avg = (
-            (assy.n_fuel_rods * assy.rod_diameter + assy.n_guide_tubes * assy.effective_guide_tube_diameter)
-            / max(n_rods * n_rods, 1)
-        )
-        coarse_free_frac = max(0.10, (pin_p - d_avg) / pin_p)
+        g_same_type: list[int] = []
 
         def _subtract_pins_on_segment(
-            pins_on_line: Sequence[tuple[float, float]] | None,
+            pins_on_line: Sequence[tuple[float, float, float]] | None,
             seg_a: float,
             seg_b: float,
         ) -> float:
-            """Calcula largura livre s_g subtraindo diâmetros/raios de pinos sobre o segmento."""
+            """Calcula largura livre s_g subtraindo cordas de pinos (incl. deslocados) no segmento."""
             seg_len = seg_b - seg_a
             if not pins_on_line:
                 return seg_len
             blocked = 0.0
-            for p_coord, p_rad in pins_on_line:
-                # Interseção do intervalo [p_coord - p_rad, p_coord + p_rad] com [seg_a, seg_b]
-                ov = min(seg_b, p_coord + p_rad) - max(seg_a, p_coord - p_rad)
+            for p_along, d_perp, p_rad in pins_on_line:
+                if abs(d_perp) >= p_rad:
+                    continue
+                r_chord = math.sqrt(max(0.0, p_rad * p_rad - d_perp * d_perp))
+                ov = min(seg_b, p_along + r_chord) - max(seg_a, p_along - r_chord)
                 if ov > 0.0:
                     blocked += ov
             return seg_len - blocked
+
+        def _exact_bowed_internal_gap(
+            rec_a: _CellRec,
+            rec_b: _CellRec,
+            ov_a: float,
+            ov_b: float,
+            is_horizontal: bool,
+        ) -> float | None:
+            """Largura euclidiana exata de gap fino dentro de elemento com bowing lateral."""
+            common_slots = set(rec_a.slot_orig_cells.keys()) & set(rec_b.slot_orig_cells.keys())
+            for s_com in common_slots:
+                ct = compiled_types[slot_type_id_list[s_com]]
+                if not ct.has_bowing:
+                    continue
+                iy_a, ix_a = rec_a.slot_orig_cells[s_com]
+                iy_b, ix_b = rec_b.slot_orig_cells[s_com]
+                ox_f, oy_f = slot_full_origins[s_com]
+                if is_horizontal and iy_a == iy_b and abs(ix_b - ix_a) == 1:
+                    iy_g = iy_a
+                    rx_g = min(ix_a, ix_b)
+                    has_bot_p = iy_g > 0 and ov_a <= oy_f + float(ct.local_edges[iy_g]) + 1.0e-7
+                    has_top_p = iy_g < ct.n_rods and ov_b >= oy_f + float(ct.local_edges[iy_g + 1]) - 1.0e-7
+                    if has_bot_p and has_top_p:
+                        p1x = ox_f + float(ct.pin_x_loc[iy_g - 1, rx_g])
+                        p1y = oy_f + float(ct.pin_y_loc[iy_g - 1, rx_g])
+                        r1 = float(ct.pin_radii[iy_g - 1, rx_g])
+                        p2x = ox_f + float(ct.pin_x_loc[iy_g, rx_g])
+                        p2y = oy_f + float(ct.pin_y_loc[iy_g, rx_g])
+                        r2 = float(ct.pin_radii[iy_g, rx_g])
+                        return max(1.0e-6, math.hypot(p2x - p1x, p2y - p1y) - (r1 + r2))
+                    if has_top_p:
+                        p2y = oy_f + float(ct.pin_y_loc[iy_g, rx_g])
+                        r2 = float(ct.pin_radii[iy_g, rx_g])
+                        return max(1.0e-6, (p2y - ov_a) - r2)
+                    if has_bot_p:
+                        p1y = oy_f + float(ct.pin_y_loc[iy_g - 1, rx_g])
+                        r1 = float(ct.pin_radii[iy_g - 1, rx_g])
+                        return max(1.0e-6, (ov_b - p1y) - r1)
+                elif (not is_horizontal) and ix_a == ix_b and abs(iy_b - iy_a) == 1:
+                    ix_g = ix_a
+                    ry_g = min(iy_a, iy_b)
+                    has_left_p = ix_g > 0 and ov_a <= ox_f + float(ct.local_edges[ix_g]) + 1.0e-7
+                    has_right_p = ix_g < ct.n_rods and ov_b >= ox_f + float(ct.local_edges[ix_g + 1]) - 1.0e-7
+                    if has_left_p and has_right_p:
+                        p1x = ox_f + float(ct.pin_x_loc[ry_g, ix_g - 1])
+                        p1y = oy_f + float(ct.pin_y_loc[ry_g, ix_g - 1])
+                        r1 = float(ct.pin_radii[ry_g, ix_g - 1])
+                        p2x = ox_f + float(ct.pin_x_loc[ry_g, ix_g])
+                        p2y = oy_f + float(ct.pin_y_loc[ry_g, ix_g])
+                        r2 = float(ct.pin_radii[ry_g, ix_g])
+                        return max(1.0e-6, math.hypot(p2x - p1x, p2y - p1y) - (r1 + r2))
+                    if has_right_p:
+                        p2x = ox_f + float(ct.pin_x_loc[ry_g, ix_g])
+                        r2 = float(ct.pin_radii[ry_g, ix_g])
+                        return max(1.0e-6, (p2x - ov_a) - r2)
+                    if has_left_p:
+                        p1x = ox_f + float(ct.pin_x_loc[ry_g, ix_g - 1])
+                        r1 = float(ct.pin_radii[ry_g, ix_g - 1])
+                        return max(1.0e-6, (ov_b - p1x) - r1)
+            return None
 
         def _register_gap(
             ci: int,
@@ -1773,35 +2529,44 @@ class ReactorCoreBuilder:
             l_g = math.hypot(xc_j - xc_i, yc_j - yc_i)
             l_g = max(l_g, 1e-6)
 
+            ct_i = compiled_types[int(ch_type_id_arr[i])]
+            ct_j = compiled_types[int(ch_type_id_arr[j])]
+            free_frac_ij = 0.5 * (ct_i.coarse_free_frac + ct_j.coarse_free_frac)
+            pin_p_ij = 0.5 * (ct_i.pin_p + ct_j.pin_p)
+
             both_fine = rec_i.fidelity == "pin_by_pin" and rec_j.fidelity == "pin_by_pin"
+            same_t = -1
             if both_fine:
-                pins_line = (
-                    pin_centers_x.get(face_snapped)
-                    if is_horizontal
-                    else pin_centers_y.get(face_snapped)
-                )
-                s_g = _subtract_pins_on_segment(pins_line, ov_a, ov_b)
-                if s_g <= 1e-7:
-                    s_g = ov_len * coarse_free_frac
+                bow_s = _exact_bowed_internal_gap(rec_i, rec_j, ov_a, ov_b, is_horizontal)
+                if bow_s is not None:
+                    s_g = bow_s
+                else:
+                    pins_line = (
+                        pin_centers_x.get(face_snapped)
+                        if is_horizontal
+                        else pin_centers_y.get(face_snapped)
+                    )
+                    s_g = _subtract_pins_on_segment(pins_line, ov_a, ov_b)
+                    if s_g <= 1e-7:
+                        s_g = ov_len * free_frac_ij
                 k_m = 1.0
                 b_m = 1.0
-                # Padrão checkerboard_swirl apenas em gaps internos do mesmo elemento fino
                 sw_s = 0.0
                 if (
                     rec_i.slot_index == rec_j.slot_index
                     and rec_i.label == "interior"
                     and rec_j.label == "interior"
                 ):
+                    same_t = slot_type_id_list[rec_i.slot_index]
                     parity = (rec_i.ix_local + rec_i.iy_local) % 2
                     if is_horizontal:
                         sw_s = 1.0 if parity == 0 else -1.0
                     else:
                         sw_s = -1.0 if parity == 0 else 1.0
             else:
-                # Gap coarse-coarse ou fine-coarse (zooming 1-para-N)
-                s_g = max(1e-6, ov_len * coarse_free_frac)
-                k_m = max(1.0, l_g / pin_p)
-                b_m = min(1.0, pin_p / l_g)
+                s_g = max(1e-6, ov_len * free_frac_ij)
+                k_m = max(1.0, l_g / pin_p_ij)
+                b_m = min(1.0, pin_p_ij / l_g)
                 sw_s = 0.0
 
             g_from.append(i)
@@ -1812,6 +2577,7 @@ class ReactorCoreBuilder:
             g_beta_mult.append(b_m)
             g_swirl_sign.append(sw_s)
             g_active.append(True)
+            g_same_type.append(same_t)
 
         # Varredura de faces verticais (gaps horizontais)
         for xf_key, left_list in x_right_buckets.items():
@@ -1857,7 +2623,7 @@ class ReactorCoreBuilder:
                         _register_gap(ci, cj, ov_a, ov_b, False, yf_key)
                     q += 1
 
-        # 6. Compila arrays SoA de canais, bocais inferior/superior, bloqueios e aranha (RCCA)
+        # 6. Compila arrays SoA de canais, bocais inferior/superior (por tipo!), bloqueios e aranha
         area_arr = np.empty(n_ch, dtype=np.float64)
         pw_arr = np.empty(n_ch, dtype=np.float64)
         ph_arr = np.empty(n_ch, dtype=np.float64)
@@ -1874,10 +2640,43 @@ class ReactorCoreBuilder:
 
         fid_to_code = {"bypass": 0, "lumped_1ch": 1, "lumped_4ch": 2, "pin_by_pin": 3}
 
-        k_in_base = ln.k_base if ln is not None else 0.0
-        eps_in_base = ln.blockage_ratio if ln is not None else 0.0
-        k_out_base = un.k_base if un is not None else 0.0
-        eps_out_base = un.blockage_ratio if un is not None else 0.0
+        k_in_core = ln.k_base if ln is not None else 0.0
+        eps_in_core = ln.blockage_ratio if ln is not None else 0.0
+        k_out_core = un.k_base if un is not None else 0.0
+        eps_out_core = un.blockage_ratio if un is not None else 0.0
+
+        type_k_in = np.array(
+            [
+                ct.spec.lower_nozzle_k if ct.spec.lower_nozzle_k is not None else k_in_core
+                for ct in compiled_types
+            ],
+            dtype=np.float64,
+        )
+        type_eps_in = np.array(
+            [
+                ct.spec.lower_nozzle_blockage
+                if ct.spec.lower_nozzle_blockage is not None
+                else eps_in_core
+                for ct in compiled_types
+            ],
+            dtype=np.float64,
+        )
+        type_k_out = np.array(
+            [
+                ct.spec.upper_nozzle_k if ct.spec.upper_nozzle_k is not None else k_out_core
+                for ct in compiled_types
+            ],
+            dtype=np.float64,
+        )
+        type_eps_out = np.array(
+            [
+                ct.spec.upper_nozzle_blockage
+                if ct.spec.upper_nozzle_blockage is not None
+                else eps_out_core
+                for ct in compiled_types
+            ],
+            dtype=np.float64,
+        )
 
         for i, c in enumerate(final_cells):
             area_arr[i] = c.area
@@ -1897,17 +2696,22 @@ class ReactorCoreBuilder:
                 outlet_k[i] = un.bypass_k_loss if un is not None else 0.0
                 continue
 
-            # Bocal inferior + orificing + bloqueio de entrada
-            eps_in_tot = min(1.0, max(0.0, eps_in_base + c.inlet_eps))
+            wt_i = ch_type_weights[i, :]
+            k_in_base_i = float(np.dot(wt_i, type_k_in))
+            eps_in_base_i = float(np.dot(wt_i, type_eps_in))
+            k_out_base_i = float(np.dot(wt_i, type_k_out))
+            eps_out_base_i = float(np.dot(wt_i, type_eps_out))
+
+            eps_in_tot = min(1.0, max(0.0, eps_in_base_i + c.inlet_eps))
             if eps_in_tot >= 1.0 - 1.0e-6:
                 inlet_blk[i] = 1
                 inlet_k[i] = 0.0
             else:
                 inlet_k[i] = max(
-                    0.0, k_in_base + c.inlet_k_extra + float(blockage_loss_coefficient(eps_in_tot))
+                    0.0,
+                    k_in_base_i + c.inlet_k_extra + float(blockage_loss_coefficient(eps_in_tot)),
                 )
 
-            # Bocal superior + bloqueio de saída + efeito da posição da aranha (RCCA)
             sp_factor = 0.0
             if spider is not None and c.slot_index >= 0:
                 sp_ins_val = slot_spider_ins_list[c.slot_index]
@@ -1915,7 +2719,7 @@ class ReactorCoreBuilder:
             sp_eps = (sp_factor * c.spider_weight * spider.blockage_seated) if spider is not None else 0.0
             sp_k = (sp_factor * c.spider_weight * spider.k_seated) if spider is not None else 0.0
 
-            eps_out_raw = min(1.0, max(0.0, eps_out_base + c.outlet_eps))
+            eps_out_raw = min(1.0, max(0.0, eps_out_base_i + c.outlet_eps))
             eps_out_tot = min(1.0, eps_out_raw + sp_eps)
             if eps_out_raw >= 1.0 - 1.0e-6 or eps_out_tot >= 1.0 - 1.0e-6:
                 outlet_blk[i] = 1
@@ -1923,7 +2727,7 @@ class ReactorCoreBuilder:
             else:
                 outlet_k[i] = max(
                     0.0,
-                    k_out_base
+                    k_out_base_i
                     + c.outlet_k_extra
                     + float(blockage_loss_coefficient(eps_out_tot))
                     + sp_k,
@@ -1931,14 +2735,22 @@ class ReactorCoreBuilder:
 
         dh_arr = 4.0 * area_arr / np.maximum(pw_arr, 1e-12)
 
-        # Calibração automática da perda de entrada do canal de bypass (se não informada)
+        # Calibração automática da perda de entrada do canal de bypass (média ponderada sobre tipos)
         if bypass_ch_id is not None and self.bypass is not None:
             if ln is not None and ln.bypass_k_loss is not None:
                 inlet_k[bypass_ch_id] = ln.bypass_k_loss
             elif self.bypass.flow_fraction > 0.0:
                 dh_act = float(np.mean(dh_arr[:n_active_ch]))
-                k_grids_est = sum(g.k_loss for g in self.spacer_grids)
-                k_act_est = 0.018 * (assy.height / max(dh_act, 1e-4)) + k_grids_est + k_in_base + k_out_base
+                type_k_grids = np.array(
+                    [sum(g.k_loss for g in ct.spacer_grids) for ct in compiled_types],
+                    dtype=np.float64,
+                )
+                act_w = np.sum(ch_type_weights[:n_active_ch, :] * area_arr[:n_active_ch, None], axis=0)
+                act_w_norm = act_w / max(float(np.sum(act_w)), 1e-12)
+                k_grids_est = float(np.dot(act_w_norm, type_k_grids))
+                k_in_est = float(np.dot(act_w_norm, type_k_in))
+                k_out_est = float(np.dot(act_w_norm, type_k_out))
+                k_act_est = 0.018 * (assy.height / max(dh_act, 1e-4)) + k_grids_est + k_in_est + k_out_est
                 k_byp_pipe = 0.018 * (assy.height / max(self.bypass.dh, 1e-4)) + float(
                     outlet_k[bypass_ch_id]
                 )
@@ -1954,53 +2766,175 @@ class ReactorCoreBuilder:
         gap_beta_mult_arr = np.asarray(g_beta_mult, dtype=np.float64)
         gap_swirl_arr = np.asarray(g_swirl_sign, dtype=np.float64)
         gap_active_arr = np.asarray(g_active, dtype=np.bool_)
+        gap_same_type_arr = np.asarray(g_same_type, dtype=np.int32)
 
         ch_gap_ptr, ch_gap_indices, ch_gap_sign = build_channel_gap_csr(
             n_ch, gap_from_arr, gap_to_arr
         )
 
-        # Malha axial alinhada às grades espaçadoras (ou uniforme sem grades)
-        z_nodes, placements = build_grid_aligned_z_nodes(assy.height, assy.n_z, self.spacer_grids)
-        dz = np.diff(z_nodes)
-        n_z_eff = int(dz.shape[0])
-        k_grid = np.zeros((n_z_eff, n_ch), dtype=np.float64)
+        # Malha axial alinhada às grades espaçadoras e bloqueios axiais (homogêneo ou heterogêneo)
+        type_grids_all = tuple(ct.spacer_grids for ct in compiled_types)
+        type_blks_all = tuple(ct.local_blockages for ct in compiled_types)
+        has_any_grids = any(len(gs) > 0 for gs in type_grids_all)
 
-        geom = SubchannelGeometry(
-            z_nodes=z_nodes,
-            dz=dz,
-            area=area_arr,
-            wetted_perim=pw_arr,
-            heated_perim=ph_arr,
-            dh=dh_arr,
-            gap_from=gap_from_arr,
-            gap_to=gap_to_arr,
-            gap_width=gap_width_arr,
-            gap_length=gap_length_arr,
-            ch_gap_ptr=ch_gap_ptr,
-            ch_gap_indices=ch_gap_indices,
-            ch_gap_sign=ch_gap_sign,
-            k_grid=k_grid,
-            gap_k_mult=gap_k_mult_arr,
-            gap_beta_mult=gap_beta_mult_arr,
-            inlet_k_loss=inlet_k,
-            outlet_k_loss=outlet_k,
-            inlet_blocked=inlet_blk,
-            outlet_blocked=outlet_blk,
-            coarse_group=coarse_grp,
-        )
+        if n_types == 1 and not has_any_local_blk:
+            z_nodes, placements = build_grid_aligned_z_nodes(assy.height, assy.n_z, type_grids_all[0])
+            dz = np.diff(z_nodes)
+            n_z_eff = int(dz.shape[0])
+            k_grid = np.zeros((n_z_eff, n_ch), dtype=np.float64)
 
-        if self.spacer_grids:
-            geom = compile_core_spacer_grids(
-                geom,
-                self.spacer_grids,
-                placements,
-                channel_active_mask=~ch_is_byp,
-                channel_labels=ch_labels,
-                gap_active_mask=gap_active_arr,
-                gap_swirl_signs=gap_swirl_arr,
-                decay_superposition=self.decay_superposition,
-                compute_divfree_swirl=self.compute_divfree_swirl,
+            geom = SubchannelGeometry(
+                z_nodes=z_nodes,
+                dz=dz,
+                area=area_arr,
+                wetted_perim=pw_arr,
+                heated_perim=ph_arr,
+                dh=dh_arr,
+                gap_from=gap_from_arr,
+                gap_to=gap_to_arr,
+                gap_width=gap_width_arr,
+                gap_length=gap_length_arr,
+                ch_gap_ptr=ch_gap_ptr,
+                ch_gap_indices=ch_gap_indices,
+                ch_gap_sign=ch_gap_sign,
+                k_grid=k_grid,
+                gap_k_mult=gap_k_mult_arr,
+                gap_beta_mult=gap_beta_mult_arr,
+                inlet_k_loss=inlet_k,
+                outlet_k_loss=outlet_k,
+                inlet_blocked=inlet_blk,
+                outlet_blocked=outlet_blk,
+                coarse_group=coarse_grp,
             )
+
+            if type_grids_all[0]:
+                geom = compile_core_spacer_grids(
+                    geom,
+                    type_grids_all[0],
+                    placements,
+                    channel_active_mask=~ch_is_byp,
+                    channel_labels=ch_labels,
+                    gap_active_mask=gap_active_arr,
+                    gap_swirl_signs=gap_swirl_arr,
+                    decay_superposition=self.decay_superposition,
+                    compute_divfree_swirl=self.compute_divfree_swirl,
+                )
+        else:
+            z_nodes, type_grid_spans, type_blk_spans = build_heterogeneous_grid_aligned_z_nodes(
+                assy.height,
+                assy.n_z,
+                type_grids_all,
+                type_blks_all,
+            )
+            dz = np.diff(z_nodes)
+            n_z_eff = int(dz.shape[0])
+            k_grid = np.zeros((n_z_eff, n_ch), dtype=np.float64)
+
+            geom = SubchannelGeometry(
+                z_nodes=z_nodes,
+                dz=dz,
+                area=area_arr,
+                wetted_perim=pw_arr,
+                heated_perim=ph_arr,
+                dh=dh_arr,
+                gap_from=gap_from_arr,
+                gap_to=gap_to_arr,
+                gap_width=gap_width_arr,
+                gap_length=gap_length_arr,
+                ch_gap_ptr=ch_gap_ptr,
+                ch_gap_indices=ch_gap_indices,
+                ch_gap_sign=ch_gap_sign,
+                k_grid=k_grid,
+                gap_k_mult=gap_k_mult_arr,
+                gap_beta_mult=gap_beta_mult_arr,
+                inlet_k_loss=inlet_k,
+                outlet_k_loss=outlet_k,
+                inlet_blocked=inlet_blk,
+                outlet_blocked=outlet_blk,
+                coarse_group=coarse_grp,
+            )
+
+            # Compila perdas localizadas de bloqueios axiais (por elemento ou por subcanal)
+            local_blk_k = np.zeros((n_z_eff, n_ch), dtype=np.float64)
+            if has_any_local_blk:
+                for s_idx in range(len(active_coords)):
+                    t_id = slot_type_id_list[s_idx]
+                    blks_t = type_blks_all[t_id]
+                    spans_t = type_blk_spans[t_id]
+                    if not blks_t or not spans_t:
+                        continue
+                    fid_s = active_fid[active_coords[s_idx]]
+                    for spn in spans_t:
+                        blk = blks_t[spn.item_index]
+                        c0, c1 = spn.cell_start, spn.cell_end
+                        span_dz = dz[c0 : c1 + 1]
+                        fracs = span_dz / max(float(np.sum(span_dz)), 1.0e-12)
+                        k_full = blk.effective_k_loss
+
+                        if not blk.subchannels:
+                            # Aplica a todos os canais deste elemento (ponderado se compartilhado)
+                            grid_raw_s = slot_local_cell_grid_raw[s_idx]
+                            seen_f: set[int] = set()
+                            for row_r in grid_raw_s:
+                                for rcid in row_r:
+                                    fcid = raw_to_final[rcid]
+                                    if fcid in seen_f:
+                                        continue
+                                    seen_f.add(fcid)
+                                    w_own = float(ch_type_weights[fcid, t_id])
+                                    for off, fr in enumerate(fracs):
+                                        local_blk_k[c0 + off, fcid] += k_full * w_own * float(fr)
+                        elif fid_s == "pin_by_pin":
+                            sub_map = slot_sub_raw_by_orig_list[s_idx]
+                            for sy, sx in blk.subchannels:
+                                rcid_opt = sub_map.get((sy, sx))
+                                if rcid_opt is None:
+                                    continue
+                                fcid = raw_to_final[rcid_opt]
+                                for off, fr in enumerate(fracs):
+                                    local_blk_k[c0 + off, fcid] += k_full * float(fr)
+                        else:
+                            # Modo coarse (lumped_1ch / lumped_4ch): área ponderada pelos subcanais bloqueados
+                            blk_set = set(blk.subchannels)
+                            for rcid, sub_areas, a_tot_c in slot_coarse_overlaps_list[s_idx]:
+                                if a_tot_c <= 0.0:
+                                    continue
+                                a_hit = sum(
+                                    av for coord, av in sub_areas.items() if coord in blk_set
+                                )
+                                if a_hit <= 0.0:
+                                    continue
+                                area_f = min(1.0, a_hit / a_tot_c)
+                                if blk.k_loss_override is not None:
+                                    k_eff_c = blk.k_loss_override * area_f
+                                else:
+                                    eps_eff_c = min(0.94, blk.blockage_ratio * area_f)
+                                    k_eff_c = float(blockage_loss_coefficient(eps_eff_c))
+                                fcid = raw_to_final[rcid]
+                                for off, fr in enumerate(fracs):
+                                    local_blk_k[c0 + off, fcid] += k_eff_c * float(fr)
+
+            if has_any_grids or has_any_local_blk:
+                n_gap_eff = int(gap_from_arr.shape[0])
+                gap_type_weights = np.zeros((n_gap_eff, n_types), dtype=np.float64)
+                if n_gap_eff > 0:
+                    gap_type_weights = 0.5 * (
+                        ch_type_weights[gap_from_arr, :] + ch_type_weights[gap_to_arr, :]
+                    )
+                    gap_type_weights = np.where(gap_active_arr[:, None], gap_type_weights, 0.0)
+                geom = compile_heterogeneous_core_spacer_grids(
+                    geom,
+                    type_grids_all,
+                    type_grid_spans,
+                    channel_type_weights=ch_type_weights,
+                    channel_labels=ch_labels,
+                    gap_type_weights=gap_type_weights,
+                    gap_swirl_signs=gap_swirl_arr,
+                    gap_same_type_id=gap_same_type_arr,
+                    local_blockage_k=local_blk_k if has_any_local_blk else None,
+                    decay_superposition=self.decay_superposition,
+                    compute_divfree_swirl=self.compute_divfree_swirl,
+                )
 
         # 7. Compila RodTopology em CSR com os IDs finais pós-fusão
         n_rods_tot = len(raw_rods)
@@ -2013,10 +2947,23 @@ class ReactorCoreBuilder:
         rod_xy_arr = np.empty((n_rods_tot, 2), dtype=np.float64)
         rod_loc_ij = np.empty((n_rods_tot, 2), dtype=np.int32)
         rod_coarse_arr = np.empty(n_rods_tot, dtype=np.bool_)
+        rod_diam_arr = np.empty(n_rods_tot, dtype=np.float64)
+        rod_d_ovr_arr = np.empty(n_rods_tot, dtype=np.bool_)
 
-        for r_idx, (s_idx, px, py, ry, rx, is_gt_r, is_c_r, p_sc, adj_raw) in enumerate(raw_rods):
+        for r_idx, (
+            s_idx,
+            px,
+            py,
+            ry,
+            rx,
+            is_gt_r,
+            is_c_r,
+            p_sc,
+            r_diam,
+            has_d_ovr,
+            adj_raw,
+        ) in enumerate(raw_rods):
             rod_ptr[r_idx] = len(rod_indices_list)
-            # Agrega pesos caso dois subcanais adjacentes tenham sido fundidos (mantém CSR sem duplicatas)
             merged_w: dict[int, float] = {}
             for raw_c, w_val in adj_raw:
                 f_c = raw_to_final[raw_c]
@@ -2033,6 +2980,8 @@ class ReactorCoreBuilder:
             rod_loc_ij[r_idx, 0] = ry
             rod_loc_ij[r_idx, 1] = rx
             rod_coarse_arr[r_idx] = is_c_r
+            rod_diam_arr[r_idx] = r_diam
+            rod_d_ovr_arr[r_idx] = has_d_ovr
         rod_ptr[n_rods_tot] = len(rod_indices_list)
 
         rod_topo = RodTopology(
@@ -2045,11 +2994,14 @@ class ReactorCoreBuilder:
             rod_xy=rod_xy_arr,
             rod_local_ij=rod_loc_ij,
             rod_is_coarse=rod_coarse_arr,
+            rod_diameter=rod_diam_arr,
+            rod_has_diameter_override=rod_d_ovr_arr,
         )
 
         # 8. Compila AssemblySlotInfo finais com mapeamentos locais -> globais
         slots_info: list[AssemblySlotInfo] = []
         slot_by_coord: dict[tuple[int, int], int] = {}
+        slot_has_ax_blk: list[bool] = []
         for s_idx, (ay, ax) in enumerate(active_coords):
             grid_raw = slot_local_cell_grid_raw[s_idx]
             ny_loc, nx_loc = slot_ny_nx_list[s_idx]
@@ -2058,6 +3010,8 @@ class ReactorCoreBuilder:
                 for iy in range(ny_loc)
             )
             ch_set = sorted({cid for row in final_grid for cid in row})
+            t_id_s = slot_type_id_list[s_idx]
+            slot_has_ax_blk.append(len(compiled_types[t_id_s].local_blockages) > 0)
             slots_info.append(
                 AssemblySlotInfo(
                     slot_index=s_idx,
@@ -2072,6 +3026,8 @@ class ReactorCoreBuilder:
                     local_grid_channel_ids=final_grid,
                     n_fuel_rods_equiv=slot_fuel_equiv_list[s_idx],
                     spider_insertion=slot_spider_ins_list[s_idx],
+                    assembly_type=slot_type_name_list[s_idx],
+                    assembly_type_id=t_id_s,
                 )
             )
             slot_by_coord[(ay, ax)] = s_idx
@@ -2100,4 +3056,9 @@ class ReactorCoreBuilder:
             lower_nozzle=self.lower_nozzle,
             upper_nozzle=self.upper_nozzle,
             _slot_by_coord=slot_by_coord,
+            assembly_type_names=tuple(ct.spec.name for ct in compiled_types),
+            channel_assembly_type_id=ch_type_id_arr,
+            type_fuel_specs=tuple(ct.spec.fuel_spec for ct in compiled_types),
+            slot_has_axial_blockage=tuple(slot_has_ax_blk),
+            is_heterogeneous=is_heterogeneous,
         )

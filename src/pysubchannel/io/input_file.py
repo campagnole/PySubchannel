@@ -20,7 +20,7 @@ from pysubchannel.backends.base import SolverConfig
 from pysubchannel.benchmarks.psbt import PSBT_B5_RUN_5_1121, PSBT_S1_CASES
 from pysubchannel.core.builders import get_standard_guide_tube_positions
 from pysubchannel.core.core_map import VALID_FIDELITIES
-from pysubchannel.core.grids import SpacerGridSpec
+from pysubchannel.core.grids import LocalAxialBlockageSpec, SpacerGridSpec
 from pysubchannel.io.presets import (
     deep_merge_input_dicts,
     list_preset_choices_with_files,
@@ -35,10 +35,12 @@ from pysubchannel.io.schema import (
     BYPASS_FIELDS,
     CASE_FIELDS,
     CORE_ASSEMBLY_FIELDS,
+    CORE_ASSEMBLY_TYPE_FIELDS,
     CORE_GEOMETRY_FIELDS,
     FLUID_FIELDS,
     FUEL_FIELDS,
     LIMITS_FIELDS,
+    LOCAL_BLOCKAGE_ITEM_FIELDS,
     LOWER_NOZZLE_FIELDS,
     NOZZLES_FIELDS,
     OPERATING_BUNDLE_FIELDS,
@@ -142,6 +144,24 @@ class UpperNozzleInput:
 
 
 @dataclass(frozen=True)
+class CoreAssemblyTypeInput:
+    """Tipo distinto de elemento combustível dentro de um núcleo heterogêneo (v0.3.2)."""
+
+    name: str
+    assembly: BundleGeometryInput
+    description: str = ""
+    spacer_grids: SpacerGridsInput | None = None
+    local_blockages: tuple[LocalAxialBlockageSpec, ...] = ()
+    lower_nozzle_k: float | None = None
+    lower_nozzle_blockage: float | None = None
+    upper_nozzle_k: float | None = None
+    upper_nozzle_blockage: float | None = None
+    rod_diameter_overrides: tuple[tuple[tuple[int, int], float], ...] = ()
+    rod_bowing_offsets: tuple[tuple[tuple[int, int], tuple[float, float]], ...] = ()
+    fuel: FuelInput | None = None
+
+
+@dataclass(frozen=True)
 class CoreGeometryInput:
     preset: str = "beavrs_17x17"
     name: str = ""
@@ -160,6 +180,8 @@ class CoreGeometryInput:
     lower_nozzle: LowerNozzleInput | None = None
     upper_nozzle: UpperNozzleInput | None = None
     compute_divfree_swirl: bool = False
+    assembly_types: tuple[CoreAssemblyTypeInput, ...] = ()
+    assembly_type_map: tuple[tuple[tuple[int, int], str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1138,6 +1160,11 @@ _CORE_PRESET_NAMES = frozenset(
         "core_nuscale",
         "nuscale_smr",
         "npm160",
+        "heterogeneous_mixed",
+        "core_heterogeneous_mixed",
+        "heterogeneous_core",
+        "mixed_core",
+        "anomalous_fuel",
         "custom_reactor",
         "core_custom_reactor",
         "custom",
@@ -1223,9 +1250,20 @@ def _load_geometry_preset_section(
                 "nuscale"
                 if key_l in ("nuscale", "core_nuscale", "nuscale_smr", "npm160")
                 else (
-                    "custom_reactor"
-                    if key_l in ("custom_reactor", "core_custom_reactor", "reator_customizado")
-                    else key_l
+                    "heterogeneous_mixed"
+                    if key_l
+                    in (
+                        "heterogeneous_mixed",
+                        "core_heterogeneous_mixed",
+                        "heterogeneous_core",
+                        "mixed_core",
+                        "anomalous_fuel",
+                    )
+                    else (
+                        "custom_reactor"
+                        if key_l in ("custom_reactor", "core_custom_reactor", "reator_customizado")
+                        else key_l
+                    )
                 )
             )
         )
@@ -1830,6 +1868,48 @@ def _parse_core_geometry(
     noz_sec = _extract_section(sec, "nozzles", CORE_GEOMETRY_FIELDS["nozzles"], "geometry.nozzles", line_map, issues)
     lower_noz, upper_noz = _parse_nozzles(noz_sec, "geometry.nozzles", line_map, issues) if noz_sec else (None, None)
 
+    # Tipos distintos de elementos combustíveis e distribuição no núcleo (v0.3.2 — opcional)
+    parsed_assy_types: tuple[CoreAssemblyTypeInput, ...] = ()
+    if assy_in is not None:
+        raw_types_val = sec.get("assembly_types")
+        if raw_types_val is None and preset_geom is not None:
+            raw_types_val = preset_geom.get("assembly_types")
+        if raw_types_val is not None:
+            parsed_assy_types = _parse_core_assembly_types(
+                raw_types_val,
+                assy_in,
+                assy_pitch,
+                line_map,
+                issues,
+                base_dir=base_dir,
+            )
+
+    parsed_type_map: tuple[tuple[tuple[int, int], str], ...] = ()
+    if core_mask is not None:
+        valid_type_names = {"default"} | {t.name for t in parsed_assy_types}
+        has_user_tmap = ("assembly_type_map" in sec and sec["assembly_type_map"] is not None) or (
+            "assembly_type_overrides" in sec and sec["assembly_type_overrides"] is not None
+        )
+        tmap_src: Mapping[str, Any] = (
+            sec
+            if has_user_tmap
+            else (
+                preset_geom
+                if (
+                    preset_geom is not None
+                    and (
+                        preset_geom.get("assembly_type_map") is not None
+                        or preset_geom.get("assembly_type_overrides") is not None
+                    )
+                )
+                else {}
+            )
+        )
+        if tmap_src:
+            parsed_type_map = _parse_assembly_type_assignments(
+                tmap_src, core_mask, valid_type_names, line_map, issues
+            )
+
     # Valida coordenadas contra core_mask
     if core_mask is not None:
         for ay, ax in zoom_list:
@@ -1871,7 +1951,663 @@ def _parse_core_geometry(
         lower_nozzle=lower_noz,
         upper_nozzle=upper_noz,
         compute_divfree_swirl=False if divfree is None else divfree,
+        assembly_types=parsed_assy_types,
+        assembly_type_map=parsed_type_map,
     )
+
+
+def _parse_local_blockages(
+    raw_list: Any,
+    path: str,
+    n_rods: int,
+    height: float,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> tuple[LocalAxialBlockageSpec, ...]:
+    """Valida e compila `local_blockages` de um tipo de elemento combustível."""
+    list_spec = CORE_ASSEMBLY_TYPE_FIELDS["local_blockages"]
+    if is_banana_token(raw_list) or not isinstance(raw_list, Sequence) or isinstance(raw_list, (str, bytes)):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                list_spec,
+                path,
+                raw_list,
+                f"`{path}` deve ser uma lista YAML de bloqueios axiais localizados.",
+                line_map,
+            )
+        )
+        return ()
+
+    out: list[LocalAxialBlockageSpec] = []
+    n_sub = n_rods + 1
+    for idx, raw_item in enumerate(raw_list):
+        ipref = f"{path}[{idx}]"
+        if is_banana_token(raw_item) or not isinstance(raw_item, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    list_spec,
+                    ipref,
+                    raw_item,
+                    f"Item #{idx} de `{path}` deve ser um mapeamento YAML com `z_center`, `length` e `blockage_ratio`.",
+                    line_map,
+                )
+            )
+            continue
+        issues.extend(unknown_keys_issues(raw_item, LOCAL_BLOCKAGE_ITEM_FIELDS, ipref, line_map))
+        zc = _validate_float(
+            raw_item,
+            "z_center",
+            LOCAL_BLOCKAGE_ITEM_FIELDS["z_center"],
+            f"{ipref}.z_center",
+            line_map,
+            issues,
+            required=True,
+        )
+        length = _validate_float(
+            raw_item,
+            "length",
+            LOCAL_BLOCKAGE_ITEM_FIELDS["length"],
+            f"{ipref}.length",
+            line_map,
+            issues,
+            default=0.040,
+        )
+        br = _validate_float(
+            raw_item,
+            "blockage_ratio",
+            LOCAL_BLOCKAGE_ITEM_FIELDS["blockage_ratio"],
+            f"{ipref}.blockage_ratio",
+            line_map,
+            issues,
+            default=0.30,
+        )
+        k_ovr = _validate_float(
+            raw_item,
+            "k_loss_override",
+            LOCAL_BLOCKAGE_ITEM_FIELDS["k_loss_override"],
+            f"{ipref}.k_loss_override",
+            line_map,
+            issues,
+            default=None,
+        )
+        desc = _validate_string(
+            raw_item,
+            "description",
+            LOCAL_BLOCKAGE_ITEM_FIELDS["description"],
+            f"{ipref}.description",
+            line_map,
+            issues,
+            default="",
+        )
+        subs_raw = _validate_coord_list(
+            raw_item,
+            "subchannels",
+            LOCAL_BLOCKAGE_ITEM_FIELDS["subchannels"],
+            f"{ipref}.subchannels",
+            line_map,
+            issues,
+            arity=2,
+        )
+        subs: list[tuple[int, int]] = []
+        for sc in subs_raw:
+            sy, sx = int(sc[0]), int(sc[1])
+            if not (0 <= sy < n_sub and 0 <= sx < n_sub):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        LOCAL_BLOCKAGE_ITEM_FIELDS["subchannels"],
+                        f"{ipref}.subchannels",
+                        [sy, sx],
+                        f"Subcanal local ({sy}, {sx}) fora dos limites válidos [0, {n_sub - 1}].",
+                        line_map,
+                    )
+                )
+            else:
+                subs.append((sy, sx))
+
+        if zc is not None and (zc < 0.0 or zc > height):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    LOCAL_BLOCKAGE_ITEM_FIELDS["z_center"],
+                    f"{ipref}.z_center",
+                    raw_item.get("z_center", zc),
+                    f"z_center ({zc:.4f} m) fora da altura ativa do núcleo [0, {height:.4f}] m.",
+                    line_map,
+                )
+            )
+            continue
+
+        if zc is not None and length is not None and br is not None:
+            try:
+                out.append(
+                    LocalAxialBlockageSpec(
+                        z_center=zc,
+                        length=length,
+                        blockage_ratio=br,
+                        k_loss_override=k_ovr,
+                        subchannels=tuple(subs),
+                        description=desc or "",
+                    )
+                )
+            except ValueError as exc:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        list_spec, ipref, raw_item, str(exc), line_map
+                    )
+                )
+    return tuple(out)
+
+
+def _validate_pin_clearances(
+    type_name: str,
+    type_path: str,
+    assy_t: BundleGeometryInput,
+    p_assy: float,
+    d_overrides: Sequence[tuple[tuple[int, int], float]],
+    bow_offsets: Sequence[tuple[tuple[int, int], tuple[float, float]]],
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> None:
+    """Valida antecipadamente folgas físicas após dilatação/bowing (diagnóstico 'banana')."""
+    if not d_overrides and not bow_offsets:
+        return
+    n_r = assy_t.n_rods
+    pin_p = assy_t.pitch
+    g_inter = p_assy - n_r * pin_p
+    if g_inter < -1.0e-12:
+        return
+    w_edge = 0.5 * pin_p + 0.5 * max(0.0, g_inter)
+    gt_set = set(assy_t.guide_tube_positions)
+    r_rod = 0.5 * assy_t.rod_diameter
+    r_gt = 0.5 * (assy_t.guide_tube_diameter if assy_t.guide_tube_diameter is not None else assy_t.rod_diameter)
+
+    radii = [[r_gt if (ry, rx) in gt_set else r_rod for rx in range(n_r)] for ry in range(n_r)]
+    px = [[w_edge + rx * pin_p for rx in range(n_r)] for ry in range(n_r)]
+    py = [[w_edge + ry * pin_p for rx in range(n_r)] for ry in range(n_r)]
+
+    for (ry, rx), d_val in d_overrides:
+        if 0 <= ry < n_r and 0 <= rx < n_r:
+            radii[ry][rx] = 0.5 * d_val
+    for (ry, rx), (dx, dy) in bow_offsets:
+        if 0 <= ry < n_r and 0 <= rx < n_r:
+            px[ry][rx] += dx
+            py[ry][rx] += dy
+
+    min_clear = 1.0e-5
+    for ry in range(n_r):
+        for rx in range(n_r):
+            cx, cy, rp = px[ry][rx], py[ry][rx], radii[ry][rx]
+            if (
+                cx - rp < min_clear
+                or p_assy - (cx + rp) < min_clear
+                or cy - rp < min_clear
+                or p_assy - (cy + rp) < min_clear
+            ):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        CORE_ASSEMBLY_TYPE_FIELDS["rod_bowing_offsets"],
+                        f"{type_path}.rod_bowing_offsets",
+                        f"({ry},{rx})",
+                        f"Pino ({ry}, {rx}) do tipo '{type_name}' toca ou ultrapassa a borda do elemento "
+                        f"após dilatação/bowing (folga mínima = 0.01 mm).",
+                        line_map,
+                    )
+                )
+                return
+            for dry, drx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+                ny, nx = ry + dry, rx + drx
+                if 0 <= ny < n_r and 0 <= nx < n_r:
+                    dist = math.hypot(px[ny][nx] - cx, py[ny][nx] - cy)
+                    clear = dist - (rp + radii[ny][nx])
+                    if clear < min_clear:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                CORE_ASSEMBLY_TYPE_FIELDS["rod_bowing_offsets"],
+                                f"{type_path}.rod_bowing_offsets",
+                                f"({ry},{rx})<->({ny},{nx})",
+                                f"Colisão física entre pinos ({ry}, {rx}) e ({ny}, {nx}) no tipo '{type_name}': "
+                                f"folga = {clear * 1e3:.3f} mm (< 0.01 mm). Reduza o bowing ou o diâmetro.",
+                                line_map,
+                            )
+                        )
+                        return
+
+
+def _parse_core_assembly_types(
+    raw_types: Any,
+    base_assy_in: BundleGeometryInput,
+    assy_pitch: float | None,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+    *,
+    base_dir: Path | None,
+) -> tuple[CoreAssemblyTypeInput, ...]:
+    """Valida o catálogo opcional `geometry.assembly_types` para núcleos heterogêneos."""
+    types_spec = CORE_GEOMETRY_FIELDS["assembly_types"]
+    if is_banana_token(raw_types) or not isinstance(raw_types, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                types_spec,
+                "geometry.assembly_types",
+                raw_types,
+                "`geometry.assembly_types` deve ser um mapeamento YAML `<nome_tipo>: { ... }`.",
+                line_map,
+            )
+        )
+        return ()
+
+    base_assy_dict = _bundle_to_dict(base_assy_in, include_type=False)
+    p_assy_eff = assy_pitch if assy_pitch is not None else base_assy_in.n_rods * base_assy_in.pitch
+    parsed_types: list[CoreAssemblyTypeInput] = []
+
+    for raw_name, raw_body in raw_types.items():
+        tname = str(raw_name).strip()
+        tpath = f"geometry.assembly_types.{tname}"
+        if not tname or tname == ".":
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    types_spec,
+                    tpath,
+                    raw_name,
+                    f"Nome de tipo de elemento inválido: {raw_name!r}.",
+                    line_map,
+                )
+            )
+            continue
+        if is_banana_token(raw_body) or not isinstance(raw_body, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    types_spec,
+                    tpath,
+                    raw_body,
+                    f"`{tpath}` deve ser um mapeamento YAML com os parâmetros que diferem de `geometry.assembly`.",
+                    line_map,
+                )
+            )
+            continue
+
+        issues.extend(unknown_keys_issues(raw_body, CORE_ASSEMBLY_TYPE_FIELDS, tpath, line_map))
+
+        desc = _validate_string(
+            raw_body,
+            "description",
+            CORE_ASSEMBLY_TYPE_FIELDS["description"],
+            f"{tpath}.description",
+            line_map,
+            issues,
+            default="",
+        )
+
+        # Herda geometria de `geometry.assembly` salvo se o tipo especificar seu próprio `preset`
+        assy_keys = {k: v for k, v in raw_body.items() if k in CORE_ASSEMBLY_FIELDS}
+        if "preset" in assy_keys and assy_keys["preset"] is not None:
+            merged_assy_dict: dict[str, Any] = dict(assy_keys)
+            merged_assy_dict.setdefault("height", base_assy_in.height)
+            merged_assy_dict.setdefault("n_z", base_assy_in.n_z)
+            merged_assy_dict.setdefault("boundary_condition", base_assy_in.boundary_condition)
+        else:
+            merged_assy_dict = deep_merge_input_dicts(base_assy_dict, assy_keys)
+            if "guide_tube_arrangement" in assy_keys and str(assy_keys["guide_tube_arrangement"]).strip().lower() != "custom":
+                if "guide_tube_positions" not in assy_keys:
+                    merged_assy_dict.pop("guide_tube_positions", None)
+
+        assy_t = _parse_bundle_geometry(
+            merged_assy_dict,
+            tpath,
+            line_map,
+            issues,
+            default_n_z=base_assy_in.n_z,
+            base_dir=base_dir,
+        )
+        if assy_t is None:
+            continue
+
+        if abs(assy_t.height - base_assy_in.height) > 1.0e-6:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    CORE_ASSEMBLY_TYPE_FIELDS["height"],
+                    f"{tpath}.height",
+                    raw_body.get("height", assy_t.height),
+                    f"Tipo '{tname}' tem height={assy_t.height:.4f} m, diferente da altura ativa do núcleo "
+                    f"({base_assy_in.height:.4f} m). Todos os elementos de um núcleo devem ter a mesma altura.",
+                    line_map,
+                )
+            )
+        if assy_t.n_rods * assy_t.pitch > p_assy_eff + 1.0e-12:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    CORE_ASSEMBLY_TYPE_FIELDS["pitch"],
+                    f"{tpath}.pitch",
+                    raw_body.get("pitch", assy_t.pitch),
+                    f"Tipo '{tname}' tem n_rods*pitch = {assy_t.n_rods * assy_t.pitch * 1e3:.3f} mm > "
+                    f"assembly_pitch ({p_assy_eff * 1e3:.3f} mm).",
+                    line_map,
+                )
+            )
+
+        # Bocais específicos do tipo
+        ln_k = _validate_float(raw_body, "lower_nozzle_k", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_k"], f"{tpath}.lower_nozzle_k", line_map, issues, default=None)
+        ln_blk = _validate_float(raw_body, "lower_nozzle_blockage", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_blockage"], f"{tpath}.lower_nozzle_blockage", line_map, issues, default=None)
+        un_k = _validate_float(raw_body, "upper_nozzle_k", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_k"], f"{tpath}.upper_nozzle_k", line_map, issues, default=None)
+        un_blk = _validate_float(raw_body, "upper_nozzle_blockage", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_blockage"], f"{tpath}.upper_nozzle_blockage", line_map, issues, default=None)
+
+        # Grades espaçadoras específicas do tipo (None -> herda do núcleo)
+        sg_t: SpacerGridsInput | None = None
+        if "spacer_grids" in raw_body and raw_body["spacer_grids"] is not None:
+            sg_sub = _extract_section(
+                raw_body,
+                "spacer_grids",
+                CORE_ASSEMBLY_TYPE_FIELDS["spacer_grids"],
+                f"{tpath}.spacer_grids",
+                line_map,
+                issues,
+            )
+            if sg_sub is not None:
+                sg_t = _parse_spacer_grids({"spacer_grids": sg_sub}, assy_t.height, line_map, issues)
+
+        # Bloqueios axiais localizados específicos do tipo
+        blks_t: tuple[LocalAxialBlockageSpec, ...] = ()
+        if "local_blockages" in raw_body and raw_body["local_blockages"] is not None:
+            blks_t = _parse_local_blockages(
+                raw_body["local_blockages"],
+                f"{tpath}.local_blockages",
+                assy_t.n_rods,
+                assy_t.height,
+                line_map,
+                issues,
+            )
+
+        # Dilatação/swelling local de pinos: "ry,rx": <comprimento>
+        d_ovrs: list[tuple[tuple[int, int], float]] = []
+        if "rod_diameter_overrides" in raw_body and raw_body["rod_diameter_overrides"] is not None:
+            raw_do = raw_body["rod_diameter_overrides"]
+            do_spec = CORE_ASSEMBLY_TYPE_FIELDS["rod_diameter_overrides"]
+            if is_banana_token(raw_do) or not isinstance(raw_do, Mapping):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        do_spec,
+                        f"{tpath}.rod_diameter_overrides",
+                        raw_do,
+                        "Esperado mapeamento YAML `'ry,rx': diâmetro` (ex.: `\"8,7\": 10.4 mm`).",
+                        line_map,
+                    )
+                )
+            else:
+                for rk, rv in raw_do.items():
+                    kpath = f"{tpath}.rod_diameter_overrides.{rk}"
+                    coord = _parse_coord_tuple(rk, 2)
+                    if coord is None:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                do_spec, kpath, rk, f"Coordenada de pino inválida {rk!r}: use `'ry,rx'`.", line_map
+                            )
+                        )
+                        continue
+                    ry, rx = int(coord[0]), int(coord[1])
+                    if not (0 <= ry < assy_t.n_rods and 0 <= rx < assy_t.n_rods):
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                do_spec,
+                                kpath,
+                                rk,
+                                f"Pino ({ry}, {rx}) fora dos limites [0, {assy_t.n_rods - 1}] do tipo '{tname}'.",
+                                line_map,
+                            )
+                        )
+                        continue
+                    if is_banana_token(rv):
+                        issues.append(_make_banana_or_invalid_issue(do_spec, kpath, rv, "", line_map))
+                        continue
+                    dv, derr = parse_quantity(rv, "length")
+                    if derr or dv is None or dv <= 0.0:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                do_spec, kpath, rv, derr or "Diâmetro deve ser > 0.", line_map
+                            )
+                        )
+                        continue
+                    d_ovrs.append(((ry, rx), float(dv)))
+
+        # Bowing lateral local de pinos: "ry,rx": [dx, dy]
+        bow_ovrs: list[tuple[tuple[int, int], tuple[float, float]]] = []
+        if "rod_bowing_offsets" in raw_body and raw_body["rod_bowing_offsets"] is not None:
+            raw_bo = raw_body["rod_bowing_offsets"]
+            bo_spec = CORE_ASSEMBLY_TYPE_FIELDS["rod_bowing_offsets"]
+            if is_banana_token(raw_bo) or not isinstance(raw_bo, Mapping):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        bo_spec,
+                        f"{tpath}.rod_bowing_offsets",
+                        raw_bo,
+                        "Esperado mapeamento YAML `'ry,rx': [dx, dy]` (ex.: `\"8,7\": [0.65 mm, 0.30 mm]`).",
+                        line_map,
+                    )
+                )
+            else:
+                for rk, rv in raw_bo.items():
+                    kpath = f"{tpath}.rod_bowing_offsets.{rk}"
+                    coord = _parse_coord_tuple(rk, 2)
+                    if coord is None:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                bo_spec, kpath, rk, f"Coordenada de pino inválida {rk!r}: use `'ry,rx'`.", line_map
+                            )
+                        )
+                        continue
+                    ry, rx = int(coord[0]), int(coord[1])
+                    if not (0 <= ry < assy_t.n_rods and 0 <= rx < assy_t.n_rods):
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                bo_spec,
+                                kpath,
+                                rk,
+                                f"Pino ({ry}, {rx}) fora dos limites [0, {assy_t.n_rods - 1}] do tipo '{tname}'.",
+                                line_map,
+                            )
+                        )
+                        continue
+                    if (
+                        is_banana_token(rv)
+                        or not isinstance(rv, Sequence)
+                        or isinstance(rv, (str, bytes))
+                        or len(rv) != 2
+                    ):
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                bo_spec,
+                                kpath,
+                                rv,
+                                "Esperado par `[dx, dy]` de deslocamentos de bowing (ex.: `[0.65 mm, -0.30 mm]`).",
+                                line_map,
+                            )
+                        )
+                        continue
+                    dx_v, dx_err = parse_quantity(rv[0], "length")
+                    dy_v, dy_err = parse_quantity(rv[1], "length")
+                    if dx_err or dy_err or dx_v is None or dy_v is None:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                bo_spec,
+                                kpath,
+                                rv,
+                                dx_err or dy_err or "Componentes `[dx, dy]` devem ser comprimentos finitos.",
+                                line_map,
+                            )
+                        )
+                        continue
+                    bow_ovrs.append(((ry, rx), (float(dx_v), float(dy_v))))
+
+        # Vareta 1D específica do tipo (None -> herda da seção `fuel` global)
+        fuel_t: FuelInput | None = None
+        if "fuel" in raw_body and raw_body["fuel"] is not None:
+            fuel_sub = _extract_section(
+                raw_body,
+                "fuel",
+                CORE_ASSEMBLY_TYPE_FIELDS["fuel"],
+                f"{tpath}.fuel",
+                line_map,
+                issues,
+            )
+            if fuel_sub is not None:
+                fuel_t = _parse_fuel(
+                    {"fuel": fuel_sub}, "core", None, assy_t.rod_diameter, line_map, issues
+                )
+
+        _validate_pin_clearances(
+            tname, tpath, assy_t, p_assy_eff, d_ovrs, bow_ovrs, line_map, issues
+        )
+
+        parsed_types.append(
+            CoreAssemblyTypeInput(
+                name=tname,
+                assembly=assy_t,
+                description=desc or "",
+                spacer_grids=sg_t,
+                local_blockages=blks_t,
+                lower_nozzle_k=ln_k,
+                lower_nozzle_blockage=ln_blk,
+                upper_nozzle_k=un_k,
+                upper_nozzle_blockage=un_blk,
+                rod_diameter_overrides=tuple(sorted(d_ovrs, key=lambda x: x[0])),
+                rod_bowing_offsets=tuple(sorted(bow_ovrs, key=lambda x: x[0])),
+                fuel=fuel_t,
+            )
+        )
+
+    return tuple(parsed_types)
+
+
+def _parse_assembly_type_assignments(
+    sec: Mapping[str, Any],
+    core_mask: tuple[tuple[bool, ...], ...],
+    valid_type_names: set[str],
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> tuple[tuple[tuple[int, int], str], ...]:
+    """Lê `assembly_type_map` (matriz 2D / strings) e/ou `assembly_type_overrides` (`'ay,ax': tipo`)."""
+    assignments: dict[tuple[int, int], str] = {}
+    n_ay = len(core_mask)
+    n_ax = len(core_mask[0]) if n_ay > 0 else 0
+    sorted_valid = sorted(valid_type_names)
+
+    # 1. assembly_type_map (opcional): lista de strings separadas por espaço ou matriz 2D de nomes
+    if "assembly_type_map" in sec and sec["assembly_type_map"] is not None:
+        raw_map = sec["assembly_type_map"]
+        map_spec = CORE_GEOMETRY_FIELDS["assembly_type_map"]
+        if is_banana_token(raw_map) or not isinstance(raw_map, Sequence) or isinstance(raw_map, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    map_spec,
+                    "geometry.assembly_type_map",
+                    raw_map,
+                    f"Esperada lista de {n_ay} linhas com {n_ax} tokens cada (nomes em {sorted_valid} ou `.`).",
+                    line_map,
+                )
+            )
+        elif len(raw_map) != n_ay:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    map_spec,
+                    "geometry.assembly_type_map",
+                    raw_map,
+                    f"`assembly_type_map` deve ter {n_ay} linhas (mesmo shape de `core_mask`), recebido {len(raw_map)}.",
+                    line_map,
+                )
+            )
+        else:
+            for ay, raw_row in enumerate(raw_map):
+                rpath = f"geometry.assembly_type_map[{ay}]"
+                if isinstance(raw_row, str):
+                    tokens = raw_row.split()
+                elif isinstance(raw_row, Sequence) and not isinstance(raw_row, bytes):
+                    tokens = ["." if v is None else str(v).strip() for v in raw_row]
+                else:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            map_spec, rpath, raw_row, "Linha de `assembly_type_map` deve ser string ou lista.", line_map
+                        )
+                    )
+                    continue
+                if len(tokens) != n_ax:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            map_spec,
+                            rpath,
+                            raw_row,
+                            f"Linha {ay} de `assembly_type_map` deve ter {n_ax} colunas, recebido {len(tokens)}.",
+                            line_map,
+                        )
+                    )
+                    continue
+                for ax, tok in enumerate(tokens):
+                    if not tok or tok == ".":
+                        continue
+                    if not core_mask[ay][ax]:
+                        continue
+                    if is_banana_token(tok) or tok not in valid_type_names:
+                        sugg = suggest_closest(tok, sorted_valid)
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                map_spec,
+                                rpath,
+                                tok,
+                                f"Tipo de elemento desconhecido {tok!r} em ({ay}, {ax}). "
+                                f"Tipos disponíveis: {', '.join(sorted_valid)}.",
+                                line_map,
+                                suggestion=sugg,
+                            )
+                        )
+                        continue
+                    if tok != "default":
+                        assignments[(ay, ax)] = tok
+
+    # 2. assembly_type_overrides (opcional): mapeamento "'ay,ax': nome_tipo"
+    if "assembly_type_overrides" in sec and sec["assembly_type_overrides"] is not None:
+        raw_ovr = sec["assembly_type_overrides"]
+        ovr_spec = CORE_GEOMETRY_FIELDS["assembly_type_overrides"]
+        if is_banana_token(raw_ovr) or not isinstance(raw_ovr, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    ovr_spec,
+                    "geometry.assembly_type_overrides",
+                    raw_ovr,
+                    f"Esperado mapeamento YAML `'ay,ax': <tipo>` com tipos em {sorted_valid}.",
+                    line_map,
+                )
+            )
+        else:
+            for rk, rv in raw_ovr.items():
+                kpath = f"geometry.assembly_type_overrides.{rk}"
+                coord = _parse_coord_tuple(rk, 2)
+                if coord is None:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            ovr_spec, kpath, rk, f"Coordenada inválida {rk!r}: use `'ay,ax'`.", line_map
+                        )
+                    )
+                    continue
+                ay, ax = int(coord[0]), int(coord[1])
+                _check_core_coord(ay, ax, core_mask, ovr_spec, kpath, line_map, issues)
+                if is_banana_token(rv) or not isinstance(rv, str) or rv.strip() not in valid_type_names:
+                    sugg = suggest_closest(str(rv), sorted_valid) if isinstance(rv, str) else None
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            ovr_spec,
+                            kpath,
+                            rv,
+                            f"Tipo de elemento desconhecido {rv!r} em ({ay}, {ax}). "
+                            f"Tipos disponíveis: {', '.join(sorted_valid)}.",
+                            line_map,
+                            suggestion=sugg,
+                        )
+                    )
+                    continue
+                tname = rv.strip()
+                if tname == "default":
+                    assignments.pop((ay, ax), None)
+                else:
+                    assignments[(ay, ax)] = tname
+
+    return tuple(sorted(assignments.items(), key=lambda it: it[0]))
 
 
 def _parse_psbt_geometry(
@@ -3098,6 +3834,126 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
                     }
                 noz_d["upper"] = ud
             g["nozzles"] = noz_d
+        if c.assembly_types:
+            types_d: dict[str, Any] = {}
+            for at in c.assembly_types:
+                td = _bundle_to_dict(at.assembly, include_type=False)
+                if at.description:
+                    td["description"] = at.description
+                if at.lower_nozzle_k is not None:
+                    td["lower_nozzle_k"] = at.lower_nozzle_k
+                if at.lower_nozzle_blockage is not None:
+                    td["lower_nozzle_blockage"] = at.lower_nozzle_blockage
+                if at.upper_nozzle_k is not None:
+                    td["upper_nozzle_k"] = at.upper_nozzle_k
+                if at.upper_nozzle_blockage is not None:
+                    td["upper_nozzle_blockage"] = at.upper_nozzle_blockage
+                if at.rod_diameter_overrides:
+                    td["rod_diameter_overrides"] = {
+                        _coord_key(k): v for k, v in at.rod_diameter_overrides
+                    }
+                if at.rod_bowing_offsets:
+                    td["rod_bowing_offsets"] = {
+                        _coord_key(k): [dx, dy] for k, (dx, dy) in at.rod_bowing_offsets
+                    }
+                if at.local_blockages:
+                    td["local_blockages"] = [
+                        {
+                            "z_center": blk.z_center,
+                            "length": blk.length,
+                            "blockage_ratio": blk.blockage_ratio,
+                            **(
+                                {"k_loss_override": blk.k_loss_override}
+                                if blk.k_loss_override is not None
+                                else {}
+                            ),
+                            **(
+                                {"subchannels": [[sy, sx] for sy, sx in blk.subchannels]}
+                                if blk.subchannels
+                                else {}
+                            ),
+                            **({"description": blk.description} if blk.description else {}),
+                        }
+                        for blk in at.local_blockages
+                    ]
+                if at.spacer_grids is not None:
+                    sg_t = at.spacer_grids
+                    sg_td: dict[str, Any] = {
+                        "preset": sg_t.preset,
+                        "loss_model": sg_t.loss_model,
+                        "vane_pattern": sg_t.vane_pattern,
+                        "decay_superposition": sg_t.decay_superposition,
+                    }
+                    if sg_t.preset == "legacy_mid":
+                        sg_td["k_grid_mid"] = sg_t.k_grid_mid
+                    if sg_t.preset == "uniform_mv":
+                        sg_td["n_grids"] = sg_t.n_grids
+                        sg_td["k_loss"] = sg_t.k_loss
+                    if sg_t.items:
+                        sg_td["items"] = [
+                            {
+                                "z_center": gr.z_center,
+                                "strap_height": gr.strap_height,
+                                "grid_type": gr.grid_type,
+                                "loss_model": gr.loss_model,
+                                "k_loss": gr.k_loss,
+                                "blockage_ratio": gr.blockage_ratio,
+                                "eps_strap": gr.eps_strap,
+                                "eps_spring": gr.eps_spring,
+                                "eps_vane": gr.eps_vane,
+                                "cd_strap": gr.cd_strap,
+                                "cd_spring": gr.cd_spring,
+                                "cd_vane": gr.cd_vane,
+                                "f_strap": gr.f_strap,
+                                "vane_pattern": gr.vane_pattern,
+                                "vane_angle_deg": gr.vane_angle_deg,
+                                "delta_beta_mv": gr.delta_beta_mv,
+                                "decay_length_mix_dh": gr.decay_length_mix_dh,
+                                "vane_force_strength": gr.vane_force_strength,
+                                "decay_length_vane_dh": gr.decay_length_vane_dh,
+                                "tdc": gr.tdc,
+                                "f_chf_override": gr.f_chf_override,
+                                **(
+                                    {"channel_type_factors": dict(gr.channel_type_factors)}
+                                    if gr.channel_type_factors
+                                    else {}
+                                ),
+                                **(
+                                    {"per_channel_values": list(gr.per_channel_values)}
+                                    if gr.per_channel_values is not None
+                                    else {}
+                                ),
+                                **(
+                                    {"vane_pattern_custom": list(gr.vane_pattern_custom)}
+                                    if gr.vane_pattern_custom is not None
+                                    else {}
+                                ),
+                            }
+                            for gr in sg_t.items
+                        ]
+                    td["spacer_grids"] = sg_td
+                if at.fuel is not None:
+                    ft = at.fuel
+                    ft_d: dict[str, Any] = {
+                        "enabled": ft.enabled,
+                        "h_gap": ft.h_gap,
+                        "n_fuel_rings": ft.n_fuel_rings,
+                        "n_clad_rings": ft.n_clad_rings,
+                        "constant_k": ft.constant_k,
+                        "k_fuel_const": ft.k_fuel_const,
+                        "k_clad_const": ft.k_clad_const,
+                    }
+                    if ft.r_fuel is not None:
+                        ft_d["r_fuel"] = ft.r_fuel
+                    if ft.r_clad_inner is not None:
+                        ft_d["r_clad_inner"] = ft.r_clad_inner
+                    if ft.r_clad_outer is not None:
+                        ft_d["r_clad_outer"] = ft.r_clad_outer
+                    td["fuel"] = ft_d
+                types_d[at.name] = td
+            g["assembly_types"] = types_d
+        if c.assembly_type_map:
+            g["assembly_type_overrides"] = {_coord_key(k): v for k, v in c.assembly_type_map}
         doc["geometry"] = g
     elif sim.mode == "psbt" and sim.psbt is not None:
         p = sim.psbt

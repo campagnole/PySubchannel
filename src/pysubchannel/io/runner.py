@@ -32,6 +32,7 @@ from pysubchannel.benchmarks.psbt import (
 from pysubchannel.core.builders import PWRAssembly
 from pysubchannel.core.core_map import (
     AssemblySummary,
+    CoreAssemblyTypeSpec,
     CoreBypassSpec,
     CoreModel,
     LowerNozzleSpec,
@@ -55,6 +56,7 @@ from pysubchannel.core.state import FluidTable2D
 from pysubchannel.io.input_file import (
     BundleGeometryInput,
     CoreGeometryInput,
+    FuelInput,
     SimulationInput,
     SpacerGridsInput,
     resolve_core_mask_array,
@@ -141,6 +143,14 @@ class SimulationRunResult:
             payload["benchmark"] = dict(self.benchmark_comparison)
         if self.assembly_summaries:
             payload["assemblies"] = [asdict(s) for s in self.assembly_summaries]
+        if self.core_model is not None:
+            type_counts: dict[str, int] = {}
+            for slot in self.core_model.assembly_slots:
+                type_counts[slot.assembly_type] = type_counts.get(slot.assembly_type, 0) + 1
+            payload["core_heterogeneity"] = {
+                "is_heterogeneous": self.core_model.is_heterogeneous,
+                "assembly_type_counts": type_counts,
+            }
         return payload
 
     def format_report(self) -> str:
@@ -175,10 +185,17 @@ class SimulationRunResult:
 
         if self.assembly_summaries:
             hot = max(self.assembly_summaries, key=lambda s: s.t_out_max_k)
+            type_tag = f"{hot.assembly_type} | " if (self.core_model is not None and self.core_model.is_heterogeneous) else ""
             lines.append(
-                f"  Núcleo ({len(self.assembly_summaries)} elem.): quente=({hot.ay},{hot.ax}) [{hot.fidelity}] "
+                f"  Núcleo ({len(self.assembly_summaries)} elem.): quente=({hot.ay},{hot.ax}) [{type_tag}{hot.fidelity}] "
                 f"T_out,max={hot.t_out_max_k:.2f} K | α_max={hot.max_void:.4f} | DNBR={hot.min_dnbr:.3f}"
             )
+            if self.core_model is not None and self.core_model.is_heterogeneous:
+                counts: dict[str, int] = {}
+                for s in self.assembly_summaries:
+                    counts[s.assembly_type] = counts.get(s.assembly_type, 0) + 1
+                dist_str = ", ".join(f"{k}={v}" for k, v in counts.items())
+                lines.append(f"  Tipos no núcleo: {len(counts)} ({dist_str})")
         if self.benchmark_comparison is not None:
             bc = self.benchmark_comparison
             lines.append(
@@ -308,10 +325,9 @@ def _resolve_spacer_grids(sg: SpacerGridsInput, height: float) -> tuple[SpacerGr
     )
 
 
-def _build_fuel_spec(sim: SimulationInput, rod_diameter: float) -> FuelRodSpec | None:
-    if not sim.fuel.enabled:
+def _build_fuel_spec_from_input(fu: FuelInput, rod_diameter: float) -> FuelRodSpec | None:
+    if not fu.enabled:
         return None
-    fu = sim.fuel
     scale = rod_diameter / 9.50e-3
     return FuelRodSpec(
         r_fuel=4.095e-3 * scale if fu.r_fuel is None else fu.r_fuel,
@@ -324,6 +340,10 @@ def _build_fuel_spec(sim: SimulationInput, rod_diameter: float) -> FuelRodSpec |
         k_fuel_const=fu.k_fuel_const,
         k_clad_const=fu.k_clad_const,
     )
+
+
+def _build_fuel_spec(sim: SimulationInput, rod_diameter: float) -> FuelRodSpec | None:
+    return _build_fuel_spec_from_input(sim.fuel, rod_diameter)
 
 
 def _build_assembly_from_input(
@@ -418,9 +438,18 @@ def _validate_thermodynamic_state(
     return t_sat_out
 
 
-def build_simulation(sim: SimulationInput) -> BuiltSimulation:
+def build_simulation(
+    sim: SimulationInput,
+    *,
+    fluid_table: FluidTable2D | None = None,
+    fluid_source_label: str | None = None,
+) -> BuiltSimulation:
     """Compila um ``SimulationInput`` validado em objetos SI prontos para ``session.solve()``."""
-    fluid, actual_fluid_source = _build_fluid_table(sim)
+    if fluid_table is not None:
+        fluid = fluid_table
+        actual_fluid_source = fluid_source_label or sim.fluid.source
+    else:
+        fluid, actual_fluid_source = _build_fluid_table(sim)
     t_sat_out = _validate_thermodynamic_state(sim, fluid)
     backend = NumbaCPUBackend()
     limits = DesignLimits(
@@ -570,6 +599,38 @@ def build_simulation(sim: SimulationInput) -> BuiltSimulation:
         for coord in c.zoom_assemblies:
             assy_fids[coord] = "pin_by_pin"
 
+        compiled_type_specs: dict[str, CoreAssemblyTypeSpec] = {}
+        for at in c.assembly_types:
+            grids_t = (
+                _resolve_spacer_grids(at.spacer_grids, at.assembly.height)
+                if at.spacer_grids is not None
+                else None
+            )
+            assy_t = _build_assembly_from_input(
+                at.assembly,
+                grids_t if grids_t is not None else (),
+                sim.spacer_grids.decay_superposition,
+            )
+            fuel_spec_t = (
+                _build_fuel_spec_from_input(at.fuel, assy_t.rod_diameter)
+                if at.fuel is not None
+                else None
+            )
+            compiled_type_specs[at.name] = CoreAssemblyTypeSpec.create(
+                name=at.name,
+                assembly=assy_t,
+                description=at.description,
+                spacer_grids=grids_t,
+                local_blockages=at.local_blockages,
+                lower_nozzle_k=at.lower_nozzle_k,
+                lower_nozzle_blockage=at.lower_nozzle_blockage,
+                upper_nozzle_k=at.upper_nozzle_k,
+                upper_nozzle_blockage=at.upper_nozzle_blockage,
+                rod_diameter_overrides=dict(at.rod_diameter_overrides),
+                rod_bowing_offsets=dict(at.rod_bowing_offsets),
+                fuel_spec=fuel_spec_t,
+            )
+
         core_builder = ReactorCoreBuilder(
             assembly=assy,
             core_mask=resolve_core_mask_array(c),
@@ -586,6 +647,8 @@ def build_simulation(sim: SimulationInput) -> BuiltSimulation:
             spacer_grids=grids,
             decay_superposition=sim.spacer_grids.decay_superposition,
             compute_divfree_swirl=c.compute_divfree_swirl,
+            assembly_types=compiled_type_specs or None,
+            assembly_type_map=dict(c.assembly_type_map) if c.assembly_type_map else None,
         )
         core_model = core_builder.build()
         fuel_spec = _build_fuel_spec(sim, assy.rod_diameter)

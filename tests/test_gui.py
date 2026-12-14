@@ -390,3 +390,274 @@ def test_gui_master_tabs_console_sse_streaming_warnings_and_cancel(tmp_path: Pat
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=3.0)
+
+
+def test_gui_new_core_presets_nuscale_custom_and_heterogeneous(tmp_path: Path):
+    """Valida os novos presets NuScale, SMR Customizado, Núcleo Heterogêneo e controles sidebar v0.3.2."""
+    svc = SimulationService(output_dir=tmp_path)
+
+    # 1. Núcleo 3x3 Heterogêneo + Anômalo (v0.3.2)
+    res_het = svc.run_simulation(
+        SimulationRequest.from_dict(
+            {
+                "preset": "core_heterogeneous_mixed",
+                "n_z": 12,
+                "fluid_source": "analytic",
+                "solve_fuel": True,
+                "max_outer_iter": 100,
+            }
+        )
+    )
+    assert res_het["meta"]["mode"] == "core"
+    assert res_het["summary"]["mass_conservation_rel_err"] < 1e-12
+    assert res_het["summary"]["energy_conservation_rel_err"] < 1e-11
+    assert res_het["core"]["is_heterogeneous"] is True
+    assert res_het["core"]["assembly_type_counts"] == {
+        "default": 4,
+        "lta_fino_ifm": 4,
+        "anomalo_deformado": 1,
+    }
+    center_row = next(a for a in res_het["core"]["assemblies"] if a["ay"] == 1 and a["ax"] == 1)
+    assert center_row["assembly_type"] == "anomalo_deformado"
+    assert center_row["has_axial_blockage"] is True
+
+    dd_center = svc.get_last_core_assembly_drilldown(1, 1)
+    assert dd_center["assembly_type"] == "anomalo_deformado"
+    assert dd_center["has_axial_blockage"] is True
+    assert dd_center["fidelity"] == "pin_by_pin"
+
+    vtk_het = svc.export_last_vtk()
+    assert len(vtk_het["files"]) == 1
+    vtu_bytes = Path(vtk_het["files"][0]["path"]).read_bytes()
+    assert b"assembly_type_id" in vtu_bytes
+
+    # 2. Reator SMR NuScale NPM-160 (37 elementos, H = 2,00 m)
+    res_nu = svc.run_simulation(
+        SimulationRequest.from_dict(
+            {
+                "preset": "core_nuscale",
+                "n_z": 10,
+                "fluid_source": "analytic",
+                "solve_fuel": False,
+                "core_fidelity": "lumped_1ch",
+            }
+        )
+    )
+    assert res_nu["core"]["n_assemblies"] == 37
+    assert pytest.approx(res_nu["meta"]["height_m"], abs=1e-4) == 2.00
+    assert res_nu["summary"]["mass_conservation_rel_err"] < 1e-12
+    assert res_nu["summary"]["energy_conservation_rel_err"] < 1e-11
+
+    # 3. Reator SMR Customizado (21 elementos 7x7, H = 2,40 m)
+    res_smr = svc.run_simulation(
+        SimulationRequest.from_dict(
+            {
+                "preset": "core_custom_reactor",
+                "n_z": 10,
+                "fluid_source": "analytic",
+                "solve_fuel": False,
+                "core_fidelity": "lumped_1ch",
+            }
+        )
+    )
+    assert res_smr["core"]["n_assemblies"] == 21
+    assert pytest.approx(res_smr["meta"]["height_m"], abs=1e-4) == 2.40
+    assert res_smr["summary"]["mass_conservation_rel_err"] < 1e-12
+    assert res_smr["summary"]["energy_conservation_rel_err"] < 1e-11
+
+    # 4. Habilitando elementos distintos manualmente na sidebar sobre o mini-núcleo 3x3
+    res_ovr = svc.run_simulation(
+        SimulationRequest.from_dict(
+            {
+                "preset": "core_minicore_3x3_zooming",
+                "n_z": 8,
+                "fluid_source": "analytic",
+                "solve_fuel": False,
+                "core_fidelity": "lumped_1ch",
+                "core_heterogeneous_enabled": True,
+                "core_assembly_types_yaml": "lta_teste:\n  rod_diameter: 9.14 mm\n  lower_nozzle_k: 2.5",
+                "core_assembly_type_map_spec": "1,1: lta_teste",
+            }
+        )
+    )
+    assert res_ovr["core"]["is_heterogeneous"] is True
+    assert res_ovr["core"]["assembly_type_counts"] == {"default": 8, "lta_teste": 1}
+    assert res_ovr["summary"]["mass_conservation_rel_err"] < 1e-12
+    assert res_ovr["summary"]["energy_conservation_rel_err"] < 1e-11
+
+
+def test_gui_yaml_studio_and_banana_http_endpoints(tmp_path: Path):
+    """Valida aba Arquivo YAML, validador Banana, exportação da GUI e execução SSE via HTTP."""
+    httpd = create_server(host="127.0.0.1", port=0, output_dir=tmp_path)
+    port = int(httpd.server_address[1])
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # 1. HTML inclui novos controles heterogêneos e Studio Arquivo YAML
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+            assert 'id="core_heterogeneous_enabled"' in html
+            assert 'id="core-types-badge"' in html
+            assert 'value="assembly_type_id"' in html
+            assert 'id="pill-yaml"' in html
+            assert 'id="view-yaml"' in html
+            assert 'id="yaml-editor"' in html
+
+        # 2. /api/presets inclui os 3 novos presets de núcleo e catálogo YAML
+        with urlopen(f"{base}/api/presets") as resp:
+            presets_data = json.loads(resp.read().decode("utf-8"))
+            core_ids = {p["id"] for p in presets_data["presets"] if p["mode"] == "core"}
+            assert {"core_heterogeneous_mixed", "core_nuscale", "core_custom_reactor"} <= core_ids
+            yaml_ids = {p["id"] for p in presets_data["yaml_presets"]}
+            assert {"core_heterogeneous_mixed", "core_nuscale", "core_custom_reactor", "pwr_3x3"} <= yaml_ids
+
+        # 3. GET /api/yaml/presets e GET /api/yaml/preset/<id>
+        with urlopen(f"{base}/api/yaml/preset/core_nuscale") as resp:
+            assert resp.status == 200
+            nu_yaml = json.loads(resp.read().decode("utf-8"))
+            assert "NuFuel-HTP2" in nu_yaml["yaml"]
+
+        with urlopen(f"{base}/api/yaml/preset/core_heterogeneous_mixed") as resp:
+            assert resp.status == 200
+            het_yaml_txt = json.loads(resp.read().decode("utf-8"))["yaml"]
+            assert "anomalo_deformado" in het_yaml_txt
+
+        # 4. POST /api/yaml/validate — válido e modo Banana
+        val_ok_req = Request(
+            f"{base}/api/yaml/validate",
+            data=json.dumps({"yaml": het_yaml_txt}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(val_ok_req) as resp:
+            v_ok = json.loads(resp.read().decode("utf-8"))
+            assert v_ok["ok"] is True
+            assert v_ok["mode"] == "core"
+            assert any("Heterogêneo" in ln for ln in v_ok["summary_lines"])
+
+        banana_yaml = "preset: pwr_3x3\nsolver:\n  void_model: banana\n"
+        val_ban_req = Request(
+            f"{base}/api/yaml/validate",
+            data=json.dumps({"yaml": banana_yaml}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(val_ban_req) as resp:
+            v_ban = json.loads(resp.read().decode("utf-8"))
+            assert v_ban["ok"] is False
+            assert v_ban["has_banana"] is True
+            assert "Ops! Isso não está certo" in v_ban["error"]
+            assert "Esperamos por algo assim:" in v_ban["error"]
+            assert "chexal_lellouche" in v_ban["error"]
+
+        # 5. POST /api/yaml/export gera YAML executável da configuração GUI (round-trip válido)
+        exp_req = Request(
+            f"{base}/api/yaml/export",
+            data=json.dumps(
+                {
+                    "preset": "core_nuscale",
+                    "n_z": 10,
+                    "fluid_source": "analytic",
+                    "core_fidelity": "lumped_1ch",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(exp_req) as resp:
+            exp_data = json.loads(resp.read().decode("utf-8"))
+            assert exp_data["mode"] == "core"
+            assert exp_data["filename"].endswith(".yaml")
+            exported_yaml = exp_data["yaml"]
+
+        reval_req = Request(
+            f"{base}/api/yaml/validate",
+            data=json.dumps({"yaml": exported_yaml}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(reval_req) as resp:
+            assert json.loads(resp.read().decode("utf-8"))["ok"] is True
+
+        # 6. POST /api/yaml/run — modo bundle síncrono e erro 400 Banana
+        fast_bundle_yaml = (
+            "preset: pwr_3x3\n"
+            "geometry:\n  n_z: 8\n"
+            "fluid:\n  source: analytic\n"
+            "fuel:\n  enabled: false\n"
+        )
+        run_req = Request(
+            f"{base}/api/yaml/run",
+            data=json.dumps({"yaml": fast_bundle_yaml}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(run_req) as resp:
+            assert resp.status == 200
+            run_data = json.loads(resp.read().decode("utf-8"))
+            assert run_data["meta"]["source"] == "yaml"
+            assert run_data["meta"]["mode"] == "bundle"
+            assert run_data["summary"]["mass_conservation_rel_err"] < 1e-12
+            assert run_data["summary"]["energy_conservation_rel_err"] < 1e-11
+
+        bad_run_req = Request(
+            f"{base}/api/yaml/run",
+            data=json.dumps({"yaml": banana_yaml}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_info:
+            urlopen(bad_run_req)
+        assert exc_info.value.code == 400
+        err_body = json.loads(exc_info.value.read().decode("utf-8"))
+        assert err_body["banana"] is True
+        assert "Ops! Isso não está certo" in err_body["error"]
+
+        # 7. POST /api/yaml/start + SSE streaming em núcleo heterogêneo + VTK export
+        fast_het_yaml = (
+            "preset: core_heterogeneous_mixed\n"
+            "geometry:\n  n_z: 8\n  default_fidelity: lumped_1ch\n  zoom_assemblies: []\n"
+            "  assembly_fidelities: {}\n"
+            "fluid:\n  source: analytic\n"
+            "fuel:\n  enabled: false\n"
+        )
+        start_req = Request(
+            f"{base}/api/yaml/start",
+            data=json.dumps({"yaml": fast_het_yaml}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(start_req) as resp:
+            started = json.loads(resp.read().decode("utf-8"))
+            assert started["status"] == "running"
+            assert started["mode"] == "core"
+            job_id = started["job_id"]
+
+        sse_events: list[dict[str, object]] = []
+        with urlopen(f"{base}/api/simulate/stream/{job_id}", timeout=30) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8").strip()
+                if line.startswith("data:"):
+                    ev = json.loads(line[5:].strip())
+                    sse_events.append(ev)
+                    if ev.get("type") in ("done", "cancelled", "error"):
+                        break
+
+        done_ev = next(ev for ev in sse_events if ev.get("type") == "done")
+        het_res = done_ev["result"]
+        assert isinstance(het_res, dict)
+        assert het_res["meta"]["source"] == "yaml"
+        assert het_res["core"]["is_heterogeneous"] is True
+        assert het_res["summary"]["mass_conservation_rel_err"] < 1e-12
+
+        vtk_req = Request(f"{base}/api/export-vtk", data=b"{}", method="POST")
+        with urlopen(vtk_req) as resp:
+            vtk_out = json.loads(resp.read().decode("utf-8"))
+            assert len(vtk_out["files"]) == 1
+            assert Path(vtk_out["files"][0]["path"]).is_file()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)

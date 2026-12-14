@@ -273,3 +273,33 @@ Para sistemas de $10^5\text{–}10^6+$ incógnitas, o sistema SPD de correção 
 2. **Correção de espaço grosso (agregação por `coarse_group`):** projeta o resíduo no espaço agregado por elemento/bloco ($A_c = R A P$), resolve $A_c e_c = R r$ e prolonga $P e_c$, eliminando modos globais de pressão inter-elementos e saltos de escala no *zooming*.
 3. **AMG opcional (`pyamg`):** selecionável via `SolverConfig.linear_solver = "pcg_pyamg"` (dependência opcional MIT).
 4. **Energia paralela por multicoloração:** varredura Gauss-Seidel implícita plano-a-plano paralela sobre classes de cor independentes do grafo lateral, preservando exatamente a matriz M e a conservação global de energia ($< 10^{-11}$).
+
+### 10.6 Núcleos Heterogêneos, Elementos Distintos e Combustível Anômalo (`v0.3.2`)
+O construtor multi-escala (`ReactorCoreBuilder`) suporta opcionalmente um **catálogo de tipos distintos de elementos combustíveis** (`CoreAssemblyTypeSpec`, distribuídos no mapa 2D do núcleo via `assembly_type_map`) compartilhando a mesma grade estrutural do vaso (mesmo passo entre elementos $P_{\text{assy}}$ e mesma altura ativa $H$). Todos os parâmetros são expressos exclusivamente em unidades SI (`float64`) e pré-compilados no contrato SoA padrão `SubchannelGeometry` / `RodTopology`, preservando exatamente a conservação global de massa ($< 10^{-12}$), energia ($< 10^{-11}$) e a regressão zero em núcleos homogêneos:
+
+1. **Geometria Distinta por Tipo de Elemento (Núcleos Mistos / LTAs):**
+   Cada tipo de elemento $t$ pode definir seu próprio `PWRAssembly` ($N_{\text{rods},t}$, $P_{\text{pin},t}$, $D_{\text{rod},t}$, $D_{\text{gt},t}$ e mapa de tubos guias), sujeito à restrição geométrica $N_{\text{rods},t}\,P_{\text{pin},t} \le P_{\text{assy}}$ e $H_t = H$, com largura de canal de borda local $w_{\text{edge},t} = \frac{1}{2} P_{\text{pin},t} + \frac{1}{2}(P_{\text{assy}} - N_{\text{rods},t} P_{\text{pin},t})$.
+   - Na fronteira **`shared`** entre dois elementos `pin_by_pin` adjacentes com a mesma partição de borda, o subcanal compartilhado $i$ acumula exatamente área, perímetros e a **fração de pertencimento ponderada por área** $f_{i,t} = A_{i,t} / A_i$ ($\sum_t f_{i,t} = 1$).
+   - Entre elementos de redes incompatíveis ($N_{\text{rods},t_1} \neq N_{\text{rods},t_2}$ ou $P_{\text{pin},t_1} \neq P_{\text{pin},t_2}$), as faces não coincidentes permanecem conectadas por gaps laterais 1-para-$N$ exatos via varredura de interseção de faces.
+
+2. **Dilatação Local (*Swelling* / *Ballooning*) e Envergamento Lateral (*Bowing*) de Varetas:**
+   Para estudo de combustíveis anômalos, cada tipo de elemento admite sobrescritas locais por pino $(r_y, r_x)$:
+   - **Dilatação / *swelling*:** raio local $R_p = \frac{1}{2} D_{p} > 0$ substituindo o diâmetro nominal do pino $(r_y, r_x)$.
+   - **Envergamento lateral (*bowing*):** deslocamento do centro do pino $(\Delta x_p, \Delta y_p)$ [m] a partir da posição nominal $(x_{p,0}, y_{p,0})$, levando-o a $(x_p, y_p) = (x_{p,0} + \Delta x_p,\, y_{p,0} + \Delta y_p)$.
+   - **Interseção Analítica Exata Círculo–Retângulo:** para cada subcanal retangular $B_k = [x_{0,k}, x_{1,k}] \times [y_{0,k}, y_{1,k}]$ vizinho, a área obstruída $A_{\cap}(p, B_k)$ e o comprimento de arco contido $L_{\cap}(p, B_k)$ são integrados analiticamente em forma fechada (antiderivada exata de $\sqrt{R_p^2 - x^2}$ e particionamento angular exato), garantindo à precisão de máquina ($< 10^{-15}$):
+     $$\sum_k A_{\cap}(p, B_k) = \pi R_p^2, \qquad \sum_k L_{\cap}(p, B_k) = 2\pi R_p$$
+     Logo, o *bowing* puro conserva exatamente a área total de escoamento e o perímetro total do elemento, transferindo área de um subcanal comprimido para o subcanal oposto dilatado. O peso de repartição de potência vareta $\to$ subcanal $k$ acompanha exatamente a fração angular $w_{p \to k} = L_{\cap}(p, B_k) / (2\pi R_p)$ ($\sum_k w_{p \to k} = 1$).
+   - **Largura de Gap Exata Sob *Bowing* e Diâmetros Heterogêneos:** para qualquer par de pinos adjacentes $(a, b)$ delimitando um gap fino, a folga livre é a distância euclidiana mínima entre superfícies:
+     $$s_g = \sqrt{(x_b - x_a)^2 + (y_b - y_a)^2} - (R_a + R_b) > s_{\min}$$
+     com guarda geométrica estrita proibindo contato/interpenetração não física entre pinos ($s_g \le 10^{-5}\text{ m}$) ou com a fronteira do elemento.
+
+3. **Grades Espaçadoras e Bloqueios Axiais Localizados Distintos por Elemento:**
+   Cada tipo de elemento $t$ pode possuir seu próprio conjunto de grades espaçadoras $\mathcal{G}_t$ (elevações, alturas, modelos `direct`/`rehme`/`detailed_geometric`, perdas $K$, aletas, TDC) e bloqueios axiais localizados (`LocalAxialBlockageSpec` em $[z_c - L_b/2,\, z_c + L_b/2]$ sobre todo o elemento ou subcanais específicos $(i_y, i_x)$, usando $K_{\text{block}}(\varepsilon)$ de Idelchik/Borda-Carnot):
+   - A malha axial compartilhada `z_nodes` do núcleo alinha-se à **união** das faces de todas as grades e bloqueios axiais de todos os tipos ativos (fundindo faces separadas por menos de $\delta_{\text{snap}} = 2\text{ mm}$ para evitar células degeneradas).
+   - Quando uma grade ou bloqueio $g$ do tipo $t$ ocupa $m \ge 1$ volumes axiais contíguos $n \in [n_1, n_2]$ com espessura total $L_g = \sum_{n=n_1}^{n_2} \Delta z_n$, sua perda localizada é distribuída conservativamente na proporção $\Delta z_n / L_g$:
+     $$K_{n,i}^{(t)} \mathrel{+}= K_{g,i}\,\frac{\Delta z_n}{L_g}, \qquad \sum_{n=n_1}^{n_2} K_{n,i}^{(t)} = K_{g,i}$$
+   - Nos canais internos de um elemento do tipo $t$, $f_{i,t} = 1$ (efeito 100% exclusivo das grades/bloqueios do tipo $t$); em canais compartilhados na interface entre tipos distintos, $K_{n,i}$, $\varepsilon^2_{n,i}$, $M_{\text{HTC},n,i}$ e $\text{TDC}_{n,i}$ combinam-se de forma convexa pelos pesos de área $f_{i,t}$.
+
+4. **Bocais Inferior/Superior e Condução Radial 1D Distintos por Tipo:**
+   - Cada tipo $t$ pode sobrescrever as perdas e bloqueios base de entrada ($K_{\text{in,base},t}, \varepsilon_{\text{in,base},t}$) e saída ($K_{\text{out,base},t}, \varepsilon_{\text{out,base},t}$) — combinadas por $f_{i,t}$ em canais compartilhados e somadas a quaisquer *orificing*, bloqueios pontuais ou aranha RCCA.
+   - Cada tipo $t$ pode fornecer seu próprio `FuelRodSpec` ($r_{\text{fuel},t}, r_{\text{ci},t}, r_{\text{co},t}, h_{\text{gap},t}$), compilado em arrays SoA contíguos por vareta (`float64`, tamanho $N_{\text{rods,tot}}$) para o kernel `@njit(cache=True)` `solve_core_fuel_rods`, preservando exatamente o fluxo térmico de superfície $q'' = q' / (2\pi r_{\text{co},r})$ em varetas de diferentes diâmetros ou com *gap* degradado.

@@ -1141,6 +1141,145 @@ CORE_ASSEMBLY_FIELDS: dict[str, FieldSpec] = {
     k: v for k, v in BUNDLE_GEOMETRY_FIELDS.items() if k != "type"
 }
 
+LOCAL_BLOCKAGE_ITEM_FIELDS: dict[str, FieldSpec] = {
+    "z_center": FieldSpec(
+        name="z_center",
+        kind="float",
+        summary="Elevação axial central do bloqueio localizado dentro do elemento.",
+        quantity="length",
+        unit_si="m",
+        min_val=0.0,
+        required_hint="always",
+        example="z_center: 1.85 m",
+    ),
+    "length": FieldSpec(
+        name="length",
+        kind="float",
+        summary="Extensão axial do trecho bloqueado (detrito, ballooning, deformação).",
+        quantity="length",
+        unit_si="m",
+        min_val=0.0,
+        exclusive_min=True,
+        default=0.040,
+        example="length: 60 mm",
+    ),
+    "blockage_ratio": FieldSpec(
+        name="blockage_ratio",
+        kind="float",
+        summary="Fração de área de escoamento obstruída ε = A_bloq / A_0 (0 < ε < 0.95).",
+        min_val=0.0,
+        exclusive_min=True,
+        max_val=0.95,
+        exclusive_max=True,
+        default=0.30,
+        example="blockage_ratio: 0.45",
+    ),
+    "k_loss_override": FieldSpec(
+        name="k_loss_override",
+        kind="float",
+        summary="Override opcional do coeficiente K localizado (se omitido, usa Idelchik/Borda-Carnot).",
+        min_val=0.0,
+        example="k_loss_override: 2.5",
+    ),
+    "subchannels": FieldSpec(
+        name="subchannels",
+        kind="coord_list",
+        summary="Lista opcional de subcanais locais `[iy, ix]` bloqueados (vazio = elemento inteiro).",
+        structure_hint="Lista de pares `[iy, ix]` ou strings `'iy,ix'` em `0 .. n_rods`.",
+        example="subchannels: [[8, 7], [8, 8], [9, 7], [9, 8]]",
+    ),
+    "description": FieldSpec(
+        name="description",
+        kind="string",
+        summary="Descrição curta da anomalia ou bloqueio axial.",
+        default="",
+        example='description: "Ballooning/detrito no meio do núcleo"',
+    ),
+}
+
+CORE_ASSEMBLY_TYPE_FIELDS: dict[str, FieldSpec] = {
+    "description": FieldSpec(
+        name="description",
+        kind="string",
+        summary="Descrição didática deste tipo de elemento combustível (LTA, anômalo, etc.).",
+        default="",
+        example='description: "Elemento LTA com varetas 9.14 mm e filtro anti-detritos"',
+    ),
+    **CORE_ASSEMBLY_FIELDS,
+    "spacer_grids": FieldSpec(
+        name="spacer_grids",
+        kind="section",
+        summary=(
+            "Grades espaçadoras específicas deste tipo de elemento (mesmo formato da seção "
+            "`spacer_grids`; se omitido, herda as grades padrão do núcleo; use `preset: none` para remover)."
+        ),
+        children=SPACER_GRIDS_FIELDS,
+        example="spacer_grids:\n  preset: westinghouse_17x17\n  loss_model: rehme",
+    ),
+    "local_blockages": FieldSpec(
+        name="local_blockages",
+        kind="list",
+        summary="Lista de bloqueios axiais localizados neste tipo de elemento (detrito, ballooning, deformação).",
+        children=LOCAL_BLOCKAGE_ITEM_FIELDS,
+        structure_hint="Lista de dicionários com `z_center`, `length`, `blockage_ratio` e opcional `subchannels`.",
+        example="local_blockages:\n  - z_center: 1.85 m\n    length: 60 mm\n    blockage_ratio: 0.45\n    subchannels: [[8, 7], [8, 8]]",
+    ),
+    "lower_nozzle_k": FieldSpec(
+        name="lower_nozzle_k",
+        kind="float",
+        summary="Perda de carga base K no bocal inferior específica deste tipo (sobrescreve `nozzles.lower.k_base`).",
+        min_val=0.0,
+        example="lower_nozzle_k: 2.60",
+    ),
+    "lower_nozzle_blockage": FieldSpec(
+        name="lower_nozzle_blockage",
+        kind="float",
+        summary="Bloqueio fracionário base no bocal inferior específico deste tipo (0 a 1).",
+        min_val=0.0,
+        max_val=1.0,
+        example="lower_nozzle_blockage: 0.10",
+    ),
+    "upper_nozzle_k": FieldSpec(
+        name="upper_nozzle_k",
+        kind="float",
+        summary="Perda de carga base K no bocal superior específica deste tipo (sobrescreve `nozzles.upper.k_base`).",
+        min_val=0.0,
+        example="upper_nozzle_k: 1.55",
+    ),
+    "upper_nozzle_blockage": FieldSpec(
+        name="upper_nozzle_blockage",
+        kind="float",
+        summary="Bloqueio fracionário base no bocal superior específico deste tipo (0 a 1).",
+        min_val=0.0,
+        max_val=1.0,
+        example="upper_nozzle_blockage: 0.05",
+    ),
+    "rod_diameter_overrides": FieldSpec(
+        name="rod_diameter_overrides",
+        kind="coord_map",
+        summary=(
+            "Dilatação/swelling ou diâmetro específico de pinos individuais `'ry,rx': diâmetro` "
+            "(aceita unidades como `10.5 mm` ou metros em SI)."
+        ),
+        quantity="length",
+        unit_si="m",
+        structure_hint="Mapeamento `'ry,rx': comprimento` com `0 <= ry, rx < n_rods`.",
+        example='rod_diameter_overrides:\n  "8,7": 10.4 mm',
+    ),
+    "rod_bowing_offsets": FieldSpec(
+        name="rod_bowing_offsets",
+        kind="coord_map",
+        summary=(
+            "Envergamento lateral (bowing) de pinos individuais `'ry,rx': [dx, dy]` "
+            "(aceita unidades como `[0.65 mm, -0.30 mm]` ou metros em SI)."
+        ),
+        quantity="length",
+        unit_si="m",
+        structure_hint="Mapeamento `'ry,rx': [dx, dy]` com `0 <= ry, rx < n_rods`.",
+        example='rod_bowing_offsets:\n  "8,7": [0.65 mm, 0.30 mm]',
+    ),
+}
+
 CORE_GEOMETRY_FIELDS: dict[str, FieldSpec] = {
     "type": BUNDLE_GEOMETRY_FIELDS["type"],
     "preset": FieldSpec(
@@ -1154,6 +1293,7 @@ CORE_GEOMETRY_FIELDS: dict[str, FieldSpec] = {
             "beavrs_17x17": "Núcleo Westinghouse 17×17 BEAVRS/VERA (193 elem.) [arquivo: io/presets/core_beavrs_17x17.yaml]",
             "minicore": "Mini-núcleo quadrado N × N elementos [arquivo: io/presets/core_minicore_3x3.yaml]",
             "nuscale": "Reator SMR NuScale NPM-160 (37 elem. 17×17, H=2,0 m, circulação natural) [arquivo: io/presets/core_nuscale.yaml]",
+            "heterogeneous_mixed": "Núcleo PWR 3×3 heterogêneo (padrão + LTA + elemento anômalo com bowing/swelling) [arquivo: io/presets/core_heterogeneous_mixed.yaml]",
             "custom_reactor": "Reator SMR/PWR 21 elem. (7×7) criado do zero [arquivo: io/presets/core_custom_reactor.yaml]",
             "custom": "Mapa 2D arbitrário informado em `core_mask` + `assembly` no próprio arquivo",
         },
@@ -1286,6 +1426,41 @@ CORE_GEOMETRY_FIELDS: dict[str, FieldSpec] = {
         summary="Pré-calcula projeção de vórtice divergência-nula das aletas para o modo `thermal`.",
         default=False,
         example="compute_divfree_swirl: false",
+    ),
+    "assembly_types": FieldSpec(
+        name="assembly_types",
+        kind="section",
+        summary=(
+            "Catálogo opcional de tipos distintos de elementos combustíveis no mesmo núcleo "
+            "(diâmetros, tubos guias, grades espaçadoras, bocais, swelling, bowing, bloqueios axiais e vareta 1D)."
+        ),
+        children=CORE_ASSEMBLY_TYPE_FIELDS,
+        structure_hint="Mapeamento YAML `<nome_tipo>: { ... }` (campos omitidos herdam de `geometry.assembly`).",
+        example=(
+            "assembly_types:\n"
+            "  lta_fino:\n"
+            "    rod_diameter: 9.14 mm\n"
+            "    lower_nozzle_k: 2.6\n"
+            "  anomalo_bowing:\n"
+            '    rod_bowing_offsets: {"4,4": [0.65 mm, 0.0 mm]}'
+        ),
+    ),
+    "assembly_type_map": FieldSpec(
+        name="assembly_type_map",
+        kind="matrix",
+        summary=(
+            "Mapa 2D opcional com mesmo shape de `core_mask` atribuindo o nome do tipo de elemento "
+            "a cada posição (use `'default'` para o elemento padrão ou `.` em posições vazias)."
+        ),
+        structure_hint="Lista de strings separadas por espaço (`- \"default lta default\"`) ou matriz 2D de nomes.",
+        example='assembly_type_map:\n  - "default  lta_fino       default"\n  - "lta_fino anomalo_bowing lta_fino"\n  - "default  lta_fino       default"',
+    ),
+    "assembly_type_overrides": FieldSpec(
+        name="assembly_type_overrides",
+        kind="coord_map",
+        summary="Atribuição pontual opcional de tipo de elemento por coordenada `'ay,ax': nome_tipo`.",
+        structure_hint="Mapeamento YAML `'ay,ax': <nome_em_assembly_types>`.",
+        example='assembly_type_overrides:\n  "1,1": anomalo_bowing\n  "0,1": lta_fino',
     ),
 }
 
@@ -1795,6 +1970,17 @@ FUEL_FIELDS: dict[str, FieldSpec] = {
         example="k_clad_const: 16.0",
     ),
 }
+
+CORE_ASSEMBLY_TYPE_FIELDS["fuel"] = FieldSpec(
+    name="fuel",
+    kind="section",
+    summary=(
+        "Parâmetros radiais 1D de vareta específicos deste tipo de elemento "
+        "(ex.: raios distintos de pastilha/revestimento ou `h_gap` degradado em combustível anômalo)."
+    ),
+    children=FUEL_FIELDS,
+    example="fuel:\n  r_fuel: 3.922 mm\n  r_clad_inner: 4.000 mm\n  r_clad_outer: 4.570 mm\n  h_gap: 5000 W/(m^2*K)",
+)
 
 SOLVER_FIELDS: dict[str, FieldSpec] = {
     "max_outer_iter": FieldSpec(

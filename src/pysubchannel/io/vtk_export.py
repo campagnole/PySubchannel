@@ -482,6 +482,11 @@ def export_core_vtu(
         "loss_coeff_cum": _mid(state.loss_coeff_cum),
         "k_grid_eff": state.k_grid_eff.ravel(),
         "assembly_id": _bcast_ch(core_model.channel_assembly_idx),
+        "assembly_type_id": _bcast_ch(
+            core_model.channel_assembly_type_id
+            if core_model.channel_assembly_type_id is not None
+            else np.where(core_model.channel_is_bypass, -1, 0)
+        ),
         "fidelity_level": _bcast_ch(core_model.channel_fidelity_code),
         "is_bypass": _bcast_ch(core_model.channel_is_bypass),
         "inlet_k_loss": _bcast_ch(geom.inlet_k_loss),

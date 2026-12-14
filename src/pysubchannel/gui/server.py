@@ -13,15 +13,20 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from pysubchannel import __version__
 from pysubchannel.gui.service import (
+    DEFAULT_HETEROGENEOUS_MAP_SPEC,
+    DEFAULT_HETEROGENEOUS_TYPES_YAML,
     SimulationRequest,
     SimulationService,
     get_guide_tube_arrangements_catalog,
     get_optimization_variables_catalog,
     get_presets_catalog,
     get_spacer_grid_presets_catalog,
+    get_yaml_presets_catalog,
     is_coolprop_available,
     is_pyamg_available,
+    read_yaml_preset_text,
 )
+from pysubchannel.io.schema import InputValidationError
 from pysubchannel.optimization.study_runner import is_dakota_available
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -110,11 +115,29 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     "pyamg_available": is_pyamg_available(),
                     "dakota_available": is_dakota_available(),
                     "presets": get_presets_catalog(),
+                    "yaml_presets": get_yaml_presets_catalog(),
+                    "default_heterogeneous_types_yaml": DEFAULT_HETEROGENEOUS_TYPES_YAML,
+                    "default_heterogeneous_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
                     "guide_tube_arrangements": get_guide_tube_arrangements_catalog(),
                     "spacer_grid_presets": get_spacer_grid_presets_catalog(),
                     "optimization_variables": get_optimization_variables_catalog(),
                 },
             )
+            return
+
+        if path == "/api/yaml/presets":
+            self._send_json(HTTPStatus.OK, {"presets": get_yaml_presets_catalog()})
+            return
+
+        if path.startswith("/api/yaml/preset/"):
+            preset_id = unquote(path.removeprefix("/api/yaml/preset/")).strip()
+            try:
+                data = read_yaml_preset_text(preset_id)
+                self._send_json(HTTPStatus.OK, data)
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
         if path == "/api/core/assembly":
@@ -263,7 +286,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 req = SimulationRequest.from_dict(body_dict)
                 result = self.server.service.run_simulation(req)
                 self._send_json(HTTPStatus.OK, result)
-            except (ValueError, TypeError) as exc:
+            except (InputValidationError, ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
                 self._send_json(
@@ -277,12 +300,79 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 req = SimulationRequest.from_dict(body_dict)
                 started = self.server.service.start_simulation(req)
                 self._send_json(HTTPStatus.OK, started)
-            except (ValueError, TypeError) as exc:
+            except (InputValidationError, ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
                     {"error": f"Falha ao iniciar simulação: {exc}"},
+                )
+            return
+
+        if path == "/api/yaml/validate":
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            report = self.server.service.validate_yaml_text(yaml_text)
+            self._send_json(HTTPStatus.OK, report)
+            return
+
+        if path == "/api/yaml/export":
+            try:
+                req = SimulationRequest.from_dict(body_dict)
+                exported = self.server.service.export_request_to_yaml(req)
+                self._send_json(HTTPStatus.OK, exported)
+            except (InputValidationError, ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao gerar YAML: {exc}"},
+                )
+            return
+
+        if path == "/api/yaml/run":
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            try:
+                result = self.server.service.run_yaml_text(yaml_text)
+                self._send_json(HTTPStatus.OK, result)
+            except InputValidationError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": str(exc), "banana": True, "n_issues": len(exc.issues)},
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha durante a execução do YAML: {exc}"},
+                )
+            return
+
+        if path == "/api/yaml/start":
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            try:
+                started = self.server.service.start_yaml_simulation(yaml_text)
+                self._send_json(HTTPStatus.OK, started)
+            except InputValidationError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": str(exc), "banana": True, "n_issues": len(exc.issues)},
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao iniciar simulação YAML: {exc}"},
                 )
             return
 

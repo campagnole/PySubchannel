@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+import copy
 import csv
 import importlib.util
 import math
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from pysubchannel.backends.base import SimulationCancelledError, SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
@@ -53,6 +55,10 @@ from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.grids import get_standard_spacer_grid_bank
 from pysubchannel.core.properties import build_analytic_pwr_table, build_iapws_table
 from pysubchannel.core.state import FluidTable2D, SubchannelState
+from pysubchannel.io.input_file import SimulationInput
+from pysubchannel.io.presets import list_presets, load_preset_mapping, read_preset_text
+from pysubchannel.io.runner import build_simulation
+from pysubchannel.io.schema import InputValidationError
 from pysubchannel.io.vtk_export import export_core_vtu, export_fuel_rods_vtu, export_subchannels_vtu
 from pysubchannel.optimization.case_spec import (
     OptimizationCaseSpec,
@@ -83,6 +89,9 @@ def is_pyamg_available() -> bool:
 
 CORE_PRESET_IDS = frozenset(
     {
+        "core_heterogeneous_mixed",
+        "core_nuscale",
+        "core_custom_reactor",
         "core_minicore_3x3_zooming",
         "core_beavrs_quarter_lumped",
         "core_beavrs_quarter_zooming",
@@ -90,6 +99,190 @@ CORE_PRESET_IDS = frozenset(
         "core_beavrs_full_lumped",
     }
 )
+
+YAML_BASED_CORE_PRESETS = frozenset(
+    {
+        "core_heterogeneous_mixed",
+        "core_nuscale",
+        "core_custom_reactor",
+    }
+)
+
+DEFAULT_HETEROGENEOUS_TYPES_YAML = """\
+lta_fino_ifm:
+  description: "LTA com varetas 9,14 mm, 11 grades (3 IFMs) e bocal anti-detritos"
+  rod_diameter: 9.14 mm
+  guide_tube_diameter: 12.04 mm
+  lower_nozzle_k: 2.65
+  upper_nozzle_k: 1.55
+  spacer_grids:
+    preset: westinghouse_17x17
+    loss_model: rehme
+    vane_pattern: checkerboard_swirl
+  fuel:
+    r_fuel: 3.922 mm
+    r_clad_inner: 4.000 mm
+    r_clad_outer: 4.570 mm
+    h_gap: 11000 W/(m^2*K)
+
+anomalo_deformado:
+  description: "Elemento anômalo com swelling, bowing, bloqueio axial e gap degradado"
+  lower_nozzle_k: 2.20
+  upper_nozzle_k: 1.45
+  rod_diameter_overrides:
+    "8,7": 10.40 mm
+    "7,8": 10.20 mm
+  rod_bowing_offsets:
+    "8,7": [0.65 mm, 0.35 mm]
+    "9,7": [0.00 mm, -0.45 mm]
+  local_blockages:
+    - z_center: 1.90 m
+      length: 60 mm
+      blockage_ratio: 0.45
+      subchannels: [[8, 7], [8, 8], [9, 7], [9, 8]]
+      description: "Obstrução axial localizada"
+  fuel:
+    r_fuel: 4.095 mm
+    r_clad_inner: 4.180 mm
+    r_clad_outer: 4.750 mm
+    h_gap: 5500 W/(m^2*K)"""
+
+DEFAULT_HETEROGENEOUS_MAP_SPEC = """\
+default       lta_fino_ifm      default
+lta_fino_ifm  anomalo_deformado lta_fino_ifm
+default       lta_fino_ifm      default"""
+
+
+def _parse_heterogeneous_gui_inputs(
+    types_yaml: str,
+    map_spec: str,
+) -> tuple[dict[str, Any], list[str] | None, dict[str, str]]:
+    """Interpreta os campos YAML de elementos distintos (v0.3.2) informados na sidebar da GUI."""
+    types_dict: dict[str, Any] = {}
+    raw_txt = (types_yaml or "").strip()
+    if raw_txt:
+        try:
+            loaded = yaml.safe_load(raw_txt)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"YAML inválido em 'Tipos de Elementos Combustíveis': {exc}") from exc
+        if not isinstance(loaded, dict) or not loaded:
+            raise ValueError(
+                "O campo 'Tipos de Elementos Combustíveis' deve ser um mapeamento YAML "
+                "(ex.: `lta_fino_ifm: {rod_diameter: 9.14 mm}`)."
+            )
+        if (
+            len(loaded) == 1
+            and "assembly_types" in loaded
+            and isinstance(loaded["assembly_types"], dict)
+        ):
+            loaded = loaded["assembly_types"]
+        types_dict = dict(loaded)
+
+    map_rows: list[str] | None = None
+    overrides: dict[str, str] = {}
+    spec_txt = (map_spec or "").strip()
+    if spec_txt:
+        lines = [ln.strip() for ln in spec_txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        if any((":" in ln or "=" in ln) for ln in lines):
+            for token in spec_txt.replace("\n", ";").split(";"):
+                tok = token.strip()
+                if not tok or tok.startswith("#"):
+                    continue
+                sep = ":" if ":" in tok else ("=" if "=" in tok else "")
+                if not sep:
+                    raise ValueError(
+                        f"Distribuição de tipo inválida: '{tok}'. Use 'ay,ax: nome_tipo' "
+                        "(ex.: '1,1: anomalo_deformado') ou uma matriz 2D separada por espaços."
+                    )
+                coord_s, name_s = tok.split(sep, 1)
+                parts = [p.strip() for p in coord_s.split(",") if p.strip()]
+                if len(parts) != 2:
+                    raise ValueError(
+                        f"Coordenada de elemento inválida: '{coord_s}'. Use 'ay,ax'."
+                    )
+                key = f"{int(parts[0])},{int(parts[1])}"
+                t_name = name_s.strip()
+                if not t_name:
+                    raise ValueError(f"Nome do tipo de elemento ausente para '{key}'.")
+                overrides[key] = t_name
+        else:
+            map_rows = lines
+
+    return types_dict, map_rows, overrides
+
+
+def _examples_inputs_dir() -> Path | None:
+    cand = Path(__file__).resolve().parents[3] / "examples" / "inputs"
+    return cand if cand.is_dir() else None
+
+
+def get_yaml_presets_catalog() -> list[dict[str, Any]]:
+    """Lista os 11 presets YAML oficiais e os exemplos didáticos em `examples/inputs/`."""
+    items: list[dict[str, Any]] = []
+    for p in list_presets().values():
+        items.append(
+            {
+                "id": p.name,
+                "name": p.name,
+                "label": f"[Preset] {p.name} ({p.mode})",
+                "mode": p.mode,
+                "category": "official",
+                "filename": f"io/presets/{p.filename}",
+                "description": p.description,
+            }
+        )
+    ex_dir = _examples_inputs_dir()
+    if ex_dir is not None:
+        for path in sorted(ex_dir.glob("*.yaml")):
+            desc = ""
+            try:
+                raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    case_d = raw.get("case")
+                    if isinstance(case_d, dict) and case_d.get("description"):
+                        desc = str(case_d["description"])
+            except Exception:  # noqa: BLE001
+                desc = ""
+            items.append(
+                {
+                    "id": f"example:{path.stem}",
+                    "name": path.stem,
+                    "label": f"[Exemplo] {path.name}",
+                    "mode": "yaml",
+                    "category": "example",
+                    "filename": f"examples/inputs/{path.name}",
+                    "description": desc or f"Arquivo de exemplo completo em examples/inputs/{path.name}.",
+                }
+            )
+    return items
+
+
+def read_yaml_preset_text(preset_id: str) -> dict[str, Any]:
+    """Lê o conteúdo YAML comentado de um preset oficial ou exemplo didático."""
+    key = preset_id.strip()
+    if not key or ".." in key or "/" in key or "\\" in key:
+        raise ValueError(f"Identificador de preset YAML inválido: {preset_id!r}.")
+
+    if key.startswith("example:"):
+        stem = key.removeprefix("example:").strip()
+        ex_dir = _examples_inputs_dir()
+        if ex_dir is None:
+            raise FileNotFoundError("Diretório `examples/inputs/` não encontrado neste ambiente.")
+        fpath = (ex_dir / f"{stem}.yaml").resolve()
+        if not fpath.is_file() or fpath.parent != ex_dir.resolve():
+            raise FileNotFoundError(f"Exemplo YAML não encontrado: {stem!r}.")
+        return {
+            "id": key,
+            "filename": f"examples/inputs/{fpath.name}",
+            "yaml": fpath.read_text(encoding="utf-8"),
+        }
+
+    text, path = read_preset_text(key)
+    return {
+        "id": key,
+        "filename": f"io/presets/{path.name}",
+        "yaml": text,
+    }
 
 
 def _parse_zoom_assemblies(spec: str) -> list[tuple[int, int]]:
@@ -239,6 +432,10 @@ class SimulationRequest:
     spider_insertion_spec: str = ""            # ex.: "7,7:1.0; 9,9:0.5"
     spider_k_seated: float = 2.5
     spider_blockage_seated: float = 0.25
+    # Núcleo heterogêneo & combustível anômalo (v0.3.2)
+    core_heterogeneous_enabled: bool = False
+    core_assembly_types_yaml: str = ""
+    core_assembly_type_map_spec: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SimulationRequest:
@@ -354,6 +551,9 @@ class SimulationRequest:
             spider_insertion_spec=str(base.get("spider_insertion_spec", "")),
             spider_k_seated=_f("spider_k_seated", 2.5),
             spider_blockage_seated=_f("spider_blockage_seated", 0.25),
+            core_heterogeneous_enabled=_b("core_heterogeneous_enabled", False),
+            core_assembly_types_yaml=str(base.get("core_assembly_types_yaml", "")),
+            core_assembly_type_map_spec=str(base.get("core_assembly_type_map_spec", "")),
         )
 
 
@@ -885,9 +1085,172 @@ def get_presets_catalog() -> list[dict[str, Any]]:
             }
         )
 
-    # Presets de Núcleo Completo Multi-Escala (Onda 3)
+    # Presets de Núcleo Completo Multi-Escala (Onda 3 + v0.3.1 + v0.3.2)
     catalog.extend(
         [
+            {
+                "id": "core_heterogeneous_mixed",
+                "name": "Núcleo Heterogêneo 3×3 + Anômalo (LTA + Swelling/Bowing, v0.3.2)",
+                "description": (
+                    "Núcleo PWR 3×3 heterogêneo combinando 3 elementos distintos: Westinghouse 17×17 "
+                    "padrão, LTA 9,14 mm com 11 grades (3 IFMs) e bocal anti-detritos, e elemento "
+                    "central (1,1) pino-a-pino anômalo com swelling, bowing, bloqueio axial (45%) "
+                    "e gap térmico degradado."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_heterogeneous_mixed",
+                    "n_z": 18,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 3400.0,
+                    "t_inlet_c": 292.7,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 3,
+                    "max_outer_iter": 120,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "full",
+                    "core_fidelity": "zooming",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "pcg_2level",
+                    "core_total_power_mw": 158.0,
+                    "core_total_flow_kg_s": 830.0,
+                    "core_radial_profile": "custom",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "1,1",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": True,
+                    "core_assembly_types_yaml": DEFAULT_HETEROGENEOUS_TYPES_YAML,
+                    "core_assembly_type_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
+                },
+            },
+            {
+                "id": "core_nuscale",
+                "name": "Reator SMR NuScale NPM-160 (37 elem. NuFuel-HTP2 17×17, H=2,0 m)",
+                "description": (
+                    "Reator modular pequeno NuScale NPM-160 em circulação natural (37 elementos "
+                    "NuFuel-HTP2 17×17 de 2,0 m, 5 grades HMP/HTP, 12,76 MPa, 258,3 °C, 160 MW, "
+                    "587 kg/s, elemento central (3,3) pino-a-pino + 4 vizinhos em 4 quadrantes)."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_nuscale",
+                    "n_z": 16,
+                    "pressure_mpa": 12.76,
+                    "mass_flux": 1200.0,
+                    "t_inlet_c": 258.3,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 3,
+                    "max_outer_iter": 120,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "full",
+                    "core_fidelity": "zooming",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "pcg_2level",
+                    "core_total_power_mw": 160.0,
+                    "core_total_flow_kg_s": 587.0,
+                    "core_radial_profile": "custom",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.065,
+                    "core_zoom_assemblies": "3,3",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "2,2:0.25; 2,4:0.25; 4,2:0.25; 4,4:0.25",
+                    "spider_k_seated": 2.4,
+                    "spider_blockage_seated": 0.24,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
+                },
+            },
+            {
+                "id": "core_custom_reactor",
+                "name": "Reator SMR Customizado (21 elem. 7×7 do Zero, Grades + Bocais)",
+                "description": (
+                    "Reator SMR/PWR didático 100% especificado pelo usuário: máscara octogonal 5×5 "
+                    "(21 elementos 7×7 com 5 tubos guias), H=2,40 m, 5 grades, orificing, bloqueio "
+                    "parcial (40%) em (2,2,4,4) e aranha RCCA."
+                ),
+                "mode": "core",
+                "defaults": {
+                    "preset": "core_custom_reactor",
+                    "n_z": 16,
+                    "pressure_mpa": 15.5,
+                    "mass_flux": 2400.0,
+                    "t_inlet_c": 290.0,
+                    "axial_profile": "sine",
+                    "fluid_source": default_fluid,
+                    "two_phase": True,
+                    "void_model": "chexal_lellouche",
+                    "subcooled_boiling": True,
+                    "solve_fuel": True,
+                    "h_gap": 10000.0,
+                    "n_fuel_rings": 8,
+                    "n_clad_rings": 3,
+                    "max_outer_iter": 120,
+                    "tol_pressure": 1e-6,
+                    "tol_enthalpy": 1e-6,
+                    "beta_mixing": 0.01,
+                    "relax_axial_flow": 0.6,
+                    "relax_crossflow": 0.4,
+                    "relax_pressure": 0.4,
+                    "core_symmetry": "full",
+                    "core_fidelity": "zooming",
+                    "core_boundary_mode": "shared",
+                    "core_inlet_bc_mode": "uniform_pressure",
+                    "core_linear_solver": "pcg_2level",
+                    "core_total_power_mw": 42.0,
+                    "core_total_flow_kg_s": 230.0,
+                    "core_radial_profile": "custom",
+                    "core_bypass_enabled": True,
+                    "core_bypass_flow_fraction": 0.05,
+                    "core_zoom_assemblies": "2,2",
+                    "lower_nozzle_k": 1.8,
+                    "upper_nozzle_k": 1.4,
+                    "inlet_blockage_spec": "2,2,4,4:0.40",
+                    "outlet_blockage_spec": "",
+                    "spider_insertion_spec": "1,1:1.0; 3,3:1.0; 2,2:0.35",
+                    "spider_k_seated": 2.5,
+                    "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
+                },
+            },
             {
                 "id": "core_beavrs_quarter_zooming",
                 "name": "Núcleo BEAVRS 17×17 — 1/4 Zooming Multi-Escala (Onda 3)",
@@ -937,6 +1300,9 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                     "spider_insertion_spec": "7,7:1.0; 9,9:0.5",
                     "spider_k_seated": 2.5,
                     "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
                 },
             },
             {
@@ -987,6 +1353,9 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                     "spider_insertion_spec": "7,7:1.0; 9,9:0.5",
                     "spider_k_seated": 2.5,
                     "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
                 },
             },
             {
@@ -1037,6 +1406,9 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                     "spider_insertion_spec": "1,1:0.0",
                     "spider_k_seated": 2.5,
                     "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
                 },
             },
             {
@@ -1088,6 +1460,9 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                     "spider_insertion_spec": "9,9:1.0",
                     "spider_k_seated": 2.5,
                     "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
                 },
             },
             {
@@ -1138,12 +1513,475 @@ def get_presets_catalog() -> list[dict[str, Any]]:
                     "spider_insertion_spec": "7,7:1.0",
                     "spider_k_seated": 2.5,
                     "spider_blockage_seated": 0.25,
+                    "core_heterogeneous_enabled": False,
+                    "core_assembly_types_yaml": "",
+                    "core_assembly_type_map_spec": "",
                 },
             },
         ]
     )
 
     return catalog
+
+
+def _coord_map_to_yaml_dict(
+    m: Mapping[tuple[int, int], float] | Mapping[tuple[int, int, int, int], float],
+) -> dict[str, float]:
+    return {",".join(str(x) for x in k): float(v) for k, v in m.items()}
+
+
+def _build_core_input_dict(req: SimulationRequest) -> dict[str, Any]:
+    """Constrói um dicionário declarativo ``SimulationInput`` para núcleos a partir da GUI."""
+    base_preset_map = {
+        "core_heterogeneous_mixed": "core_heterogeneous_mixed",
+        "core_nuscale": "core_nuscale",
+        "core_custom_reactor": "core_custom_reactor",
+        "core_minicore_3x3_zooming": "core_minicore_3x3",
+        "core_beavrs_quarter_lumped": "core_beavrs_17x17",
+        "core_beavrs_quarter_zooming": "core_beavrs_17x17",
+        "core_beavrs_quarter_pin_by_pin": "core_beavrs_17x17",
+        "core_beavrs_full_lumped": "core_beavrs_17x17",
+    }
+    yaml_preset_name = base_preset_map.get(req.preset, "core_beavrs_17x17")
+    raw_doc, _ = load_preset_mapping(yaml_preset_name)
+    doc: dict[str, Any] = copy.deepcopy(raw_doc)
+
+    defaults = get_preset_defaults(req.preset)
+    geom = doc.setdefault("geometry", {})
+    geom["type"] = "core"
+    geom["n_z"] = int(req.n_z)
+    if isinstance(geom.get("assembly"), dict):
+        geom["assembly"]["n_z"] = int(req.n_z)
+    geom["symmetry"] = req.core_symmetry
+    geom["boundary_mode"] = req.core_boundary_mode
+
+    fid_key = req.core_fidelity.strip().lower()
+    zoom_list = _parse_zoom_assemblies(req.core_zoom_assemblies) if fid_key == "zooming" else []
+    if fid_key == "zooming":
+        geom["default_fidelity"] = "lumped_1ch"
+        if zoom_list:
+            geom["zoom_assemblies"] = [[ay, ax] for ay, ax in zoom_list]
+        elif not geom.get("zoom_assemblies"):
+            geom["zoom_assemblies"] = [[1, 1]] if "minicore" in req.preset else [[7, 8]]
+        zoom_keys = {f"{ay},{ax}" for ay, ax in zoom_list}
+        if isinstance(geom.get("assembly_fidelities"), dict) and zoom_keys:
+            geom["assembly_fidelities"] = {
+                k: v for k, v in geom["assembly_fidelities"].items() if str(k).replace(" ", "") not in zoom_keys
+            }
+    else:
+        geom["default_fidelity"] = fid_key
+        geom.pop("zoom_assemblies", None)
+        geom.pop("assembly_fidelities", None)
+
+    # Bypass
+    if req.core_bypass_enabled:
+        byp = geom.setdefault("bypass", {})
+        if not isinstance(byp, dict):
+            byp = {}
+            geom["bypass"] = byp
+        byp["enabled"] = True
+        byp["flow_fraction"] = float(req.core_bypass_flow_fraction)
+    else:
+        geom["bypass"] = {"enabled": False}
+
+    # Bocais, bloqueios e aranha RCCA
+    in_assy_blk, in_sub_blk = _parse_blockage_spec(req.inlet_blockage_spec)
+    out_assy_blk, out_sub_blk = _parse_blockage_spec(req.outlet_blockage_spec)
+    spider_map = _parse_spider_spec(req.spider_insertion_spec)
+
+    nozzles = geom.setdefault("nozzles", {})
+    if not isinstance(nozzles, dict):
+        nozzles = {}
+        geom["nozzles"] = nozzles
+
+    lower = nozzles.setdefault("lower", {})
+    if not isinstance(lower, dict):
+        lower = {}
+        nozzles["lower"] = lower
+    lower["k_base"] = float(req.lower_nozzle_k)
+    if in_assy_blk:
+        lower["assembly_blockage"] = _coord_map_to_yaml_dict(in_assy_blk)
+    else:
+        lower.pop("assembly_blockage", None)
+    if in_sub_blk:
+        lower["subchannel_blockage"] = _coord_map_to_yaml_dict(in_sub_blk)
+    else:
+        lower.pop("subchannel_blockage", None)
+
+    upper = nozzles.setdefault("upper", {})
+    if not isinstance(upper, dict):
+        upper = {}
+        nozzles["upper"] = upper
+    upper["k_base"] = float(req.upper_nozzle_k)
+    if out_assy_blk:
+        upper["assembly_blockage"] = _coord_map_to_yaml_dict(out_assy_blk)
+    else:
+        upper.pop("assembly_blockage", None)
+    if out_sub_blk:
+        upper["subchannel_blockage"] = _coord_map_to_yaml_dict(out_sub_blk)
+    else:
+        upper.pop("subchannel_blockage", None)
+    if spider_map:
+        sp_raw = upper.get("spider")
+        sp: dict[str, Any] = dict(sp_raw) if isinstance(sp_raw, dict) else {}
+        sp["k_seated"] = float(req.spider_k_seated)
+        sp["blockage_seated"] = float(req.spider_blockage_seated)
+        sp["insertions"] = _coord_map_to_yaml_dict(spider_map)
+        upper["spider"] = sp
+    else:
+        upper.pop("spider", None)
+
+    # Elementos distintos & combustível anômalo (v0.3.2)
+    if req.core_heterogeneous_enabled:
+        types_dict, map_rows, overrides = _parse_heterogeneous_gui_inputs(
+            req.core_assembly_types_yaml,
+            req.core_assembly_type_map_spec,
+        )
+        if types_dict:
+            geom["assembly_types"] = types_dict
+        if map_rows is not None:
+            geom["assembly_type_map"] = map_rows
+            geom.pop("assembly_type_overrides", None)
+        elif overrides:
+            geom["assembly_type_overrides"] = overrides
+            geom.pop("assembly_type_map", None)
+    else:
+        geom.pop("assembly_types", None)
+        geom.pop("assembly_type_map", None)
+        geom.pop("assembly_type_overrides", None)
+
+    # Condições operacionais
+    op = doc.setdefault("operating", {})
+    op["pressure_out"] = f"{req.pressure_mpa:.4f} MPa"
+    op["t_inlet"] = f"{req.t_inlet_c:.3f} C"
+    op["total_power"] = f"{req.core_total_power_mw:.4f} MW"
+    op["total_mass_flow"] = f"{req.core_total_flow_kg_s:.4f} kg/s"
+    op["is_full_core_power"] = True
+    op["is_full_core_flow"] = True
+    op["axial_profile"] = req.axial_profile
+
+    default_t_in = float(defaults.get("t_inlet_c", req.t_inlet_c))
+    if abs(req.t_inlet_c - default_t_in) > 0.05:
+        op.pop("assembly_t_inlet", None)
+
+    rad_req = req.core_radial_profile.strip().lower()
+    if rad_req == "custom" and "assembly_power_map" in op:
+        op["radial_profile"] = "custom"
+    else:
+        mask_rows = geom.get("core_mask")
+        is_15x15 = isinstance(mask_rows, list) and len(mask_rows) == 15
+        if rad_req == "beavrs" and not is_15x15:
+            op["radial_profile"] = "cosine"
+        elif rad_req == "custom":
+            op["radial_profile"] = "cosine"
+        else:
+            op["radial_profile"] = rad_req
+        op.pop("assembly_power_map", None)
+
+    # Fluido, vareta 1D e solver
+    doc["fluid"] = {"source": req.fluid_source.strip().lower()}
+
+    fuel_d = doc.setdefault("fuel", {})
+    if not isinstance(fuel_d, dict):
+        fuel_d = {}
+        doc["fuel"] = fuel_d
+    fuel_d["enabled"] = bool(req.solve_fuel)
+    fuel_d["h_gap"] = float(req.h_gap)
+    fuel_d["n_fuel_rings"] = int(req.n_fuel_rings)
+    fuel_d["n_clad_rings"] = int(req.n_clad_rings)
+
+    solver_d = doc.setdefault("solver", {})
+    if not isinstance(solver_d, dict):
+        solver_d = {}
+        doc["solver"] = solver_d
+    solver_d.update(
+        {
+            "max_outer_iter": int(req.max_outer_iter),
+            "tol_pressure": float(req.tol_pressure),
+            "tol_enthalpy": float(req.tol_enthalpy),
+            "relax_axial_flow": float(req.relax_axial_flow),
+            "relax_crossflow": float(req.relax_crossflow),
+            "relax_pressure": float(req.relax_pressure),
+            "beta_mixing": float(req.beta_mixing),
+            "two_phase": bool(req.two_phase),
+            "void_model": req.void_model,
+            "subcooled_boiling": bool(req.subcooled_boiling),
+            "subcooled_boiling_model": req.subcooled_boiling_model,
+            "two_phase_mixing_model": req.two_phase_mixing_model,
+            "beus_theta_m": float(req.beus_theta_m),
+            "void_drift_model": req.void_drift_model,
+            "void_drift_km": float(req.void_drift_km),
+            "chf_model": req.chf_model,
+            "vane_crossflow_mode": req.vane_crossflow_mode,
+            "inlet_bc_mode": req.core_inlet_bc_mode,
+            "linear_solver": req.core_linear_solver,
+            "parallel": True,
+        }
+    )
+    return doc
+
+
+def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
+    """Converte um ``SimulationRequest`` da GUI em dicionário ``SimulationInput`` validável."""
+    if req.preset in CORE_PRESET_IDS:
+        return _build_core_input_dict(req)
+
+    s1_map = _s1_case_map()
+    if req.preset in s1_map:
+        case = s1_map[req.preset]
+        raw_doc, _ = load_preset_mapping("psbt_s1_12223")
+        doc = copy.deepcopy(raw_doc)
+        doc["case"]["name"] = f"psbt_s1_{case.run_id.replace('.', '_')}"
+        doc["geometry"]["run_id"] = case.run_id
+        doc["geometry"]["n_z"] = int(req.n_z)
+        doc["operating"]["pressure_out"] = f"{req.pressure_mpa:.4f} MPa"
+        doc["operating"]["t_inlet"] = f"{req.t_inlet_c:.3f} C"
+        doc["operating"]["mass_flux"] = float(req.mass_flux)
+        total_kw = req.total_power_kw if req.total_power_kw is not None else case.power_w * 1e-3
+        doc["operating"]["total_power"] = f"{total_kw:.3f} kW"
+        doc["fluid"] = {"source": req.fluid_source.strip().lower()}
+        doc["solver"].update(
+            {
+                "max_outer_iter": int(req.max_outer_iter),
+                "tol_pressure": float(req.tol_pressure),
+                "tol_enthalpy": float(req.tol_enthalpy),
+                "two_phase": bool(req.two_phase),
+                "void_model": req.void_model,
+                "subcooled_boiling": bool(req.subcooled_boiling),
+                "subcooled_boiling_model": req.subcooled_boiling_model,
+                "chf_model": req.chf_model,
+            }
+        )
+        return doc
+
+    if req.preset == "psbt_b5_51121":
+        raw_doc, _ = load_preset_mapping("psbt_b5_51121")
+        doc = copy.deepcopy(raw_doc)
+        doc["geometry"]["n_z"] = int(req.n_z)
+        doc["spacer_grids"] = {
+            "loss_model": req.grid_loss_model,
+            "vane_pattern": req.vane_pattern,
+            "decay_superposition": req.decay_superposition,
+        }
+        doc["operating"]["pressure_out"] = f"{req.pressure_mpa:.4f} MPa"
+        doc["operating"]["t_inlet"] = f"{req.t_inlet_c:.3f} C"
+        doc["operating"]["mass_flux"] = float(req.mass_flux)
+        total_kw = (
+            req.total_power_kw
+            if req.total_power_kw is not None
+            else PSBT_B5_RUN_5_1121.power_w * 1e-3
+        )
+        doc["operating"]["total_power"] = f"{total_kw:.3f} kW"
+        doc["fluid"] = {"source": req.fluid_source.strip().lower()}
+        doc["fuel"] = {
+            "enabled": bool(req.solve_fuel),
+            "h_gap": float(req.h_gap),
+            "n_fuel_rings": int(req.n_fuel_rings),
+            "n_clad_rings": int(req.n_clad_rings),
+        }
+        doc["solver"].update(
+            {
+                "max_outer_iter": int(req.max_outer_iter),
+                "tol_pressure": float(req.tol_pressure),
+                "tol_enthalpy": float(req.tol_enthalpy),
+                "relax_axial_flow": float(req.relax_axial_flow),
+                "relax_crossflow": float(req.relax_crossflow),
+                "relax_pressure": float(req.relax_pressure),
+                "beta_mixing": float(req.beta_mixing),
+                "two_phase": bool(req.two_phase),
+                "void_model": req.void_model,
+                "subcooled_boiling": bool(req.subcooled_boiling),
+                "subcooled_boiling_model": req.subcooled_boiling_model,
+                "two_phase_mixing_model": req.two_phase_mixing_model,
+                "beus_theta_m": float(req.beus_theta_m),
+                "void_drift_model": req.void_drift_model,
+                "void_drift_km": float(req.void_drift_km),
+                "chf_model": req.chf_model,
+                "vane_crossflow_mode": req.vane_crossflow_mode,
+            }
+        )
+        return doc
+
+    # Modo bundle (PWR 3x3, 17x17, 16x16, personalizado)
+    bc_key = req.boundary_condition.strip().lower()
+    geom_b: dict[str, Any] = {
+        "type": "bundle",
+        "n_rods": int(req.n_rods),
+        "pitch": f"{req.pitch_mm:.4f} mm",
+        "rod_diameter": f"{req.rod_diameter_mm:.4f} mm",
+        "height": f"{req.height_m:.4f} m",
+        "n_z": int(req.n_z),
+        "boundary_condition": bc_key,
+        "guide_tube_arrangement": req.guide_tube_arrangement,
+    }
+    if bc_key == "wall":
+        geom_b["wall_distance"] = f"{req.wall_distance_mm:.4f} mm"
+    if req.guide_tube_arrangement == "custom" and req.guide_tube_positions:
+        geom_b["guide_tube_positions"] = [list(p) for p in req.guide_tube_positions]
+    if req.guide_tube_diameter_mm is not None:
+        geom_b["guide_tube_diameter"] = f"{req.guide_tube_diameter_mm:.4f} mm"
+
+    op_b: dict[str, Any] = {
+        "pressure_out": f"{req.pressure_mpa:.4f} MPa",
+        "t_inlet": f"{req.t_inlet_c:.3f} C",
+        "mass_flux": float(req.mass_flux),
+        "q_rod_avg": f"{req.q_rod_kw_m:.4f} kW/m",
+        "hot_rod_factor": float(req.hot_rod_factor),
+        "axial_profile": req.axial_profile,
+        "radial_profile": req.radial_profile,
+        "radial_peaking_factor": float(req.radial_peaking_factor),
+    }
+    if req.radial_profile == "custom" and req.radial_power_map:
+        op_b["radial_power_map"] = req.radial_power_map
+
+    sg_b: dict[str, Any] = {
+        "preset": req.spacer_grid_preset,
+        "loss_model": req.grid_loss_model,
+        "vane_pattern": req.vane_pattern,
+        "decay_superposition": req.decay_superposition,
+    }
+    if req.spacer_grid_preset == "legacy_mid":
+        sg_b["k_grid_mid"] = float(req.k_grid_mid)
+
+    return {
+        "case": {
+            "name": f"gui_{req.preset}",
+            "description": f"Exportado da GUI PySubchannel (preset={req.preset})",
+            "schema_version": 1,
+        },
+        "geometry": geom_b,
+        "spacer_grids": sg_b,
+        "operating": op_b,
+        "fluid": {"source": req.fluid_source.strip().lower()},
+        "fuel": {
+            "enabled": bool(req.solve_fuel),
+            "h_gap": float(req.h_gap),
+            "n_fuel_rings": int(req.n_fuel_rings),
+            "n_clad_rings": int(req.n_clad_rings),
+        },
+        "solver": {
+            "max_outer_iter": int(req.max_outer_iter),
+            "tol_pressure": float(req.tol_pressure),
+            "tol_enthalpy": float(req.tol_enthalpy),
+            "relax_axial_flow": float(req.relax_axial_flow),
+            "relax_crossflow": float(req.relax_crossflow),
+            "relax_pressure": float(req.relax_pressure),
+            "beta_mixing": float(req.beta_mixing),
+            "two_phase": bool(req.two_phase),
+            "void_model": req.void_model,
+            "subcooled_boiling": bool(req.subcooled_boiling),
+            "subcooled_boiling_model": req.subcooled_boiling_model,
+            "two_phase_mixing_model": req.two_phase_mixing_model,
+            "beus_theta_m": float(req.beus_theta_m),
+            "void_drift_model": req.void_drift_model,
+            "void_drift_km": float(req.void_drift_km),
+            "chf_model": req.chf_model,
+            "vane_crossflow_mode": req.vane_crossflow_mode,
+        },
+    }
+
+
+def _request_from_simulation_input(sim: SimulationInput, *, preset_label: str) -> SimulationRequest:
+    """Gera um ``SimulationRequest`` resumido a partir de um ``SimulationInput`` para metadados da GUI."""
+    op = sim.operating
+    s = sim.solver
+    fu = sim.fuel
+    n_rods = 3
+    pitch_mm = 12.6
+    rod_d_mm = 9.5
+    wall_d_mm = 6.3
+    height_m = 3.66
+    n_z = 16
+    bc = "wall"
+    gt_arr = "none"
+    gt_pos: list[list[int]] = []
+    gt_d_mm: float | None = None
+    core_sym = "full"
+    core_fid = "lumped_1ch"
+    core_bmode = "shared"
+    core_power_mw = (op.total_power * 1e-6) if op.total_power is not None else 0.0
+    core_flow = op.total_mass_flow if op.total_mass_flow is not None else 0.0
+    if sim.bundle is not None:
+        b = sim.bundle
+        n_rods = b.n_rods
+        pitch_mm = b.pitch * 1e3
+        rod_d_mm = b.rod_diameter * 1e3
+        wall_d_mm = (b.wall_distance if b.wall_distance is not None else 0.5 * b.pitch) * 1e3
+        height_m = b.height
+        n_z = b.n_z
+        bc = b.boundary_condition
+        gt_arr = b.guide_tube_arrangement
+        gt_pos = [list(p) for p in b.guide_tube_positions]
+        gt_d_mm = b.guide_tube_diameter * 1e3 if b.guide_tube_diameter is not None else None
+    elif sim.core is not None:
+        c = sim.core
+        n_z = c.n_z
+        height_m = c.assembly.height
+        core_sym = c.symmetry
+        core_fid = "zooming" if c.zoom_assemblies else c.default_fidelity
+        core_bmode = c.boundary_mode
+    elif sim.psbt is not None:
+        n_z = sim.psbt.n_z
+        height_m = 3.658 if sim.psbt.benchmark == "b5" else (sim.psbt.height or 1.555)
+        n_rods = 5 if sim.psbt.benchmark == "b5" else 1
+
+    return SimulationRequest(
+        preset=preset_label,
+        n_rods=n_rods,
+        pitch_mm=pitch_mm,
+        rod_diameter_mm=rod_d_mm,
+        guide_tube_diameter_mm=gt_d_mm,
+        guide_tube_arrangement=gt_arr,
+        guide_tube_positions=gt_pos,
+        wall_distance_mm=wall_d_mm,
+        boundary_condition=bc,
+        height_m=height_m,
+        n_z=n_z,
+        spacer_grid_preset=sim.spacer_grids.preset,
+        grid_loss_model=sim.spacer_grids.loss_model,
+        vane_pattern=sim.spacer_grids.vane_pattern,
+        vane_crossflow_mode=s.vane_crossflow_mode,
+        decay_superposition=sim.spacer_grids.decay_superposition,
+        pressure_mpa=op.pressure_out * 1e-6,
+        mass_flux=op.mass_flux if op.mass_flux is not None else 3200.0,
+        t_inlet_c=op.t_inlet - 273.15,
+        q_rod_kw_m=(op.q_rod_avg * 1e-3) if op.q_rod_avg is not None else 0.0,
+        hot_rod_factor=op.hot_rod_factor,
+        radial_profile=op.radial_profile,
+        radial_peaking_factor=op.radial_peaking_factor,
+        axial_profile=op.axial_profile,
+        total_power_kw=(op.total_power * 1e-3) if op.total_power is not None else None,
+        fluid_source=sim.fluid.source,
+        two_phase=s.two_phase,
+        void_model=s.void_model,
+        subcooled_boiling=s.subcooled_boiling,
+        subcooled_boiling_model=s.subcooled_boiling_model,
+        two_phase_mixing_model=s.two_phase_mixing_model,
+        beus_theta_m=s.beus_theta_m,
+        void_drift_model=s.void_drift_model,
+        void_drift_km=s.void_drift_km,
+        chf_model=s.chf_model,
+        solve_fuel=fu.enabled,
+        h_gap=fu.h_gap,
+        n_fuel_rings=fu.n_fuel_rings,
+        n_clad_rings=fu.n_clad_rings,
+        max_outer_iter=s.max_outer_iter,
+        tol_pressure=s.tol_pressure,
+        tol_enthalpy=s.tol_enthalpy,
+        beta_mixing=s.beta_mixing,
+        relax_axial_flow=s.relax_axial_flow,
+        relax_crossflow=s.relax_crossflow,
+        relax_pressure=s.relax_pressure,
+        core_symmetry=core_sym,
+        core_fidelity=core_fid,
+        core_boundary_mode=core_bmode,
+        core_inlet_bc_mode=s.inlet_bc_mode,
+        core_linear_solver=s.linear_solver,
+        core_total_power_mw=core_power_mw,
+        core_total_flow_kg_s=core_flow,
+        core_radial_profile=op.radial_profile,
+        core_heterogeneous_enabled=bool(sim.core is not None and len(sim.core.assembly_types) > 0),
+    )
 
 
 def get_preset_defaults(preset_id: str) -> dict[str, Any]:
@@ -1711,6 +2549,13 @@ class SimulationService:
         chs = np.asarray(slot.channel_ids, dtype=np.int32)
         hot_local_idx = int(np.argmax(state.enthalpy[-1, chs]))
         hot_ch = int(chs[hot_local_idx])
+        has_ax_blk = (
+            bool(core.slot_has_axial_blockage[slot.slot_index])
+            if slot.slot_index < len(core.slot_has_axial_blockage)
+            else False
+        )
+        grid["assembly_type_id"] = int(slot.assembly_type_id)
+        grid["has_axial_blockage"] = has_ax_blk
         grid["hot_channel_id"] = hot_ch
         grid["z_nodes"] = np.round(core.geometry.z_nodes, 4).tolist()
         grid["axial_hot"] = {
@@ -1725,6 +2570,251 @@ class SimulationService:
         }
         return grid
 
+    def _package_core_payload(
+        self,
+        *,
+        req: SimulationRequest,
+        core_model: CoreModel,
+        state: SubchannelState,
+        spec: FuelRodSpec | None,
+        fstate: FuelRodState | None,
+        metrics: dict[str, float],
+        actual_fluid_source: str,
+        t_sat_in: float,
+        t0: float,
+        source_kind: str = "gui",
+        case_name: str | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Empacota resultado de núcleo multi-escala (homogêneo ou heterogêneo) para a GUI."""
+        geom = core_model.geometry
+        m_in_tot = float(np.sum(state.mass_flow[0, :]))
+        m_planes = np.sum(state.mass_flow, axis=1)
+        mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
+        h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
+        h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
+        q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
+        energy_err = float(
+            abs((h_out_flux - h_in_flux) - q_tot) / max(abs(q_tot), abs(h_out_flux), 1.0)
+        )
+
+        with self._lock:
+            self._last_artifacts = _LastSimulationArtifacts(
+                preset=req.preset,
+                mode="core",
+                geom=geom,
+                state=state,
+                n_rods=0,
+                pitch_m=core_model.pin_pitch,
+                wall_distance_m=0.5 * core_model.pin_pitch,
+                spec=spec,
+                fstate=fstate,
+                core_model=core_model,
+            )
+
+        elapsed_s = time.perf_counter() - t0
+        active_mask = ~core_model.channel_is_bypass
+        if log_callback is not None:
+            log_callback(
+                "ok",
+                f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
+                f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
+                f"T_out,max={float(np.max(state.temperature[-1, active_mask])):.2f} K.",
+            )
+
+        summaries = core_model.summarize_by_assembly(state, fstate)
+        hot_slot = max(summaries, key=lambda s: s.t_out_max_k)
+        drilldown = self.get_last_core_assembly_drilldown(hot_slot.ay, hot_slot.ax)
+
+        hot_ch = int(np.argmax(np.where(active_mask, state.enthalpy[-1, :], -np.inf)))
+        cold_ch = int(np.argmin(np.where(active_mask, state.enthalpy[-1, :], np.inf)))
+        finite_dnbr = state.dnbr[np.isfinite(state.dnbr) & (state.dnbr < 1.0e6)]
+        min_dnbr = float(np.min(finite_dnbr)) if finite_dnbr.size > 0 else None
+
+        perf_report = evaluate_performance(
+            geom, state, fstate, metrics, limits=DesignLimits(), wall_time_s=elapsed_s
+        )
+
+        byp_info: dict[str, Any] | None = None
+        if core_model.bypass_channel_id is not None:
+            bid = core_model.bypass_channel_id
+            m_byp = float(state.mass_flow[0, bid])
+            byp_info = {
+                "channel_id": bid,
+                "mass_flow_kg_s": round(m_byp, 3),
+                "flow_fraction_pct": round(100.0 * m_byp / max(m_in_tot, 1e-12), 2),
+                "t_out_K": round(float(state.temperature[-1, bid]), 2),
+                "delta_p_kPa": round(float(state.pressure_drop_total[-1, bid] * 1e-3), 3),
+                "inlet_k_loss": round(float(geom.inlet_k_loss[bid]), 3),
+            }
+
+        slot_by_idx = {sl.slot_index: sl for sl in core_model.assembly_slots}
+        type_id_to_name: dict[int, str] = {}
+        type_counts: dict[str, int] = {}
+        for sl in core_model.assembly_slots:
+            type_id_to_name[int(sl.assembly_type_id)] = sl.assembly_type
+            type_counts[sl.assembly_type] = type_counts.get(sl.assembly_type, 0) + 1
+        assembly_type_names = [type_id_to_name[k] for k in sorted(type_id_to_name)]
+
+        assy_rows = [
+            {
+                "slot_index": s.slot_index,
+                "ay": s.ay,
+                "ax": s.ax,
+                "fidelity": s.fidelity,
+                "assembly_type": s.assembly_type,
+                "assembly_type_id": int(slot_by_idx[s.slot_index].assembly_type_id),
+                "power_MW": round(s.power_w * 1e-6, 3),
+                "mass_flow_in_kg_s": round(s.mass_flow_in_kg_s, 3),
+                "mass_flow_out_kg_s": round(s.mass_flow_out_kg_s, 3),
+                "t_in_avg_K": round(s.t_in_avg_k, 2),
+                "t_out_avg_K": round(s.t_out_avg_k, 2),
+                "t_out_max_K": round(s.t_out_max_k, 2),
+                "max_void": round(s.max_void, 4),
+                "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
+                "f_delta_h_max": round(s.f_delta_h_max, 4),
+                "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
+                "max_t_fuel_centerline_K": round(s.max_t_fuel_centerline_k, 1),
+                "max_t_clad_outer_K": round(s.max_t_clad_outer_k, 2),
+                "spider_insertion": round(s.spider_insertion, 3),
+                "has_inlet_blockage": s.has_inlet_blockage,
+                "has_outlet_blockage": s.has_outlet_blockage,
+                "has_axial_blockage": s.has_axial_blockage,
+            }
+            for s in summaries
+        ]
+
+        outlet_table = [
+            {
+                "ch": f"({s.ay},{s.ax})",
+                "type": (
+                    f"{s.assembly_type} ({s.fidelity})"
+                    if core_model.is_heterogeneous
+                    else s.fidelity
+                ),
+                "m_out_kg_s": round(s.mass_flow_out_kg_s, 4),
+                "g_out_kg_m2s": round(s.power_w * 1e-6, 2),
+                "v_out_m_s": round(s.spider_insertion, 2),
+                "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
+                "k_loss_total": round(s.f_delta_h_max, 3),
+                "t_out_K": round(s.t_out_max_k, 2),
+                "h_out_kJ_kg": round(s.t_out_avg_k, 2),
+                "void_out": round(s.max_void, 4),
+                "x_flow_out": 0.0,
+                "f_delta_h": round(s.f_delta_h_max, 4),
+                "f_radial": round(s.power_w * 1e-6, 3),
+                "f_q_max": round(s.max_t_fuel_centerline_k, 1),
+                "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
+            }
+            for s in summaries
+        ]
+
+        z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
+        grid_elevs = [
+            round(float(z_mid[n]), 5)
+            for n in range(geom.n_z)
+            if float(np.max(geom.k_grid[n, :])) > 0.0
+            or float(np.max(geom.grid_rehme_eps2[n, :])) > 0.0
+        ]
+        return {
+            "meta": {
+                "preset": req.preset,
+                "source": source_kind,
+                "case_name": case_name or core_model.name,
+                "mode": "core",
+                "n_rods": 0,
+                "n_fuel_rods": int(np.sum(~core_model.rod_topology.rod_is_guide_tube)),
+                "n_guide_tubes": int(np.sum(core_model.rod_topology.rod_is_guide_tube)),
+                "n_side": 1,
+                "n_ch": geom.n_ch,
+                "n_gap": geom.n_gap,
+                "n_z": geom.n_z,
+                "height_m": float(geom.z_nodes[-1]),
+                "fluid_source": actual_fluid_source,
+                "two_phase": req.two_phase,
+                "void_model": req.void_model,
+                "subcooled_boiling": req.subcooled_boiling,
+                "solve_fuel": fstate is not None,
+                "can_export_vtk": True,
+                "elapsed_s": round(elapsed_s, 3),
+                "request": asdict(req),
+            },
+            "geometry": {
+                "z_nodes": np.round(geom.z_nodes, 5).tolist(),
+                "z_mid": np.round(z_mid, 5).tolist(),
+                "grid_elevations_m": grid_elevs,
+            },
+            "core": {
+                "name": core_model.name,
+                "symmetry": core_model.symmetry,
+                "boundary_mode": core_model.boundary_mode,
+                "inlet_bc_mode": req.core_inlet_bc_mode,
+                "grid_shape": list(core_model.core_grid_shape),
+                "n_assemblies": core_model.n_assemblies,
+                "is_heterogeneous": bool(core_model.is_heterogeneous),
+                "assembly_type_names": assembly_type_names,
+                "assembly_type_counts": type_counts,
+                "bypass": byp_info,
+                "assemblies": assy_rows,
+                "hot_assembly": [hot_slot.ay, hot_slot.ax],
+                "drilldown": drilldown,
+            },
+            "summary": {
+                "iterations": int(metrics["iterations"]),
+                "res_pressure": float(metrics["res_pressure"]),
+                "res_enthalpy": float(metrics["res_enthalpy"]),
+                "res_momentum": float(metrics["res_momentum"]),
+                "res_plenum": float(metrics.get("res_plenum", 0.0)),
+                "mass_conservation_rel_err": mass_err,
+                "energy_conservation_rel_err": energy_err,
+                "h_inlet_kJ_kg": round(float(np.mean(state.enthalpy[0, :])) * 1e-3, 2),
+                "t_inlet_K": round(float(np.mean(state.temperature[0, :])), 2),
+                "t_sat_K": round(t_sat_in, 2),
+                "t_outlet_max_K": round(float(np.max(state.temperature[-1, active_mask])), 2),
+                "t_outlet_avg_K": round(float(np.mean(state.temperature[-1, active_mask])), 2),
+                "delta_p_kPa": round(float(perf_report.delta_p_core_pa * 1e-3), 3),
+                "delta_p_friction_kPa": round(float(perf_report.delta_p_friction_pa * 1e-3), 3),
+                "k_loss_total_avg": round(float(perf_report.k_loss_total_avg), 4),
+                "k_loss_total_hot": round(float(perf_report.k_loss_total_hot), 4),
+                "max_velocity_m_s": round(float(perf_report.max_velocity_m_s), 4),
+                "avg_velocity_out_m_s": round(float(perf_report.avg_velocity_out_m_s), 4),
+                "total_power_kW": round(q_tot * 1e-3, 2),
+                "max_void": round(float(perf_report.max_void_fraction), 5),
+                "min_dnbr": round(min_dnbr, 3) if min_dnbr is not None else None,
+                "f_delta_h": round(float(perf_report.f_delta_h), 4),
+                "f_delta_h_channel": hot_ch,
+                "f_q": round(float(perf_report.f_q), 4),
+                "f_q_channel": hot_ch,
+                "f_q_z_m": round(float(z_mid[geom.n_z // 2]), 4),
+                "f_radial_max": round(float(perf_report.f_radial_max), 4),
+                "max_crossflow_kg_ms": round(
+                    float(np.max(np.abs(state.cross_flow))) if state.cross_flow.size > 0 else 0.0, 5
+                ),
+                "hot_channel": hot_ch,
+                "cold_channel": cold_ch,
+                "hot_rod": 0,
+                "max_t_clad_outer_K": (
+                    round(float(perf_report.max_t_clad_outer_k), 2) if fstate is not None else None
+                ),
+                "max_t_fuel_centerline_K": (
+                    round(float(perf_report.max_t_fuel_centerline_k), 2)
+                    if fstate is not None
+                    else None
+                ),
+                "max_t_fuel_doppler_K": (
+                    round(float(perf_report.max_t_fuel_doppler_k), 2)
+                    if fstate is not None
+                    else None
+                ),
+            },
+            "performance": perf_report.to_flat_dict(),
+            "benchmark": None,
+            "outlet_table": outlet_table,
+            "fields_cell": {},
+            "fields_node": {},
+            "fuel": None,
+        }
+
     def _run_core_simulation(
         self,
         req: SimulationRequest,
@@ -1737,17 +2827,10 @@ class SimulationService:
         log_callback: Callable[[str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
-        """Executa simulação de núcleo multi-escala (Onda 3) e retorna payload compacto + drill-down."""
+        """Executa simulação de núcleo multi-escala (Onda 3 + v0.3.1/v0.3.2) e retorna payload."""
         def _log(level: str, msg: str) -> None:
             if log_callback is not None:
                 log_callback(level, msg)
-
-        pressure_pa = req.pressure_mpa * 1.0e6
-        t_inlet_k = req.t_inlet_c + 273.15
-
-        in_assy_blk, in_sub_blk = _parse_blockage_spec(req.inlet_blockage_spec)
-        out_assy_blk, out_sub_blk = _parse_blockage_spec(req.outlet_blockage_spec)
-        spider_map = _parse_spider_spec(req.spider_insertion_spec)
 
         # Avisos proativos de estabilidade e custo computacional
         lin_key = req.core_linear_solver.strip().lower()
@@ -1765,6 +2848,84 @@ class SimulationService:
                 "Modo Full-Core 360° pino-a-pino selecionado: alto custo de memória e CPU "
                 "(>50.000 canais). Considere simetria 1/4 ou Zooming multi-escala.",
             )
+
+        # Presets baseados em YAML oficial (NuScale, SMR Customizado, Heterogêneo) ou modo heterogêneo ativo
+        if req.preset in YAML_BASED_CORE_PRESETS or req.core_heterogeneous_enabled:
+            _log(
+                "info",
+                f"Compilando núcleo '{req.preset}' via modelo declarativo "
+                f"(heterogêneo={'sim' if req.core_heterogeneous_enabled else 'não'})...",
+            )
+            t_build = time.perf_counter()
+            doc = _build_core_input_dict(req)
+            sim = SimulationInput.from_dict(doc, source_name=f"gui:{req.preset}")
+            built = build_simulation(
+                sim,
+                fluid_table=fluid,
+                fluid_source_label=actual_fluid_source,
+            )
+            assert built.core_model is not None
+            core_model = built.core_model
+            geom = core_model.geometry
+            n_unk = geom.n_z * geom.n_ch
+            type_summary = ""
+            if core_model.is_heterogeneous:
+                counts: dict[str, int] = {}
+                for sl in core_model.assembly_slots:
+                    counts[sl.assembly_type] = counts.get(sl.assembly_type, 0) + 1
+                type_summary = " | tipos: " + ", ".join(f"{k}={v}" for k, v in counts.items())
+            _log(
+                "info",
+                f"Malha multi-escala compilada em {(time.perf_counter() - t_build) * 1e3:.0f} ms: "
+                f"{core_model.n_assemblies} elementos, {geom.n_ch} canais, {geom.n_gap} gaps, "
+                f"{geom.n_z} planos ({n_unk:,} incógnitas){type_summary}.",
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise SimulationCancelledError("Simulação interrompida pelo usuário após compilação da malha.")
+
+            _log(
+                "info",
+                f"Executando solver SIMPLE paralelo (linear_solver='{sim.solver.linear_solver}', "
+                f"max_iter={sim.solver.max_outer_iter}, tol_P={sim.solver.tol_pressure:.1e}, "
+                f"tol_H={sim.solver.tol_enthalpy:.1e})...",
+            )
+            iter_cb = (
+                self._build_iteration_monitor(progress_callback, log_callback)
+                if (progress_callback is not None or log_callback is not None)
+                else None
+            )
+            metrics = built.session.solve_monitored(
+                progress_callback=iter_cb,
+                cancel_event=cancel_event,
+            )
+            if metrics.get("converged", 1.0) < 0.5:
+                _log(
+                    "warn",
+                    f"Solver atingiu o limite de {int(metrics['iterations'])} iterações sem atingir "
+                    f"tolerância estrita (res_P={metrics['res_pressure']:.2e}, "
+                    f"res_H={metrics['res_enthalpy']:.2e}).",
+                )
+            return self._package_core_payload(
+                req=req,
+                core_model=core_model,
+                state=built.session.state,
+                spec=built.fuel_spec,
+                fstate=built.session.fuel_state,
+                metrics=metrics,
+                actual_fluid_source=built.actual_fluid_source,
+                t_sat_in=built.t_sat_out_k,
+                t0=t0,
+                source_kind="gui",
+                case_name=sim.case.name,
+                log_callback=log_callback,
+            )
+
+        pressure_pa = req.pressure_mpa * 1.0e6
+        t_inlet_k = req.t_inlet_c + 273.15
+
+        in_assy_blk, in_sub_blk = _parse_blockage_spec(req.inlet_blockage_spec)
+        out_assy_blk, out_sub_blk = _parse_blockage_spec(req.outlet_blockage_spec)
+        spider_map = _parse_spider_spec(req.spider_insertion_spec)
 
         _log(
             "info",
@@ -1819,7 +2980,11 @@ class SimulationService:
                 upper_nozzle=upper_nozzle,
             ).build()
             is_full_scale_inputs = req.core_symmetry == "quarter"
-            rad_prof = "cosine" if req.core_radial_profile == "beavrs" else req.core_radial_profile
+            rad_prof = (
+                "cosine"
+                if req.core_radial_profile in ("beavrs", "custom")
+                else req.core_radial_profile
+            )
         else:
             core_model = ReactorCoreBuilder.beavrs_17x17(
                 n_z=req.n_z,
@@ -1833,7 +2998,7 @@ class SimulationService:
                 upper_nozzle=upper_nozzle,
             ).build()
             is_full_scale_inputs = req.core_symmetry == "quarter"
-            rad_prof = req.core_radial_profile
+            rad_prof = "beavrs" if req.core_radial_profile == "custom" else req.core_radial_profile
 
         geom = core_model.geometry
         n_unk = geom.n_z * geom.n_ch
@@ -1939,6 +3104,7 @@ class SimulationService:
                 n_clad_rings=req.n_clad_rings,
             )
             topo = core_model.rod_topology
+            rod_rf, rod_rci, rod_rco, rod_hgap = core_model.resolve_rod_fuel_arrays(spec)
             _log("info", f"Resolvendo condução radial 1D paralela (CSR) em {topo.n_rods} varetas...")
             fstate = solve_core_fuel_rods(
                 geom,
@@ -1951,207 +3117,27 @@ class SimulationService:
                 topo.rod_ch_weights,
                 is_guide_tube=topo.rod_is_guide_tube,
                 rod_multiplicity=topo.rod_power_scale,
+                rod_r_fuel=rod_rf,
+                rod_r_clad_inner=rod_rci,
+                rod_r_clad_outer=rod_rco,
+                rod_h_gap=rod_hgap,
                 parallel=True,
             )
 
-        m_in_tot = float(np.sum(state.mass_flow[0, :]))
-        m_planes = np.sum(state.mass_flow, axis=1)
-        mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
-        h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
-        h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
-        q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
-        energy_err = float(
-            abs((h_out_flux - h_in_flux) - q_tot) / max(abs(q_tot), abs(h_out_flux), 1.0)
+        return self._package_core_payload(
+            req=req,
+            core_model=core_model,
+            state=state,
+            spec=spec,
+            fstate=fstate,
+            metrics=metrics,
+            actual_fluid_source=actual_fluid_source,
+            t_sat_in=t_sat_in,
+            t0=t0,
+            source_kind="gui",
+            case_name=core_model.name,
+            log_callback=log_callback,
         )
-
-        with self._lock:
-            self._last_artifacts = _LastSimulationArtifacts(
-                preset=req.preset,
-                mode="core",
-                geom=geom,
-                state=state,
-                n_rods=0,
-                pitch_m=core_model.pin_pitch,
-                wall_distance_m=0.5 * core_model.pin_pitch,
-                spec=spec,
-                fstate=fstate,
-                core_model=core_model,
-            )
-
-        elapsed_s = time.perf_counter() - t0
-        _log(
-            "ok",
-            f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
-            f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
-            f"T_out,max={float(np.max(state.temperature[-1, ~core_model.channel_is_bypass])):.2f} K.",
-        )
-        summaries = core_model.summarize_by_assembly(state, fstate)
-        hot_slot = max(summaries, key=lambda s: s.t_out_max_k)
-        drilldown = self.get_last_core_assembly_drilldown(hot_slot.ay, hot_slot.ax)
-
-        active_mask = ~core_model.channel_is_bypass
-        hot_ch = int(np.argmax(np.where(active_mask, state.enthalpy[-1, :], -np.inf)))
-        cold_ch = int(np.argmin(np.where(active_mask, state.enthalpy[-1, :], np.inf)))
-        finite_dnbr = state.dnbr[np.isfinite(state.dnbr) & (state.dnbr < 1.0e6)]
-        min_dnbr = float(np.min(finite_dnbr)) if finite_dnbr.size > 0 else None
-
-        perf_report = evaluate_performance(
-            geom, state, fstate, metrics, limits=DesignLimits(), wall_time_s=elapsed_s
-        )
-
-        byp_info: dict[str, Any] | None = None
-        if core_model.bypass_channel_id is not None:
-            bid = core_model.bypass_channel_id
-            m_byp = float(state.mass_flow[0, bid])
-            byp_info = {
-                "channel_id": bid,
-                "mass_flow_kg_s": round(m_byp, 3),
-                "flow_fraction_pct": round(100.0 * m_byp / max(m_in_tot, 1e-12), 2),
-                "t_out_K": round(float(state.temperature[-1, bid]), 2),
-                "delta_p_kPa": round(float(state.pressure_drop_total[-1, bid] * 1e-3), 3),
-                "inlet_k_loss": round(float(geom.inlet_k_loss[bid]), 3),
-            }
-
-        assy_rows = [
-            {
-                "slot_index": s.slot_index,
-                "ay": s.ay,
-                "ax": s.ax,
-                "fidelity": s.fidelity,
-                "power_MW": round(s.power_w * 1e-6, 3),
-                "mass_flow_in_kg_s": round(s.mass_flow_in_kg_s, 3),
-                "mass_flow_out_kg_s": round(s.mass_flow_out_kg_s, 3),
-                "t_in_avg_K": round(s.t_in_avg_k, 2),
-                "t_out_avg_K": round(s.t_out_avg_k, 2),
-                "t_out_max_K": round(s.t_out_max_k, 2),
-                "max_void": round(s.max_void, 4),
-                "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
-                "f_delta_h_max": round(s.f_delta_h_max, 4),
-                "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
-                "max_t_fuel_centerline_K": round(s.max_t_fuel_centerline_k, 1),
-                "max_t_clad_outer_K": round(s.max_t_clad_outer_k, 2),
-                "spider_insertion": round(s.spider_insertion, 3),
-                "has_inlet_blockage": s.has_inlet_blockage,
-                "has_outlet_blockage": s.has_outlet_blockage,
-            }
-            for s in summaries
-        ]
-
-        outlet_table = [
-            {
-                "ch": f"({s.ay},{s.ax})",
-                "type": s.fidelity,
-                "m_out_kg_s": round(s.mass_flow_out_kg_s, 4),
-                "g_out_kg_m2s": round(s.power_w * 1e-6, 2),
-                "v_out_m_s": round(s.spider_insertion, 2),
-                "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
-                "k_loss_total": round(s.f_delta_h_max, 3),
-                "t_out_K": round(s.t_out_max_k, 2),
-                "h_out_kJ_kg": round(s.t_out_avg_k, 2),
-                "void_out": round(s.max_void, 4),
-                "x_flow_out": 0.0,
-                "f_delta_h": round(s.f_delta_h_max, 4),
-                "f_radial": round(s.power_w * 1e-6, 3),
-                "f_q_max": round(s.max_t_fuel_centerline_k, 1),
-                "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
-            }
-            for s in summaries
-        ]
-
-        z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
-        return {
-            "meta": {
-                "preset": req.preset,
-                "mode": "core",
-                "n_rods": 0,
-                "n_fuel_rods": int(np.sum(~core_model.rod_topology.rod_is_guide_tube)),
-                "n_guide_tubes": int(np.sum(core_model.rod_topology.rod_is_guide_tube)),
-                "n_side": 1,
-                "n_ch": geom.n_ch,
-                "n_gap": geom.n_gap,
-                "n_z": geom.n_z,
-                "height_m": float(geom.z_nodes[-1]),
-                "fluid_source": actual_fluid_source,
-                "two_phase": req.two_phase,
-                "void_model": req.void_model,
-                "subcooled_boiling": req.subcooled_boiling,
-                "solve_fuel": fstate is not None,
-                "can_export_vtk": True,
-                "elapsed_s": round(elapsed_s, 3),
-                "request": asdict(req),
-            },
-            "geometry": {
-                "z_nodes": np.round(geom.z_nodes, 5).tolist(),
-                "z_mid": np.round(z_mid, 5).tolist(),
-                "grid_elevations_m": [],
-            },
-            "core": {
-                "name": core_model.name,
-                "symmetry": core_model.symmetry,
-                "boundary_mode": core_model.boundary_mode,
-                "inlet_bc_mode": req.core_inlet_bc_mode,
-                "grid_shape": list(core_model.core_grid_shape),
-                "n_assemblies": core_model.n_assemblies,
-                "bypass": byp_info,
-                "assemblies": assy_rows,
-                "hot_assembly": [hot_slot.ay, hot_slot.ax],
-                "drilldown": drilldown,
-            },
-            "summary": {
-                "iterations": int(metrics["iterations"]),
-                "res_pressure": float(metrics["res_pressure"]),
-                "res_enthalpy": float(metrics["res_enthalpy"]),
-                "res_momentum": float(metrics["res_momentum"]),
-                "res_plenum": float(metrics.get("res_plenum", 0.0)),
-                "mass_conservation_rel_err": mass_err,
-                "energy_conservation_rel_err": energy_err,
-                "h_inlet_kJ_kg": round(float(np.mean(h_in_arr)) * 1e-3, 2),
-                "t_inlet_K": round(float(np.mean(state.temperature[0, :])), 2),
-                "t_sat_K": round(t_sat_in, 2),
-                "t_outlet_max_K": round(float(np.max(state.temperature[-1, active_mask])), 2),
-                "t_outlet_avg_K": round(float(np.mean(state.temperature[-1, active_mask])), 2),
-                "delta_p_kPa": round(float(perf_report.delta_p_core_pa * 1e-3), 3),
-                "delta_p_friction_kPa": round(float(perf_report.delta_p_friction_pa * 1e-3), 3),
-                "k_loss_total_avg": round(float(perf_report.k_loss_total_avg), 4),
-                "k_loss_total_hot": round(float(perf_report.k_loss_total_hot), 4),
-                "max_velocity_m_s": round(float(perf_report.max_velocity_m_s), 4),
-                "avg_velocity_out_m_s": round(float(perf_report.avg_velocity_out_m_s), 4),
-                "total_power_kW": round(q_tot * 1e-3, 2),
-                "max_void": round(float(perf_report.max_void_fraction), 5),
-                "min_dnbr": round(min_dnbr, 3) if min_dnbr is not None else None,
-                "f_delta_h": round(float(perf_report.f_delta_h), 4),
-                "f_delta_h_channel": hot_ch,
-                "f_q": round(float(perf_report.f_q), 4),
-                "f_q_channel": hot_ch,
-                "f_q_z_m": round(float(z_mid[geom.n_z // 2]), 4),
-                "f_radial_max": round(float(perf_report.f_radial_max), 4),
-                "max_crossflow_kg_ms": round(
-                    float(np.max(np.abs(state.cross_flow))) if state.cross_flow.size > 0 else 0.0, 5
-                ),
-                "hot_channel": hot_ch,
-                "cold_channel": cold_ch,
-                "hot_rod": 0,
-                "max_t_clad_outer_K": (
-                    round(float(perf_report.max_t_clad_outer_k), 2) if fstate is not None else None
-                ),
-                "max_t_fuel_centerline_K": (
-                    round(float(perf_report.max_t_fuel_centerline_k), 2)
-                    if fstate is not None
-                    else None
-                ),
-                "max_t_fuel_doppler_K": (
-                    round(float(perf_report.max_t_fuel_doppler_k), 2)
-                    if fstate is not None
-                    else None
-                ),
-            },
-            "performance": perf_report.to_flat_dict(),
-            "benchmark": None,
-            "outlet_table": outlet_table,
-            "fields_cell": {},
-            "fields_node": {},
-            "fuel": None,
-        }
 
     def export_last_vtk(self) -> dict[str, Any]:
         """Exporta a última simulação em arquivos `.vtu` (ParaView)."""
@@ -2160,9 +3146,10 @@ class SimulationService:
         if art is None:
             raise RuntimeError("Nenhuma simulação foi executada ainda para exportar.")
 
+        safe_preset = "".join(c if (c.isalnum() or c in "_-") else "_" for c in art.preset) or "sim"
         if art.mode == "core" and art.core_model is not None:
             self._output_dir.mkdir(parents=True, exist_ok=True)
-            prefix = f"gui_{art.preset}"
+            prefix = f"gui_{safe_preset}"
             core_path = export_core_vtu(
                 self._output_dir / f"{prefix}_core.vtu",
                 art.core_model,
@@ -2188,7 +3175,7 @@ class SimulationService:
             )
 
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        prefix = f"gui_{art.preset}"
+        prefix = f"gui_{safe_preset}"
         sub_path = export_subchannels_vtu(
             self._output_dir / f"{prefix}_subchannels.vtu",
             art.geom,
@@ -3242,3 +4229,381 @@ class SimulationService:
                     return
             if is_terminal and cursor >= len(job.events):
                 return
+
+    # ==================== ARQUIVO YAML ÚNICO & VALIDADOR "BANANA" (v0.3.1 / v0.3.2) ====================
+
+    def validate_yaml_text(self, yaml_text: str) -> dict[str, Any]:
+        """Valida texto YAML com diagnóstico 'banana' e retorna resumo técnico se válido."""
+        try:
+            sim = SimulationInput.from_yaml(yaml_text, source_name="gui_editor.yaml")
+        except InputValidationError as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "n_issues": len(exc.issues),
+                "has_banana": any(i.is_banana for i in exc.issues),
+                "issues": [
+                    {
+                        "path": i.path,
+                        "line": i.line,
+                        "reason": i.reason,
+                        "is_banana": i.is_banana,
+                        "is_missing": i.is_missing,
+                    }
+                    for i in exc.issues
+                ],
+            }
+
+        op = sim.operating
+        lines: list[str] = [
+            f"Caso: {sim.case.name} (modo: {sim.mode})",
+            f"Pressão saída: {op.pressure_out * 1e-6:.3f} MPa | T_entrada: {op.t_inlet - 273.15:.2f} °C ({op.t_inlet:.2f} K)",
+        ]
+        if sim.mode == "core" and sim.core is not None:
+            c = sim.core
+            n_active = sum(1 for row in c.core_mask for cell in row if cell)
+            lines.append(
+                f"Núcleo: {n_active} elementos ({len(c.core_mask)}×{len(c.core_mask[0])}), "
+                f"simetria={c.symmetry}, fidelidade base={c.default_fidelity}, n_z={c.n_z}, "
+                f"H={c.assembly.height:.3f} m"
+            )
+            if c.assembly_types:
+                names = ", ".join(t.name for t in c.assembly_types)
+                lines.append(
+                    f"Heterogêneo (v0.3.2): {len(c.assembly_types)} tipo(s) customizado(s) [{names}]"
+                )
+            if op.total_power is not None and op.total_mass_flow is not None:
+                lines.append(
+                    f"Potência total: {op.total_power * 1e-6:.2f} MW | Vazão total: {op.total_mass_flow:.2f} kg/s"
+                )
+        elif sim.mode == "bundle" and sim.bundle is not None:
+            b = sim.bundle
+            lines.append(
+                f"Feixe {b.n_rods}×{b.n_rods}: P={b.pitch * 1e3:.2f} mm, D={b.rod_diameter * 1e3:.2f} mm, "
+                f"H={b.height:.3f} m, n_z={b.n_z}, tubos guias={len(b.guide_tube_positions)}"
+            )
+            if op.q_rod_avg is not None:
+                lines.append(f"Potência linear média: {op.q_rod_avg * 1e-3:.2f} kW/m")
+            elif op.total_power is not None:
+                lines.append(f"Potência total: {op.total_power * 1e-3:.2f} kW")
+        elif sim.mode == "psbt" and sim.psbt is not None:
+            p = sim.psbt
+            lines.append(
+                f"Benchmark PSBT: {p.benchmark.upper()} (run_id={p.run_id or 'custom'}), n_z={p.n_z}"
+            )
+        lines.append(
+            f"Solver: bifásico={sim.solver.two_phase}, void={sim.solver.void_model}, "
+            f"CHF={sim.solver.chf_model}, vareta 1D={sim.fuel.enabled}"
+        )
+        return {
+            "ok": True,
+            "mode": sim.mode,
+            "case_name": sim.case.name,
+            "description": sim.case.description,
+            "summary_lines": lines,
+        }
+
+    def export_request_to_yaml(self, req: SimulationRequest) -> dict[str, Any]:
+        """Converte a configuração atual da sidebar da GUI em um arquivo YAML único executável."""
+        doc = request_to_input_dict(req)
+        sim = SimulationInput.from_dict(doc, source_name=f"gui:{req.preset}")
+        yaml_text = sim.to_yaml()
+        safe_name = "".join(c if (c.isalnum() or c in "_-") else "_" for c in sim.case.name) or "pysubchannel_case"
+        return {
+            "filename": f"{safe_name}.yaml",
+            "mode": sim.mode,
+            "case_name": sim.case.name,
+            "yaml": yaml_text,
+        }
+
+    def _maybe_get_cached_fluid_for_sim(
+        self,
+        sim: SimulationInput,
+    ) -> tuple[FluidTable2D | None, str | None]:
+        """Reaproveita o cache de tabela termodinâmica da GUI quando compatível com o YAML."""
+        fl = sim.fluid
+        if (
+            fl.source not in ("auto", "iapws", "analytic")
+            or fl.cache_path is not None
+            or fl.constant_properties
+            or fl.p_min is not None
+            or fl.p_max is not None
+            or fl.h_min is not None
+            or fl.h_max is not None
+        ):
+            return None, None
+        p_out = sim.operating.pressure_out
+        t_in = sim.operating.t_inlet
+        if not (12.05e6 <= p_out <= 17.45e6 and t_in >= 523.15):
+            return None, None
+        want = "iapws" if fl.source in ("auto", "iapws") else "analytic"
+        if fl.source == "iapws" and not is_coolprop_available():
+            return None, None
+        tbl, actual = self._get_fluid_table(want)
+        return tbl, actual
+
+    def run_yaml_text(
+        self,
+        yaml_text: str,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Valida, compila e executa um arquivo único YAML retornando payload completo para a GUI."""
+        def _log(level: str, msg: str) -> None:
+            if log_callback is not None:
+                log_callback(level, msg)
+
+        t0 = time.perf_counter()
+        sim = SimulationInput.from_yaml(yaml_text, source_name="gui_editor.yaml")
+        _log("info", f"YAML validado: caso='{sim.case.name}', modo='{sim.mode}'.")
+
+        cached_tbl, cached_src = self._maybe_get_cached_fluid_for_sim(sim)
+        built = build_simulation(
+            sim,
+            fluid_table=cached_tbl,
+            fluid_source_label=cached_src,
+        )
+        _log("info", f"Tabela termodinâmica pronta: {built.actual_fluid_source.upper()}.")
+        if cancel_event is not None and cancel_event.is_set():
+            raise SimulationCancelledError("Simulação interrompida pelo usuário após compilação YAML.")
+
+        geom = built.session.geom
+        _log(
+            "info",
+            f"Malha compilada do YAML: {geom.n_ch} canais, {geom.n_gap} gaps, {geom.n_z} planos "
+            f"({geom.n_z * geom.n_ch:,} incógnitas). Iniciando solver SIMPLE...",
+        )
+        iter_cb = (
+            self._build_iteration_monitor(progress_callback, log_callback)
+            if (progress_callback is not None or log_callback is not None)
+            else None
+        )
+        metrics = built.session.solve_monitored(
+            progress_callback=iter_cb,
+            cancel_event=cancel_event,
+        )
+        if metrics.get("converged", 1.0) < 0.5:
+            _log(
+                "warn",
+                f"Solver atingiu o limite de {int(metrics['iterations'])} iterações sem atingir "
+                f"tolerância estrita (res_P={metrics['res_pressure']:.2e}, "
+                f"res_H={metrics['res_enthalpy']:.2e}).",
+            )
+
+        preset_label = sim.case.name or f"yaml_{sim.mode}"
+        req_meta = _request_from_simulation_input(sim, preset_label=preset_label)
+
+        if sim.mode == "core" and built.core_model is not None:
+            return self._package_core_payload(
+                req=req_meta,
+                core_model=built.core_model,
+                state=built.session.state,
+                spec=built.fuel_spec,
+                fstate=built.session.fuel_state,
+                metrics=metrics,
+                actual_fluid_source=built.actual_fluid_source,
+                t_sat_in=built.t_sat_out_k,
+                t0=t0,
+                source_kind="yaml",
+                case_name=sim.case.name,
+                log_callback=log_callback,
+            )
+
+        # Modos bundle ou psbt -> reutiliza _serialize_result para Mapa 2D, Axial, Radial e VTK
+        state = built.session.state
+        spec = built.fuel_spec
+        fstate = built.session.fuel_state
+
+        m_in_tot = float(np.sum(state.mass_flow[0, :]))
+        m_planes = np.sum(state.mass_flow, axis=1)
+        mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
+        h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
+        h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
+        q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
+        energy_err = float(
+            abs((h_out_flux - h_in_flux) - q_tot) / max(abs(q_tot), abs(h_out_flux), 1.0)
+        )
+        h_in = float(np.mean(state.enthalpy[0, :]))
+
+        mode = "bundle"
+        n_rods = built.n_rods_vtk
+        pitch_m = built.pitch_vtk or 12.60e-3
+        rod_d_m = 9.50e-3
+        wall_dist_m = built.wall_distance_vtk if built.wall_distance_vtk is not None else 0.5 * pitch_m
+        gt_mask: np.ndarray | None = None
+        gt_d_m: float | None = built.guide_tube_diameter_vtk
+        benchmark_info: dict[str, Any] | None = None
+
+        if sim.mode == "bundle" and built.assembly is not None:
+            mode = "bundle"
+            n_rods = built.assembly.n_rods
+            pitch_m = built.assembly.pitch
+            rod_d_m = built.assembly.rod_diameter
+            wall_dist_m = (
+                0.5 * pitch_m
+                if built.assembly.boundary_condition == "symmetry" or built.assembly.wall_distance is None
+                else float(built.assembly.wall_distance)
+            )
+            gt_mask = built.assembly.guide_tube_mask()
+            gt_d_m = built.assembly.effective_guide_tube_diameter
+        elif sim.mode == "psbt" and sim.psbt is not None:
+            if sim.psbt.benchmark == "b5":
+                mode = "psbt_b5"
+                n_rods = 5
+                pitch_m = 12.60e-3
+                rod_d_m = 9.50e-3
+                wall_dist_m = 7.25e-3
+                gt_mask = np.zeros((5, 5), dtype=np.bool_)
+                gt_d_m = rod_d_m
+                if built.benchmark_info is not None:
+                    central4 = [14, 15, 20, 21]
+                    alpha_profile = np.mean(state.void_fraction[:, central4], axis=1)
+                    z_m = float(built.benchmark_info["z_meas_m"])
+                    a_exp = float(built.benchmark_info["alpha_exp"])
+                    a_sim = float(np.interp(z_m, geom.z_nodes, alpha_profile))
+                    benchmark_info = {
+                        "run_id": built.benchmark_info["run_id"],
+                        "label": f"PSBT Ex. 2 — Feixe 5×5 B5 (Run {built.benchmark_info['run_id']})",
+                        "regime": "bundle_two_phase",
+                        "z_meas_m": z_m,
+                        "alpha_exp": a_exp,
+                        "alpha_sim": a_sim,
+                        "abs_error": a_sim - a_exp,
+                        "channels": central4,
+                    }
+            else:
+                mode = "psbt_s1"
+                n_rods = 0
+                pitch_m = 12.60e-3
+                rod_d_m = 9.50e-3
+                wall_dist_m = 6.30e-3
+                if built.benchmark_info is not None:
+                    z_m = float(built.benchmark_info["z_meas_m"])
+                    a_exp = float(built.benchmark_info["alpha_exp"])
+                    a_sim = float(np.interp(z_m, geom.z_nodes, state.void_fraction[:, 0]))
+                    benchmark_info = {
+                        "run_id": built.benchmark_info["run_id"],
+                        "label": f"PSBT Ex. 1 — {sim.psbt.benchmark.upper()} (Run {built.benchmark_info['run_id']})",
+                        "regime": "single_channel",
+                        "z_meas_m": z_m,
+                        "alpha_exp": a_exp,
+                        "alpha_sim": a_sim,
+                        "abs_error": a_sim - a_exp,
+                        "channels": [0],
+                    }
+
+        with self._lock:
+            self._last_artifacts = _LastSimulationArtifacts(
+                preset=preset_label,
+                mode=mode,
+                geom=geom,
+                state=state,
+                n_rods=n_rods,
+                pitch_m=pitch_m,
+                wall_distance_m=wall_dist_m,
+                spec=spec,
+                fstate=fstate,
+                guide_tube_mask=gt_mask,
+                guide_tube_diameter_m=gt_d_m,
+            )
+
+        elapsed_s = time.perf_counter() - t0
+        _log(
+            "ok",
+            f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
+            f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
+            f"T_out,max={float(np.max(state.temperature[-1, :])):.2f} K.",
+        )
+        payload = self._serialize_result(
+            req=req_meta,
+            mode=mode,
+            actual_fluid_source=built.actual_fluid_source,
+            geom=geom,
+            state=state,
+            spec=spec,
+            fstate=fstate,
+            n_rods=n_rods,
+            pitch_m=pitch_m,
+            rod_d_m=rod_d_m,
+            wall_dist_m=wall_dist_m,
+            gt_mask=gt_mask,
+            gt_d_m=gt_d_m,
+            metrics=metrics,
+            mass_err=mass_err,
+            energy_err=energy_err,
+            h_in=h_in,
+            t_sat_in=built.t_sat_out_k,
+            q_tot=q_tot,
+            benchmark_info=benchmark_info,
+            elapsed_s=elapsed_s,
+        )
+        payload["meta"]["source"] = "yaml"
+        payload["meta"]["case_name"] = sim.case.name
+        return payload
+
+    def start_yaml_simulation(self, yaml_text: str) -> dict[str, Any]:
+        """Valida o YAML sincronamente (modo Banana) e inicia execução assíncrona com SSE."""
+        sim = SimulationInput.from_yaml(yaml_text, source_name="gui_editor.yaml")
+
+        with self._lock:
+            prev_id = self._active_sim_id
+            prev_job = self._sim_jobs.get(prev_id) if prev_id else None
+        if prev_job is not None and prev_job.status == "running":
+            prev_job.cancel_event.set()
+
+        job_id = uuid.uuid4().hex[:12]
+        job = _SimJob(job_id=job_id, preset=f"yaml:{sim.case.name}")
+        with self._lock:
+            self._sim_jobs[job_id] = job
+            self._active_sim_id = job_id
+
+        def _push(ev: dict[str, Any]) -> None:
+            with job.cond:
+                job.events.append(ev)
+                job.cond.notify_all()
+
+        def _log_cb(level: str, message: str) -> None:
+            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+            _push({"type": "log", "ts": ts, "level": level, "message": message})
+
+        def _progress_cb(info: dict[str, Any]) -> None:
+            _push({"type": "progress", **info})
+
+        def _worker() -> None:
+            try:
+                res = self.run_yaml_text(
+                    yaml_text,
+                    progress_callback=_progress_cb,
+                    log_callback=_log_cb,
+                    cancel_event=job.cancel_event,
+                )
+                with job.cond:
+                    job.result = res
+                    job.status = "done"
+                    job.events.append({"type": "done", "result": res})
+                    job.cond.notify_all()
+            except SimulationCancelledError as exc:
+                _log_cb("warn", f"Simulação YAML encerrada pelo usuário: {exc}")
+                with job.cond:
+                    job.status = "cancelled"
+                    job.error = str(exc)
+                    job.events.append({"type": "cancelled", "message": str(exc)})
+                    job.cond.notify_all()
+            except Exception as exc:  # noqa: BLE001
+                _log_cb("error", f"Erro na simulação YAML: {exc}")
+                with job.cond:
+                    job.status = "error"
+                    job.error = str(exc)
+                    job.events.append({"type": "error", "error": str(exc)})
+                    job.cond.notify_all()
+
+        thread = threading.Thread(target=_worker, name=f"yaml-sim-{job_id}", daemon=True)
+        thread.start()
+        return {
+            "job_id": job_id,
+            "preset": f"yaml:{sim.case.name}",
+            "mode": sim.mode,
+            "status": "running",
+        }

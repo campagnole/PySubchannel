@@ -279,6 +279,9 @@ class SubchannelSession:
 
         if self.fuel_spec is not None and self.core_model is not None and self._q_rod is not None:
             topo = self.core_model.rod_topology
+            r_fuel_arr, r_ci_arr, r_co_arr, h_gap_arr = self.core_model.resolve_rod_fuel_arrays(
+                self.fuel_spec
+            )
             self.fuel_state = solve_core_fuel_rods(
                 self.geom,
                 self.state,
@@ -290,6 +293,10 @@ class SubchannelSession:
                 topo.rod_ch_weights,
                 is_guide_tube=topo.rod_is_guide_tube,
                 rod_multiplicity=topo.rod_power_scale,
+                rod_r_fuel=r_fuel_arr,
+                rod_r_clad_inner=r_ci_arr,
+                rod_r_clad_outer=r_co_arr,
+                rod_h_gap=h_gap_arr,
                 parallel=self.config.parallel,
             )
             fuel_cols = ~topo.rod_is_guide_tube

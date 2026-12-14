@@ -1,0 +1,31 @@
+# ==============================================================================
+# PySubchannel v0.3.2 — Exemplo: Núcleo Heterogêneo com Elementos Distintos e Anômalo
+# ==============================================================================
+# Herda o preset oficial legível `src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml`,
+# demonstrando 3 tipos distintos de elementos combustíveis no mesmo núcleo PWR 3x3:
+#   • `default`           — Westinghouse 17x17 padrão (4 cantos, 8 grades)
+#   • `lta_fino_ifm`      — Elemento LTA com varetas 9,14 mm, bocal anti-detritos e 11 grades (IFM)
+#   • `anomalo_deformado` — Elemento central [1, 1] (`pin_by_pin`) com varetas dilatadas (swelling),
+#                           bowing lateral, bloqueio axial localizado em z = 1,90 m e gap degradado
+#
+# Para inspecionar todos os dados explícitos do preset no terminal:
+#   python -m pysubchannel presets core_heterogeneous_mixed
+# Para validar e executar:
+#   python -m pysubchannel validate examples/inputs/nucleo_heterogeneo_anomalo.yaml
+#   python -m pysubchannel run examples/inputs/nucleo_heterogeneo_anomalo.yaml
+
+preset: core_heterogeneous_mixed
+
+case:
+  name: nucleo_heterogeneo_anomalo
+  description: "Núcleo PWR 3x3 heterogêneo (padrão + LTA 9,14 mm/IFM + elemento central anômalo)"
+
+outputs:
+  directory: ../../output_vtk/nucleo_heterogeneo_anomalo
+  prefix: nucleo_heterogeneo_anomalo
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  vtk_binary: true
+  print_summary: true

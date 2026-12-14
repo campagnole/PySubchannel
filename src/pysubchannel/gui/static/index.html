@@ -14,7 +14,7 @@
         <div class="brand-title-row">
           <span class="brand-dot" aria-hidden="true"></span>
           <h1>PySubchannel</h1>
-          <span id="app-version" class="version-badge">v0.3.0</span>
+          <span id="app-version" class="version-badge">v0.3.2</span>
         </div>
         <p class="brand-subtitle">Termohidráulica por Subcanal PWR (SIMPLE · Numba)</p>
       </header>
@@ -99,6 +99,7 @@
               <label for="core_radial_profile">Perfil radial núcleo</label>
               <select id="core_radial_profile" name="core_radial_profile">
                 <option value="beavrs">BEAVRS 17×17</option>
+                <option value="custom">Mapa do Preset / Customizado</option>
                 <option value="cosine">Cossenoidal</option>
                 <option value="uniform">Uniforme</option>
               </select>
@@ -160,6 +161,53 @@
               <label for="spider_blockage_seated">Bloq. aranha ARI [-]</label>
               <input id="spider_blockage_seated" name="spider_blockage_seated" type="number" min="0" max="0.95" step="0.05" value="0.25" />
             </div>
+          </div>
+        </section>
+
+        <!-- Elementos Distintos & Combustível Anômalo (v0.3.2) -->
+        <section class="cfg-group hidden" data-core-only>
+          <div class="cfg-group-head-row">
+            <h2>Elementos Distintos &amp; Anômalo (v0.3.2)</h2>
+            <button
+              type="button"
+              id="core-hetero-load-sample-btn"
+              class="btn-mini"
+              title="Preencher exemplo com LTA 9,14 mm + elemento anômalo (swelling, bowing, bloqueio axial)"
+            >
+              Exemplo LTA + Anômalo
+            </button>
+          </div>
+          <label class="check-row" style="margin-top: 2px;">
+            <input id="core_heterogeneous_enabled" name="core_heterogeneous_enabled" type="checkbox" />
+            <span>Habilitar elementos combustíveis distintos no núcleo</span>
+          </label>
+          <div id="core-hetero-fields" class="hetero-fields hidden">
+            <div class="field field-full" style="margin-top: 8px;">
+              <label for="core_assembly_types_yaml">Catálogo <code>assembly_types</code> (YAML)</label>
+              <textarea
+                id="core_assembly_types_yaml"
+                name="core_assembly_types_yaml"
+                class="power-matrix-input hetero-yaml-input"
+                rows="8"
+                spellcheck="false"
+                placeholder="lta_fino_ifm:&#10;  rod_diameter: 9.14 mm&#10;  lower_nozzle_k: 2.65"
+              ></textarea>
+            </div>
+            <div class="field field-full" style="margin-top: 6px;">
+              <label for="core_assembly_type_map_spec">Mapa 2D ou posições (<code>ay,ax: tipo</code>)</label>
+              <textarea
+                id="core_assembly_type_map_spec"
+                name="core_assembly_type_map_spec"
+                class="power-matrix-input hetero-map-input"
+                rows="3"
+                spellcheck="false"
+                placeholder="default lta_fino_ifm default&#10;ou: 1,1: anomalo_deformado; 0,1: lta_fino_ifm"
+              ></textarea>
+            </div>
+            <p class="hint-text">
+              Suporta diâmetros distintos, grades próprias, bocais, <code>rod_diameter_overrides</code> (swelling),
+              <code>rod_bowing_offsets</code> (bowing), <code>local_blockages</code> e <code>fuel</code> por tipo.
+            </p>
           </div>
         </section>
 
@@ -451,11 +499,11 @@
       <nav class="master-nav" id="master-nav" role="tablist" aria-label="Módulos principais do PySubchannel">
         <button type="button" class="master-tab active" data-master="subchannel" role="tab" aria-selected="true">
           <span class="master-tab-title">Subcanal</span>
-          <span class="master-tab-sub">Feixes PWR · PSBT · Dakota</span>
+          <span class="master-tab-sub">Feixes PWR · PSBT · YAML · Dakota</span>
         </button>
         <button type="button" class="master-tab" data-master="core" role="tab" aria-selected="false">
           <span class="master-tab-title">Reator Completo</span>
-          <span class="master-tab-sub">Núcleo Multi-Escala · Bocais · RCCA</span>
+          <span class="master-tab-sub">Multi-Escala · Heterogêneo · SMR · NuScale</span>
         </button>
         <button type="button" class="master-tab" data-master="coupling" role="tab" aria-selected="false">
           <span class="master-tab-title">Acoplamento <span class="soon-badge">Soon</span></span>
@@ -519,6 +567,7 @@
             <option value="radial" data-master-scope="subchannel">Perfil Radial 1D da Vareta</option>
             <option value="data" data-master-scope="both">Dados &amp; Conservação</option>
             <option value="opt" data-master-scope="subchannel">Otimização &amp; Dakota</option>
+            <option value="yaml" data-master-scope="both">Arquivo YAML (Input &amp; Banana)</option>
             <option value="console" data-master-scope="both">Console / Terminal</option>
           </select>
           <nav class="view-pills" role="tablist" aria-label="Modos de visualização">
@@ -528,6 +577,7 @@
             <button type="button" class="pill" id="pill-radial" data-view="radial" data-master-scope="subchannel">Perfil Radial</button>
             <button type="button" class="pill" id="pill-data" data-view="data" data-master-scope="both">Dados &amp; Tabela</button>
             <button type="button" class="pill" id="pill-opt" data-view="opt" data-master-scope="subchannel">Otimização &amp; Dakota</button>
+            <button type="button" class="pill" id="pill-yaml" data-view="yaml" data-master-scope="both">Arquivo YAML</button>
             <button type="button" class="pill pill-console" id="pill-console" data-view="console" data-master-scope="both">
               <span class="console-dot idle" id="console-live-dot"></span>
               <span>Console</span>
@@ -604,11 +654,14 @@
                 <option value="t_out_max_K">T saída máx. [K]</option>
                 <option value="t_out_avg_K">T saída média [K]</option>
                 <option value="power_MW">Potência [MW]</option>
+                <option value="mass_flow_in_kg_s">Vazão entrada [kg/s]</option>
+                <option value="mass_flow_out_kg_s">Vazão saída [kg/s]</option>
                 <option value="min_dnbr">DNBR mínimo [-]</option>
                 <option value="max_void">Fração de vazio máx. [-]</option>
                 <option value="f_delta_h_max">F_ΔH máx. [-]</option>
                 <option value="delta_p_kPa">Queda de pressão ΔP [kPa]</option>
                 <option value="spider_insertion">Inserção Aranha RCCA [-]</option>
+                <option value="assembly_type_id">Tipo de Elemento (Heterogêneo)</option>
               </select>
             </div>
             <div class="ctrl-item">
@@ -624,6 +677,7 @@
                 <option value="outlet_k_loss">K bocal/aranha saída [-]</option>
               </select>
             </div>
+            <span id="core-types-badge" class="mono-badge hetero-badge hidden">Tipos: —</span>
             <span id="core-bypass-badge" class="mono-badge">Bypass: —</span>
           </div>
           <div class="core-split-layout">
@@ -906,6 +960,58 @@
             <div class="console-terminal" id="console-output" role="log" aria-live="polite">
               <div class="log-line log-info"><span class="log-ts">--:--:--</span><span class="log-tag">[INFO]</span><span class="log-msg">Console pronto. Execute uma simulação para acompanhar convergência, avisos e erros em tempo real.</span></div>
             </div>
+          </div>
+        </div>
+
+        <!-- VIEW 6B: ARQUIVO ÚNICO YAML & VALIDADOR "BANANA" (v0.3.1 / v0.3.2) -->
+        <div id="view-yaml" class="viz-panel hidden">
+          <div class="yaml-toolbar">
+            <div class="yaml-toolbar-left">
+              <label for="yaml-preset-select" class="toolbar-label">Preset / Exemplo:</label>
+              <select id="yaml-preset-select" class="yaml-preset-select"></select>
+              <button type="button" id="yaml-load-preset-btn" class="btn-secondary">Carregar</button>
+              <input type="file" id="yaml-file-input" accept=".yaml,.yml,.json" class="hidden" />
+              <button type="button" id="yaml-upload-btn" class="btn-secondary">Abrir .yaml</button>
+              <button type="button" id="yaml-from-gui-btn" class="btn-secondary" title="Converte os campos atuais do painel esquerdo em YAML executável">
+                Gerar da Config. Atual
+              </button>
+              <button type="button" id="yaml-download-btn" class="btn-secondary">Baixar .yaml</button>
+            </div>
+            <div class="yaml-toolbar-right">
+              <button type="button" id="yaml-validate-btn" class="btn-secondary">Validar (Banana)</button>
+              <button type="button" id="yaml-run-btn" class="btn-primary btn-yaml-run">▶ Executar YAML</button>
+            </div>
+          </div>
+
+          <div class="yaml-studio-layout">
+            <div class="yaml-editor-card">
+              <div class="yaml-card-header">
+                <div class="yaml-header-title">
+                  <strong>Editor YAML Único (estilo OpenMC)</strong>
+                  <span id="yaml-filename-badge" class="mono-badge">nenhum arquivo carregado</span>
+                </div>
+                <span id="yaml-meta-badge" class="mono-badge">0 linhas</span>
+              </div>
+              <textarea
+                id="yaml-editor"
+                class="yaml-editor-area"
+                spellcheck="false"
+                placeholder="Carregue um preset/exemplo acima, gere da configuração atual ou cole seu arquivo YAML aqui..."
+              ></textarea>
+            </div>
+
+            <aside class="yaml-diag-card">
+              <div class="yaml-card-header">
+                <strong>Validador &amp; Ajuda &ldquo;Banana&rdquo;</strong>
+                <span id="yaml-diag-pill" class="console-status-pill idle">Aguardando</span>
+              </div>
+              <div class="yaml-banana-tip">
+                <strong>Dica didática:</strong> digite <code>banana</code> ou <code>?</code> em qualquer campo
+                (ex.: <code>void_model: banana</code>) e clique em <strong>Validar (Banana)</strong> para listar
+                todas as opções válidas, unidades aceitas, faixas numéricas e exemplos!
+              </div>
+              <pre id="yaml-diag-output" class="yaml-diag-output">Selecione um preset oficial (ex.: core_heterogeneous_mixed, core_nuscale, core_custom_reactor) ou clique em "Gerar da Config. Atual" para começar.</pre>
+            </aside>
           </div>
         </div>
 

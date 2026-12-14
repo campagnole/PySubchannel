@@ -82,6 +82,13 @@ _OFFICIAL_PRESETS: tuple[PresetInfo, ...] = (
         aliases=("nuscale", "nuscale_smr", "npm160"),
     ),
     PresetInfo(
+        name="core_heterogeneous_mixed",
+        filename="core_heterogeneous_mixed.yaml",
+        mode="core",
+        description="Núcleo PWR 3×3 heterogêneo (padrão + LTA 9,14 mm/IFM/bocal + anômalo com swelling, bowing e bloqueio axial)",
+        aliases=("heterogeneous_mixed", "heterogeneous_core", "mixed_core", "anomalous_fuel"),
+    ),
+    PresetInfo(
         name="core_custom_reactor",
         filename="core_custom_reactor.yaml",
         mode="core",

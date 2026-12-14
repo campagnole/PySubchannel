@@ -1,0 +1,199 @@
+# ==============================================================================
+# PySubchannel v0.3.2 — Preset Oficial: Núcleo Heterogêneo Misto + Anômalo (3x3)
+# Arquivo: src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml
+# ==============================================================================
+# Demonstra a funcionalidade opcional de elementos combustíveis distintos dentro
+# do mesmo núcleo PWR (núcleos de transição / Lead Test Assemblies + estudo de
+# combustíveis anômalos com dilatação, bowing e bloqueios axiais localizados):
+#
+#   Mapa 3x3 do núcleo (`assembly_type_map`):
+#       default        lta_fino_ifm       default
+#       lta_fino_ifm   anomalo_deformado  lta_fino_ifm
+#       default        lta_fino_ifm       default
+#
+#   1. `default` (4 cantos — Westinghouse 17x17 padrão):
+#        • D_rod = 9,50 mm, D_gt = 12,24 mm, 8 grades estruturais (2 NMV + 6 MV)
+#        • Bocais padrão: K_in = 1,80, K_out = 1,40
+#   2. `lta_fino_ifm` (4 vizinhos — Elemento LTA de outro projeto/fornecedor):
+#        • Varetas mais finas (D_rod = 9,14 mm, D_gt = 12,04 mm) e vareta 1D própria
+#        • 11 grades com 3 IFMs extras (`westinghouse_17x17_ifm`, Rehme)
+#        • Bocal inferior anti-detritos mais restritivo (K_in = 2,65, K_out = 1,55)
+#   3. `anomalo_deformado` (elemento central [1, 1] em `pin_by_pin` — 324 subcanais):
+#        • Dilatação/swelling local em 2 varetas quentes ("8,7": 10,4 mm, "7,8": 10,2 mm)
+#        • Envergamento lateral (bowing) em "8,7" ([+0,65 mm, +0,35 mm]) e "9,7" ([0, -0,45 mm])
+#        • Bloqueio axial localizado em z = 1,90 m (ε = 45% em 4 subcanais ao redor da anomalia)
+#        • Gap térmico degradado (h_gap = 5.500 W/(m^2·K)) e bocal inferior K_in = 2,20
+#
+# Como executar:
+#   python -m pysubchannel presets core_heterogeneous_mixed
+#   python -m pysubchannel run src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml
+
+case:
+  name: nucleo_heterogeneo_misto_anomalo
+  description: "Núcleo PWR 3x3 heterogêneo: Westinghouse 17x17 + LTA 9,14 mm/IFM + elemento anômalo"
+  schema_version: 1
+
+geometry:
+  type: core
+  name: pwr_3x3_heterogeneous_mixed
+  core_mask:
+    - "XXX"
+    - "XXX"
+    - "XXX"
+  assembly_pitch: 215.036 mm          # Passo estrutural compartilhado pela placa do núcleo
+  n_z: 18
+  symmetry: full
+  boundary_mode: shared
+  include_baffle_wall_friction: true
+
+  # Discretização multi-escala: elemento anômalo central pino-a-pino, vizinhos em 4 quadrantes
+  default_fidelity: lumped_1ch
+  zoom_assemblies:
+    - [1, 1]                          # Elemento anômalo central em resolução pino-a-pino (324 canais)
+  assembly_fidelities:
+    "0,1": lumped_4ch
+    "1,0": lumped_4ch
+    "1,2": lumped_4ch
+    "2,1": lumped_4ch
+
+  # Elemento padrão (`default`) usado nas posições não sobrescritas:
+  assembly:
+    preset: westinghouse_17x17
+    height: 3.6576 m
+    n_z: 18
+    boundary_condition: symmetry
+
+  # Catálogo de tipos distintos de elementos combustíveis no mesmo núcleo (v0.3.2):
+  assembly_types:
+    lta_fino_ifm:
+      description: "Lead Test Assembly com varetas 9,14 mm, filtro anti-detritos no bocal e 3 IFMs extras"
+      rod_diameter: 9.14 mm
+      guide_tube_diameter: 12.04 mm
+      lower_nozzle_k: 2.65            # Bocal inferior mais restritivo (filtro anti-detritos)
+      upper_nozzle_k: 1.55
+      spacer_grids:
+        preset: westinghouse_17x17    # 11 grades (2 NMV + 6 MV + 3 IFMs extras!)
+        loss_model: rehme
+        vane_pattern: checkerboard_swirl
+      fuel:
+        r_fuel: 3.922 mm
+        r_clad_inner: 4.000 mm
+        r_clad_outer: 4.570 mm
+        h_gap: 11000 W/(m^2*K)
+
+    anomalo_deformado:
+      description: "Elemento central anômalo com swelling local, bowing lateral, bloqueio axial e gap degradado"
+      lower_nozzle_k: 2.20
+      upper_nozzle_k: 1.45
+      # Dilatação / ballooning local do revestimento em 2 varetas quentes [ry, rx]:
+      rod_diameter_overrides:
+        "8,7": 10.40 mm               # +0,90 mm sobre 9,50 mm nominal
+        "7,8": 10.20 mm               # +0,70 mm sobre 9,50 mm nominal
+      # Envergamento lateral (bowing) [dx, dy] aproximando pinos e comprimindo subcanal [9, 8]:
+      rod_bowing_offsets:
+        "8,7": [0.65 mm, 0.35 mm]
+        "9,7": [0.00 mm, -0.45 mm]
+      # Bloqueio axial localizado (detrito/inchaço no meio do núcleo, ε = 45% em 4 subcanais):
+      local_blockages:
+        - z_center: 1.90 m
+          length: 60 mm
+          blockage_ratio: 0.45
+          subchannels:
+            - [8, 7]
+            - [8, 8]
+            - [9, 7]
+            - [9, 8]
+          description: "Obstrução axial localizada ao redor das varetas dilatadas/arqueadas"
+      # Gap térmico degradado (fissão/swelling) elevando T_UO2,cl no elemento anômalo:
+      fuel:
+        r_fuel: 4.095 mm
+        r_clad_inner: 4.180 mm
+        r_clad_outer: 4.750 mm
+        h_gap: 5500 W/(m^2*K)
+
+  # Distribuição 2D explícita dos tipos de elementos sobre `core_mask`:
+  assembly_type_map:
+    - "default       lta_fino_ifm      default"
+    - "lta_fino_ifm  anomalo_deformado lta_fino_ifm"
+    - "default       lta_fino_ifm      default"
+
+  bypass:
+    enabled: true
+    area_fraction: 0.06
+    dh: 20 mm
+    flow_fraction: 0.05
+    gamma_heating_fraction: 0.01
+
+  nozzles:
+    lower:
+      k_base: 1.80
+    upper:
+      k_base: 1.40
+      bypass_k_loss: 0.50
+
+# Grades padrão dos elementos que não sobrescreveram `spacer_grids` (default e anomalo_deformado):
+spacer_grids:
+  preset: westinghouse_17x17_no_ifm   # 8 grades estruturais (2 NMV + 6 MV, sem IFM)
+  loss_model: rehme
+  vane_pattern: checkerboard_swirl
+  decay_superposition: max
+
+operating:
+  pressure_out: 15.5 MPa
+  t_inlet: 292.7 C
+  total_power: 158.0 MW               # ~17,6 MW médio por elemento (9 elementos 17x17)
+  total_mass_flow: 830.0 kg/s         # ~92,2 kg/s médio por elemento + bypass
+  is_full_core_power: true
+  is_full_core_flow: true
+  axial_profile: sine
+  radial_profile: custom
+  assembly_power_map:
+    - [0.88, 1.02, 0.88]
+    - [1.02, 1.20, 1.02]
+    - [0.88, 1.02, 0.88]
+  intra_assembly_profile: cosine
+  intra_peaking_factor: 1.08
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  r_fuel: 4.095 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 8
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  inlet_bc_mode: uniform_pressure     # Equaliza ΔP no pleno inferior entre os 3 tipos e o bypass!
+  linear_solver: pcg_2level
+  parallel: true
+  max_outer_iter: 120
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  directory: results/nucleo_heterogeneo_misto
+  prefix: nucleo_heterogeneo
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  vtk_binary: true
+  print_summary: true

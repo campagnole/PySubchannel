@@ -83,10 +83,13 @@ outputs:                 # Opcional: exportação automática de resultados
 - **Mínimo com preset de elemento:** `geometry.{type: bundle, preset: westinghouse_17x17 | kwu_16x16 | westinghouse_16x16}` (+ overrides opcionais como `n_z`, `boundary_condition`, `wall_distance`) + `operating.{...}`.
 - Suporta `guide_tube_arrangement` (`none`, `westinghouse_17x17`, `kwu_16x16`, `westinghouse_16x16`, `center`, `custom`), `guide_tube_positions`, `guide_tube_diameter`, `radial_profile` (`uniform`, `cosine`, `custom` + `radial_power_map`) e `axial_profile` (`sine`, `uniform`).
 
-### 3.2 Modo `core` (Núcleo Completo Multi-Escala — Onda 3)
-- **Mínimo com preset:** `geometry.{type: core, preset: beavrs_17x17 | nuscale}` (ou `preset: minicore` + `n_assemblies_side`) + `operating.{pressure_out, t_inlet, total_power, total_mass_flow}`.
+### 3.2 Modo `core` (Núcleo Completo Multi-Escala & Heterogêneo — Onda 3 / `v0.3.2`)
+- **Mínimo com preset:** `geometry.{type: core, preset: beavrs_17x17 | nuscale | heterogeneous_mixed}` (ou `preset: minicore` + `n_assemblies_side`) + `operating.{pressure_out, t_inlet, total_power, total_mass_flow}`.
 - **Mínimo com mapa customizado:** `geometry.{type: core, core_mask, assembly}` + `operating.{...}`, onde `core_mask` aceita matriz 2D `0/1` ou lista de strings ASCII (`X` = ativo, `.` = vazio).
 - Suporta `symmetry` (`quarter`, `full`), `default_fidelity` (`lumped_1ch`, `lumped_4ch`, `pin_by_pin`), `zoom_assemblies`, `assembly_fidelities`, `boundary_mode` (`shared`, `split`), `bypass`, `nozzles.lower` e `nozzles.upper` (incluindo bloqueios parciais/totais por elemento `"ay,ax"` ou por subcanal `"ay,ax,iy,ix"` e `spider` RCCA).
+- **Núcleos Heterogêneos e Combustível Anômalo (opcional, `v0.3.2`):**
+  - `geometry.assembly_types.<nome>` define tipos distintos de elementos combustíveis dentro do mesmo núcleo (diâmetros de vareta/tubo guia diferentes, passo/arranjo diferente dentro de `assembly_pitch`, `spacer_grids` próprios, `lower_nozzle_k` / `upper_nozzle_k` / bloqueios base próprios, `fuel` próprio com raios ou `h_gap` distintos, além de deformações locais por pino: `rod_diameter_overrides` para *swelling*/*ballooning*, `rod_bowing_offsets` `[dx, dy]` para *bowing* lateral com interseção exata círculo–retângulo e `local_blockages` para bloqueios axiais localizados em qualquer elevação `z_center`).
+  - Distribuição sobre `core_mask` via `geometry.assembly_type_map` (mapa 2D de nomes separados por espaço ou matriz) e/ou `geometry.assembly_type_overrides` (`"ay,ax": nome_tipo`).
 
 ### 3.3 Modo `psbt` (Benchmarks OECD/NEA PSBT Fase I)
 - **Mínimo com caso oficial:** `geometry.{type: psbt, benchmark: s1|s2|s3|s4|b5, run_id: "1.2223"|"5.1121"}` (condições operacionais oficiais preenchidas automaticamente, podendo ser sobrescritas em `operating`).
@@ -105,9 +108,9 @@ outputs:                 # Opcional: exportação automática de resultados
 - `pysubchannel --version`
 
 ### 4.2 Presets Legíveis Baseados em Arquivos (`src/pysubchannel/io/presets/`)
-Todos os presets oficiais (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são **arquivos YAML reais, autocontidos, comentados e imediatamente executáveis** com todos os diâmetros, passos, posições de tubos guias, grades espaçadoras, mapas de núcleo e condições operacionais declarados à vista.
+Todos os 11 presets oficiais (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_heterogeneous_mixed.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são **arquivos YAML reais, autocontidos, comentados e imediatamente executáveis** com todos os diâmetros, passos, posições de tubos guias, grades espaçadoras, mapas de núcleo e condições operacionais declarados à vista.
 - Referências `preset: <nome>` (no topo do arquivo ou em `geometry.preset`) ou `preset: ./meu_base.yaml` carregam diretamente os dados desses arquivos YAML e mesclam os overrides do usuário.
-- Consulte [`examples/inputs/nuscale_smr.yaml`](../examples/inputs/nuscale_smr.yaml) (reator SMR **NuScale NPM-160**, 37 elementos NuFuel-HTP2™ 17×17 em circulação natural) e [`examples/inputs/reator_customizado_completo.yaml`](../examples/inputs/reator_customizado_completo.yaml) (guia didático completo de criação de um reator do zero, sem usar nenhum preset).
+- Consulte [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](../examples/inputs/nucleo_heterogeneo_anomalo.yaml) (núcleo misto 3×3 com elementos distintos + combustível anômalo com *swelling*, *bowing* e bloqueio axial), [`examples/inputs/nuscale_smr.yaml`](../examples/inputs/nuscale_smr.yaml) (reator SMR **NuScale NPM-160**, 37 elementos NuFuel-HTP2™ 17×17 em circulação natural) e [`examples/inputs/reator_customizado_completo.yaml`](../examples/inputs/reator_customizado_completo.yaml) (guia didático completo de criação de um reator do zero, sem usar nenhum preset).
 
 ### 4.3 API Python (`pysubchannel.io`)
 - `sim = SimulationInput.from_file("caso.yaml")` / `load_input("caso.yaml")`

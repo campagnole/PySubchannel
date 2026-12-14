@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 from scipy.sparse import csc_matrix
 from scipy.sparse.linalg import splu
 
+from pysubchannel.closures.nozzles import blockage_loss_coefficient
 from pysubchannel.closures.spacer_grids import in_detailed_grid_k, yhl_htc_multiplier
 from pysubchannel.core.geometry import SubchannelGeometry
 
@@ -143,6 +144,64 @@ class GridPlacement:
     cell_index: int
     z_bottom: float
     z_top: float
+
+
+@dataclass(frozen=True)
+class GridCellSpan:
+    """Posicionamento axial resolvido de uma grade/bloqueio em 1 ou mais células contíguas."""
+
+    item_index: int
+    cell_start: int
+    cell_end: int  # inclusivo
+    z_bottom: float
+    z_top: float
+
+
+@dataclass(frozen=True)
+class LocalAxialBlockageSpec:
+    """Bloqueio axial localizado em um tipo de elemento combustível (detrito, ballooning, deformação).
+
+    Modela obstrução parcial de área de escoamento (`blockage_ratio` em `(0, 0.95)`) em um trecho
+    axial `[z_center - length/2, z_center + length/2]`, aplicada a todo o elemento (`subchannels=()`)
+    ou a subcanais locais específicos `((iy, ix), ...)`.
+    """
+
+    z_center: float
+    length: float = 0.040
+    blockage_ratio: float = 0.30
+    k_loss_override: float | None = None
+    subchannels: tuple[tuple[int, int], ...] = ()
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.z_center) or self.z_center < 0.0:
+            raise ValueError(f"LocalAxialBlockageSpec.z_center deve ser >= 0, recebido {self.z_center}.")
+        if not math.isfinite(self.length) or self.length <= 0.0:
+            raise ValueError(f"LocalAxialBlockageSpec.length deve ser > 0, recebido {self.length}.")
+        if not math.isfinite(self.blockage_ratio) or not (0.0 < self.blockage_ratio < 0.95):
+            raise ValueError(
+                "LocalAxialBlockageSpec.blockage_ratio deve estar em (0, 0.95), "
+                f"recebido {self.blockage_ratio}."
+            )
+        if self.k_loss_override is not None and (
+            not math.isfinite(self.k_loss_override) or self.k_loss_override < 0.0
+        ):
+            raise ValueError(
+                "LocalAxialBlockageSpec.k_loss_override deve ser finito e >= 0, "
+                f"recebido {self.k_loss_override}."
+            )
+        for coord in self.subchannels:
+            if len(coord) != 2 or coord[0] < 0 or coord[1] < 0:
+                raise ValueError(
+                    f"Coordenada de subcanal inválida em LocalAxialBlockageSpec: {coord!r}."
+                )
+
+    @property
+    def effective_k_loss(self) -> float:
+        """Coeficiente de perda localizada K (Idelchik/Borda-Carnot ou override explícito)."""
+        if self.k_loss_override is not None:
+            return float(self.k_loss_override)
+        return float(blockage_loss_coefficient(self.blockage_ratio))
 
 
 def build_grid_aligned_z_nodes(
@@ -629,6 +688,7 @@ def compile_spacer_grids_into_geometry(
     )
 
 
+
 def compile_core_spacer_grids(
     geom: SubchannelGeometry,
     spacer_grids: Sequence[SpacerGridSpec],
@@ -827,6 +887,539 @@ def compile_core_spacer_grids(
                     else:
                         take = np.abs(cv_vec) > np.abs(vane_force_coeff[n, :])
                         vane_force_coeff[n, take] = cv_vec[take]
+
+    vane_swirl_divfree = (
+        project_divergence_free_swirl(geom, vane_force_coeff)
+        if compute_divfree_swirl
+        else np.zeros((n_z, n_gap), dtype=np.float64)
+    )
+
+    return SubchannelGeometry(
+        z_nodes=geom.z_nodes,
+        dz=geom.dz,
+        area=geom.area,
+        wetted_perim=geom.wetted_perim,
+        heated_perim=geom.heated_perim,
+        dh=geom.dh,
+        gap_from=geom.gap_from,
+        gap_to=geom.gap_to,
+        gap_width=geom.gap_width,
+        gap_length=geom.gap_length,
+        ch_gap_ptr=geom.ch_gap_ptr,
+        ch_gap_indices=geom.ch_gap_indices,
+        ch_gap_sign=geom.ch_gap_sign,
+        k_grid=k_grid,
+        grid_rehme_eps2=grid_rehme_eps2,
+        beta_grid_add=beta_grid_add,
+        vane_force_coeff=vane_force_coeff,
+        vane_swirl_divfree=vane_swirl_divfree,
+        htc_grid_mult=htc_grid_mult,
+        grid_tdc_eff=grid_tdc_eff,
+        f_chf_grid_override=f_chf_grid_override,
+        gap_k_mult=geom.gap_k_mult,
+        gap_beta_mult=geom.gap_beta_mult,
+        inlet_k_loss=geom.inlet_k_loss,
+        outlet_k_loss=geom.outlet_k_loss,
+        inlet_blocked=geom.inlet_blocked,
+        outlet_blocked=geom.outlet_blocked,
+        coarse_group=geom.coarse_group,
+    )
+
+
+def _snap_interval(
+    z_center: float,
+    span_len: float,
+    height: float,
+    edge_snap_tol: float,
+    label: str,
+) -> tuple[float, float]:
+    if z_center < 0.0 or z_center > height:
+        raise ValueError(
+            f"{label} com z_center={z_center:.4f} m fora da altura ativa [0, {height:.4f}] m."
+        )
+    z_bot = max(0.0, z_center - 0.5 * span_len)
+    z_top = min(height, z_center + 0.5 * span_len)
+    if 0.0 < z_bot < edge_snap_tol:
+        z_bot = 0.0
+        z_top = min(height, max(z_top, span_len))
+    if 0.0 < height - z_top < edge_snap_tol:
+        z_top = height
+        z_bot = max(0.0, min(z_bot, height - span_len))
+    if z_top - z_bot <= 1.0e-6:
+        raise ValueError(
+            f"{label} produziu intervalo axial degenerado [{z_bot:.6f}, {z_top:.6f}]."
+        )
+    return z_bot, z_top
+
+
+def build_heterogeneous_grid_aligned_z_nodes(
+    height: float,
+    n_z: int,
+    type_spacer_grids: Sequence[Sequence[SpacerGridSpec]],
+    type_local_blockages: Sequence[Sequence[LocalAxialBlockageSpec]] | None = None,
+    *,
+    edge_snap_tol: float = 5.0e-3,
+    face_merge_tol: float = 2.0e-3,
+) -> tuple[
+    NDArray[np.float64],
+    tuple[tuple[GridCellSpan, ...], ...],
+    tuple[tuple[GridCellSpan, ...], ...],
+]:
+    """Constrói malha axial compartilhada `z_nodes` alinhada à união de grades e bloqueios de todos os tipos.
+
+    Para núcleos homogêneos (1 tipo sem bloqueios axiais), delega exatamente a
+    `build_grid_aligned_z_nodes` preservando 100% a equivalência bit-a-bit.
+    """
+    if height <= 0.0 or not math.isfinite(height):
+        raise ValueError(f"height deve ser positivo e finito, recebido {height}.")
+    if n_z < 1:
+        raise ValueError(f"n_z deve ser >= 1, recebido {n_z}.")
+
+    n_types = len(type_spacer_grids)
+    blk_by_type: tuple[tuple[LocalAxialBlockageSpec, ...], ...] = (
+        tuple(tuple(b) for b in type_local_blockages)
+        if type_local_blockages is not None
+        else tuple(() for _ in range(n_types))
+    )
+    if len(blk_by_type) != n_types:
+        raise ValueError(
+            f"type_local_blockages deve ter o mesmo tamanho de type_spacer_grids ({n_types})."
+        )
+
+    has_any_grids = any(len(gs) > 0 for gs in type_spacer_grids)
+    has_any_blks = any(len(bs) > 0 for bs in blk_by_type)
+    if not has_any_grids and not has_any_blks:
+        z_uni = np.linspace(0.0, height, n_z + 1, dtype=np.float64)
+        empty = tuple(() for _ in range(n_types))
+        return z_uni, empty, empty
+
+    # Caminho rápido idêntico ao caso homogêneo clássico (1 tipo sem bloqueios axiais)
+    if n_types == 1 and not has_any_blks:
+        z_nodes, placements = build_grid_aligned_z_nodes(
+            height, n_z, type_spacer_grids[0], edge_snap_tol=edge_snap_tol
+        )
+        spans_0 = tuple(
+            GridCellSpan(
+                item_index=p.grid_index,
+                cell_start=p.cell_index,
+                cell_end=p.cell_index,
+                z_bottom=p.z_bottom,
+                z_top=p.z_top,
+            )
+            for p in placements
+        )
+        return z_nodes, (spans_0,), ((),)
+
+    # 1. Valida ausência de sobreposição intra-tipo de grades e coleta todos os intervalos
+    raw_grid_intervals: list[list[tuple[int, float, float]]] = []
+    raw_blk_intervals: list[list[tuple[int, float, float]]] = []
+    raw_faces: list[float] = [0.0, height]
+
+    for t_idx in range(n_types):
+        g_ivs: list[tuple[int, float, float]] = []
+        for g_idx, grid in enumerate(type_spacer_grids[t_idx]):
+            zb, zt = _snap_interval(
+                grid.z_center,
+                grid.strap_height,
+                height,
+                edge_snap_tol,
+                f"Tipo #{t_idx} Grade #{g_idx}",
+            )
+            g_ivs.append((g_idx, zb, zt))
+            raw_faces.extend((zb, zt))
+        g_ivs.sort(key=lambda it: (it[1], it[2]))
+        for k in range(1, len(g_ivs)):
+            prev_i, _, prev_top = g_ivs[k - 1]
+            cur_i, cur_bot, cur_top = g_ivs[k]
+            if cur_bot < prev_top - 1.0e-9:
+                raise ValueError(
+                    f"Sobreposição axial detectada no tipo #{t_idx} entre grades "
+                    f"#{prev_i} (z_top={prev_top:.4f} m) e #{cur_i} (z_bottom={cur_bot:.4f} m)."
+                )
+            if abs(cur_bot - prev_top) <= 1.0e-9:
+                g_ivs[k] = (cur_i, prev_top, cur_top)
+        raw_grid_intervals.append(g_ivs)
+
+        b_ivs: list[tuple[int, float, float]] = []
+        for b_idx, blk in enumerate(blk_by_type[t_idx]):
+            zb, zt = _snap_interval(
+                blk.z_center,
+                blk.length,
+                height,
+                edge_snap_tol,
+                f"Tipo #{t_idx} Bloqueio axial #{b_idx}",
+            )
+            b_ivs.append((b_idx, zb, zt))
+            raw_faces.extend((zb, zt))
+        b_ivs.sort(key=lambda it: (it[1], it[2]))
+        raw_blk_intervals.append(b_ivs)
+
+    # 2. Agrupa faces muito próximas (<= face_merge_tol) mantendo 0.0 e height fixos
+    raw_faces.sort()
+    landmarks: list[float] = [0.0]
+    cluster: list[float] = []
+    for fval in raw_faces:
+        if fval <= face_merge_tol:
+            continue
+        if height - fval <= face_merge_tol:
+            continue
+        if not cluster:
+            cluster = [fval]
+        elif fval - cluster[-1] <= face_merge_tol:
+            cluster.append(fval)
+        else:
+            landmarks.append(float(sum(cluster) / len(cluster)))
+            cluster = [fval]
+    if cluster:
+        landmarks.append(float(sum(cluster) / len(cluster)))
+    landmarks.append(height)
+
+    def _nearest_landmark(val: float) -> int:
+        best_k = 0
+        best_d = abs(landmarks[0] - val)
+        for k in range(1, len(landmarks)):
+            d = abs(landmarks[k] - val)
+            if d < best_d:
+                best_d = d
+                best_k = k
+        return best_k
+
+    # Identifica quais segmentos entre marcos pertencem a alguma grade/bloqueio
+    seg_is_feature = [False] * (len(landmarks) - 1)
+    mapped_grids: list[list[tuple[int, int, int]]] = []
+    mapped_blks: list[list[tuple[int, int, int]]] = []
+
+    for t_idx in range(n_types):
+        mg: list[tuple[int, int, int]] = []
+        for g_idx, zb, zt in raw_grid_intervals[t_idx]:
+            kb = _nearest_landmark(zb)
+            kt = _nearest_landmark(zt)
+            if kt <= kb:
+                raise ValueError(
+                    f"Tipo #{t_idx} Grade #{g_idx} colapsou após alinhamento axial "
+                    f"[{zb:.4f}, {zt:.4f}] m (aumente strap_height ou reduza proximidade)."
+                )
+            for sk in range(kb, kt):
+                seg_is_feature[sk] = True
+            mg.append((g_idx, kb, kt))
+        mapped_grids.append(mg)
+
+        mb: list[tuple[int, int, int]] = []
+        for b_idx, zb, zt in raw_blk_intervals[t_idx]:
+            kb = _nearest_landmark(zb)
+            kt = _nearest_landmark(zt)
+            if kt <= kb:
+                raise ValueError(
+                    f"Tipo #{t_idx} Bloqueio axial #{b_idx} colapsou após alinhamento axial "
+                    f"[{zb:.4f}, {zt:.4f}] m."
+                )
+            for sk in range(kb, kt):
+                seg_is_feature[sk] = True
+            mb.append((b_idx, kb, kt))
+        mapped_blks.append(mb)
+
+    # 3. Subdivide cada segmento entre marcos para formar z_nodes final
+    dz_target = height / float(n_z)
+    nodes: list[float] = [0.0]
+    landmark_to_node: list[int] = [0]
+    for sk in range(len(landmarks) - 1):
+        za = landmarks[sk]
+        zb = landmarks[sk + 1]
+        span = zb - za
+        if seg_is_feature[sk]:
+            n_sub = 1 if span <= 1.5 * dz_target else max(1, int(round(span / dz_target)))
+        else:
+            n_sub = max(1, int(round(span / dz_target)))
+        for s in range(1, n_sub + 1):
+            nodes.append(za + span * (s / n_sub))
+        landmark_to_node.append(len(nodes) - 1)
+    nodes[-1] = height
+    z_nodes = np.asarray(nodes, dtype=np.float64)
+
+    # 4. Constrói os spans finais (cell_start..cell_end) por tipo
+    out_grid_spans: list[tuple[GridCellSpan, ...]] = []
+    out_blk_spans: list[tuple[GridCellSpan, ...]] = []
+    for t_idx in range(n_types):
+        g_sp = tuple(
+            GridCellSpan(
+                item_index=g_idx,
+                cell_start=landmark_to_node[kb],
+                cell_end=landmark_to_node[kt] - 1,
+                z_bottom=float(z_nodes[landmark_to_node[kb]]),
+                z_top=float(z_nodes[landmark_to_node[kt]]),
+            )
+            for g_idx, kb, kt in mapped_grids[t_idx]
+        )
+        b_sp = tuple(
+            GridCellSpan(
+                item_index=b_idx,
+                cell_start=landmark_to_node[kb],
+                cell_end=landmark_to_node[kt] - 1,
+                z_bottom=float(z_nodes[landmark_to_node[kb]]),
+                z_top=float(z_nodes[landmark_to_node[kt]]),
+            )
+            for b_idx, kb, kt in mapped_blks[t_idx]
+        )
+        out_grid_spans.append(g_sp)
+        out_blk_spans.append(b_sp)
+
+    return z_nodes, tuple(out_grid_spans), tuple(out_blk_spans)
+
+
+def compile_heterogeneous_core_spacer_grids(
+    geom: SubchannelGeometry,
+    type_spacer_grids: Sequence[Sequence[SpacerGridSpec]],
+    type_grid_spans: Sequence[Sequence[GridCellSpan]],
+    *,
+    channel_type_weights: NDArray[np.float64],
+    channel_labels: Sequence[str],
+    gap_type_weights: NDArray[np.float64],
+    gap_swirl_signs: NDArray[np.float64],
+    gap_same_type_id: NDArray[np.int32],
+    local_blockage_k: NDArray[np.float64] | None = None,
+    decay_superposition: str = "max",
+    compute_divfree_swirl: bool = False,
+) -> SubchannelGeometry:
+    """Compila grades espaçadoras heterogêneas por tipo de elemento e bloqueios axiais locais.
+
+    Preserva conservação exata da perda de carga K quando uma grade abrange múltiplas células
+    axiais (distribuição proporcional a `dz[n] / L_grid`) e combina propriedades em subcanais
+    compartilhados na interface entre tipos distintos via pesos de área `channel_type_weights`.
+    """
+    sup = decay_superposition.strip().lower()
+    if sup not in VALID_DECAY_SUPERPOSITIONS:
+        raise ValueError(
+            f"decay_superposition inválido: '{decay_superposition}'. "
+            f"Use um de {sorted(VALID_DECAY_SUPERPOSITIONS)}."
+        )
+
+    n_types = len(type_spacer_grids)
+    n_z = geom.n_z
+    n_ch = geom.n_ch
+    n_gap = geom.n_gap
+    z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
+    dz = geom.dz
+
+    w_ch = np.asarray(channel_type_weights, dtype=np.float64)
+    w_gap = np.asarray(gap_type_weights, dtype=np.float64)
+    same_t_gap = np.asarray(gap_same_type_id, dtype=np.int32)
+
+    k_grid = geom.k_grid.copy()
+    grid_rehme_eps2 = geom.grid_rehme_eps2.copy()
+    beta_grid_add = np.zeros((n_z, n_gap), dtype=np.float64)
+    vane_force_coeff = np.zeros((n_z, n_gap), dtype=np.float64)
+    htc_grid_mult = np.ones((n_z, n_ch), dtype=np.float64)
+    grid_tdc_eff = np.zeros((n_z, n_ch), dtype=np.float64)
+    f_chf_num = np.zeros((n_z, n_ch), dtype=np.float64)
+    f_chf_den = np.zeros((n_z, n_ch), dtype=np.float64)
+
+    dh_safe = np.maximum(geom.dh, 1.0e-6)
+    dh_gap = (
+        0.5 * (geom.dh[geom.gap_from] + geom.dh[geom.gap_to])
+        if n_gap > 0
+        else np.empty(0, dtype=np.float64)
+    )
+    dh_gap_safe = np.maximum(dh_gap, 1.0e-6) if n_gap > 0 else np.empty(0, dtype=np.float64)
+    beta_scale = geom.gap_beta_mult
+
+    for t_idx in range(n_types):
+        grids_t = type_spacer_grids[t_idx]
+        spans_t = type_grid_spans[t_idx]
+        if not grids_t or not spans_t:
+            continue
+
+        wt_ch = w_ch[:, t_idx]
+        active_ch_t = wt_ch > 1.0e-12
+        if not np.any(active_ch_t):
+            continue
+        wt_gap = w_gap[:, t_idx] if n_gap > 0 else np.empty(0, dtype=np.float64)
+        active_gap_t = wt_gap > 1.0e-12 if n_gap > 0 else np.empty(0, dtype=np.bool_)
+        swirl_gap_t = (same_t_gap == t_idx) if n_gap > 0 else np.empty(0, dtype=np.bool_)
+
+        ordered = sorted(spans_t, key=lambda p: p.z_bottom)
+        n_grids_t = len(ordered)
+        grid_spacings = np.full(n_grids_t, 0.6604, dtype=np.float64)
+        if n_grids_t >= 2:
+            centers = [0.5 * (p.z_bottom + p.z_top) for p in ordered]
+            for idx_g in range(n_grids_t):
+                if idx_g == 0:
+                    grid_spacings[idx_g] = centers[1] - centers[0]
+                elif idx_g == n_grids_t - 1:
+                    grid_spacings[idx_g] = centers[-1] - centers[-2]
+                else:
+                    grid_spacings[idx_g] = 0.5 * (centers[idx_g + 1] - centers[idx_g - 1])
+
+        k_grid_t = np.zeros((n_z, n_ch), dtype=np.float64)
+        rehme_eps2_t = np.zeros((n_z, n_ch), dtype=np.float64)
+        htc_mult_t = np.ones((n_z, n_ch), dtype=np.float64)
+        tdc_eff_t = np.zeros((n_z, n_ch), dtype=np.float64)
+        f_chf_ovr_t = np.zeros((n_z, n_ch), dtype=np.float64)
+        beta_add_t = np.zeros((n_z, n_gap), dtype=np.float64)
+        vane_force_t = np.zeros((n_z, n_gap), dtype=np.float64)
+
+        vane_patterns: list[NDArray[np.float64]] = []
+        blockage_per_grid: list[NDArray[np.float64]] = []
+        vane_eps_per_grid: list[NDArray[np.float64]] = []
+
+        for idx_g, spn in enumerate(ordered):
+            grid = grids_t[spn.item_index]
+            factors_map = {k.strip().lower(): float(v) for k, v in grid.channel_type_factors}
+            lm = grid.loss_model.strip().lower()
+            c0, c1 = spn.cell_start, spn.cell_end
+            span_dz = dz[c0 : c1 + 1]
+            span_len = max(float(np.sum(span_dz)), 1.0e-12)
+            cell_fracs = span_dz / span_len
+
+            if lm == "direct":
+                k_vec = _resolve_channel_vector(
+                    grid.k_loss, n_ch, channel_labels, factors_map, grid.per_channel_values
+                )
+                k_vec = np.where(active_ch_t, np.maximum(k_vec, 0.0), 0.0)
+                for off, frac in enumerate(cell_fracs):
+                    k_grid_t[c0 + off, :] += float(frac) * k_vec
+                eps_vec = np.where(active_ch_t, grid.effective_blockage, 0.0)
+            elif lm == "rehme":
+                eps_vec = _resolve_channel_vector(
+                    grid.blockage_ratio, n_ch, channel_labels, factors_map, grid.per_channel_values
+                )
+                eps_vec = np.where(active_ch_t, np.clip(eps_vec, 0.0, 0.89), 0.0)
+                eps2 = eps_vec * eps_vec
+                for off, frac in enumerate(cell_fracs):
+                    rehme_eps2_t[c0 + off, :] += float(frac) * eps2
+            else:
+                scale_vec = _resolve_channel_vector(
+                    1.0, n_ch, channel_labels, factors_map, grid.per_channel_values
+                )
+                eps_vec = np.zeros(n_ch, dtype=np.float64)
+                k_det = np.zeros(n_ch, dtype=np.float64)
+                for i in range(n_ch):
+                    if not active_ch_t[i]:
+                        continue
+                    sc = max(float(scale_vec[i]), 0.0)
+                    es = min(grid.eps_strap * sc, 0.60)
+                    esp = min(grid.eps_spring * sc, 0.30)
+                    ev = min(grid.effective_vane_eps * sc, 0.30)
+                    eps_vec[i] = min(0.85, es + esp + ev)
+                    k_det[i] = in_detailed_grid_k(
+                        es,
+                        esp,
+                        ev,
+                        grid.strap_height,
+                        float(geom.dh[i]),
+                        grid.cd_strap,
+                        grid.cd_spring,
+                        grid.cd_vane,
+                        grid.f_strap,
+                    )
+                for off, frac in enumerate(cell_fracs):
+                    k_grid_t[c0 + off, :] += float(frac) * k_det
+
+            blockage_per_grid.append(eps_vec)
+            vane_eps_per_grid.append(np.where(active_ch_t, grid.effective_vane_eps, 0.0))
+
+            vp = grid.vane_pattern.strip().lower()
+            if vp == "checkerboard_swirl" and n_gap > 0:
+                pat = np.where(swirl_gap_t, gap_swirl_signs, 0.0)
+            elif vp == "custom" and grid.vane_pattern_custom is not None:
+                pat = build_vane_pattern(geom, "custom", custom=grid.vane_pattern_custom)
+                pat = np.where(swirl_gap_t, pat, 0.0)
+            else:
+                pat = np.zeros(n_gap, dtype=np.float64)
+            vane_patterns.append(pat)
+
+            if grid.tdc > 0.0 or grid.f_chf_override > 0.0:
+                z_next = ordered[idx_g + 1].z_bottom if idx_g + 1 < n_grids_t else float(geom.z_nodes[-1])
+                g_sp = max(0.10, min(float(grid_spacings[idx_g]), 1.50))
+                tdc_eff_val = grid.tdc * ((0.6604 / g_sp) ** 0.8) if grid.tdc > 0.0 else 0.0
+                for n in range(c0, n_z):
+                    if z_mid[n] > z_next + 1.0e-9:
+                        break
+                    if grid.f_chf_override > 0.0:
+                        f_chf_ovr_t[n, active_ch_t] = grid.f_chf_override
+                    elif tdc_eff_val > 0.0:
+                        tdc_eff_t[n, active_ch_t] = np.maximum(
+                            tdc_eff_t[n, active_ch_t], tdc_eff_val
+                        )
+
+        # Decaimento axial a jusante específico do tipo t
+        for n in range(n_z):
+            zn = float(z_mid[n])
+            upstream: list[int] = [
+                idx_g
+                for idx_g, spn in enumerate(ordered)
+                if n >= spn.cell_start and zn >= spn.z_bottom - 1.0e-9
+            ]
+            if not upstream:
+                continue
+            active_indices = [upstream[-1]] if sup == "nearest" else upstream
+
+            for idx_g in active_indices:
+                spn = ordered[idx_g]
+                grid = grids_t[spn.item_index]
+                dz_down = max(0.0, zn - spn.z_top)
+
+                theta_rad = math.radians(grid.vane_angle_deg)
+                tan_th2 = math.tan(theta_rad) ** 2
+                eps_ch = blockage_per_grid[idx_g]
+                ev_ch = vane_eps_per_grid[idx_g]
+                z_over_dh = dz_down / dh_safe
+                f_blk = 1.0 + 5.55 * (eps_ch * eps_ch) * np.exp(-0.13 * z_over_dh)
+                if tan_th2 > 0.0:
+                    f_vn = np.power(
+                        1.0 + (ev_ch * ev_ch) * tan_th2 * np.exp(-0.34 * z_over_dh), 0.4
+                    )
+                else:
+                    f_vn = np.ones_like(f_blk)
+                mult_vec = np.where(active_ch_t, f_blk * f_vn, 1.0)
+                if sup == "sum":
+                    htc_mult_t[n, :] += mult_vec - 1.0
+                else:
+                    htc_mult_t[n, :] = np.maximum(htc_mult_t[n, :], mult_vec)
+
+                if n_gap > 0 and (grid.delta_beta_mv > 0.0 or grid.effective_vane_force_0 > 0.0):
+                    if grid.delta_beta_mv > 0.0:
+                        db_vec = (
+                            grid.delta_beta_mv
+                            * beta_scale
+                            * np.exp(-dz_down / (grid.decay_length_mix_dh * dh_gap_safe))
+                        )
+                        db_vec = np.where(active_gap_t, db_vec, 0.0)
+                        if sup == "sum":
+                            beta_add_t[n, :] += db_vec
+                        else:
+                            beta_add_t[n, :] = np.maximum(beta_add_t[n, :], db_vec)
+
+                    c_vane_0 = grid.effective_vane_force_0
+                    pat = vane_patterns[idx_g]
+                    if c_vane_0 > 0.0 and np.any(pat != 0.0):
+                        cv_vec = (
+                            pat
+                            * c_vane_0
+                            * np.exp(-dz_down / (grid.decay_length_vane_dh * dh_gap_safe))
+                        )
+                        if sup == "sum":
+                            vane_force_t[n, :] += cv_vec
+                        else:
+                            take = np.abs(cv_vec) > np.abs(vane_force_t[n, :])
+                            vane_force_t[n, take] = cv_vec[take]
+
+        # Combinação convexa ponderada por área nos arrays globais SoA
+        k_grid += wt_ch[None, :] * k_grid_t
+        grid_rehme_eps2 += wt_ch[None, :] * rehme_eps2_t
+        htc_grid_mult += wt_ch[None, :] * (htc_mult_t - 1.0)
+        grid_tdc_eff += wt_ch[None, :] * tdc_eff_t
+        has_ovr = f_chf_ovr_t > 0.0
+        if np.any(has_ovr):
+            f_chf_num += np.where(has_ovr, wt_ch[None, :] * f_chf_ovr_t, 0.0)
+            f_chf_den += np.where(has_ovr, wt_ch[None, :], 0.0)
+        if n_gap > 0:
+            beta_grid_add += wt_gap[None, :] * beta_add_t
+            vane_force_coeff += vane_force_t
+
+    f_chf_grid_override = np.where(f_chf_den > 1.0e-12, f_chf_num / np.maximum(f_chf_den, 1.0e-12), 0.0)
+
+    if local_blockage_k is not None:
+        k_grid += np.asarray(local_blockage_k, dtype=np.float64)
 
     vane_swirl_divfree = (
         project_divergence_free_swirl(geom, vane_force_coeff)

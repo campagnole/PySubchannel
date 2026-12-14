@@ -140,7 +140,23 @@
     coreHitCells: [],
     coreMapField: "t_out_max_K",
     coreDrillField: "t_out_c",
+    yamlPresets: [],
+    defaultHeteroTypesYaml: "",
+    defaultHeteroMapSpec: "",
+    yamlCurrentFilename: "caso.yaml",
+    yamlLoadedOnce: false,
   };
+
+  const HETERO_TYPE_COLORS = [
+    { r: 59, g: 130, b: 246, css: "#3b82f6" },  // 0: default (azul)
+    { r: 16, g: 185, b: 129, css: "#10b981" },  // 1: esmeralda
+    { r: 245, g: 158, b: 11, css: "#f59e0b" },  // 2: âmbar
+    { r: 239, g: 68, b: 68, css: "#ef4444" },   // 3: vermelho (anômalo)
+    { r: 139, g: 92, b: 246, css: "#8b5cf6" },  // 4: violeta
+    { r: 6, g: 182, b: 212, css: "#06b6d4" },   // 5: ciano
+    { r: 236, g: 72, b: 153, css: "#ec4899" },  // 6: rosa
+    { r: 132, g: 204, b: 22, css: "#84cc16" },  // 7: lima
+  ];
 
   // ==================== REFERÊNCIAS DOM ====================
   const $ = (id) => document.getElementById(id);
@@ -237,19 +253,43 @@
   const pinMapCanvas = $("pin-map-canvas");
   const pinMapHoverEl = $("pin-map-hover");
 
+  const coreHeteroEnabledChk = $("core_heterogeneous_enabled");
+  const coreHeteroFields = $("core-hetero-fields");
+  const coreHeteroTypesArea = $("core_assembly_types_yaml");
+  const coreHeteroMapArea = $("core_assembly_type_map_spec");
+  const coreHeteroSampleBtn = $("core-hetero-load-sample-btn");
+
+  const yamlPresetSelect = $("yaml-preset-select");
+  const yamlLoadPresetBtn = $("yaml-load-preset-btn");
+  const yamlFileInput = $("yaml-file-input");
+  const yamlUploadBtn = $("yaml-upload-btn");
+  const yamlFromGuiBtn = $("yaml-from-gui-btn");
+  const yamlDownloadBtn = $("yaml-download-btn");
+  const yamlValidateBtn = $("yaml-validate-btn");
+  const yamlRunBtn = $("yaml-run-btn");
+  const yamlEditor = $("yaml-editor");
+  const yamlFilenameBadge = $("yaml-filename-badge");
+  const yamlMetaBadge = $("yaml-meta-badge");
+  const yamlDiagPill = $("yaml-diag-pill");
+  const yamlDiagOutput = $("yaml-diag-output");
+
   // ==================== INICIALIZAÇÃO ====================
   async function init() {
     try {
       const resp = await fetch("/api/presets");
       const data = await resp.json();
       appState.presets = data.presets || [];
+      appState.yamlPresets = data.yaml_presets || [];
+      appState.defaultHeteroTypesYaml = data.default_heterogeneous_types_yaml || "";
+      appState.defaultHeteroMapSpec = data.default_heterogeneous_map_spec || "";
       appState.guideTubeArrangements = data.guide_tube_arrangements || [];
       appState.spacerGridPresets = data.spacer_grid_presets || [];
       appState.optimizationVariables = data.optimization_variables || [];
       appState.dakotaAvailable = Boolean(data.dakota_available);
       appState.coolpropAvailable = Boolean(data.coolprop_available);
       appState.pyamgAvailable = Boolean(data.pyamg_available);
-      $("app-version").textContent = `v${data.version || "0.3.0"}`;
+      $("app-version").textContent = `v${data.version || "0.3.2"}`;
+      populateYamlPresetSelect();
 
       const pyamgOpt = $("core_linear_solver")
         ? $("core_linear_solver").querySelector('option[value="pcg_pyamg"]')
@@ -340,6 +380,16 @@
     if ($("core_bypass_enabled") && d.core_bypass_enabled !== undefined) {
       $("core_bypass_enabled").checked = Boolean(d.core_bypass_enabled);
     }
+    if (coreHeteroEnabledChk) {
+      coreHeteroEnabledChk.checked = Boolean(d.core_heterogeneous_enabled);
+    }
+    if (coreHeteroTypesArea) {
+      coreHeteroTypesArea.value = d.core_assembly_types_yaml || "";
+    }
+    if (coreHeteroMapArea) {
+      coreHeteroMapArea.value = d.core_assembly_type_map_spec || "";
+    }
+    updateHeterogeneousControls();
 
     $("axial_profile").value = d.axial_profile || "sine";
     if ($("boundary_condition")) $("boundary_condition").value = d.boundary_condition || "wall";
@@ -376,6 +426,28 @@
     const sel = $("core_linear_solver");
     const isAmg = Boolean(sel && sel.value === "pcg_pyamg" && appState.masterMode === "core");
     pyamgInlineWarn.classList.toggle("hidden", !isAmg);
+  }
+
+  function updateHeterogeneousControls() {
+    if (!coreHeteroFields || !coreHeteroEnabledChk) return;
+    coreHeteroFields.classList.toggle("hidden", !coreHeteroEnabledChk.checked);
+  }
+
+  function loadHeterogeneousSampleIntoSidebar() {
+    if (!coreHeteroEnabledChk || !coreHeteroTypesArea || !coreHeteroMapArea) return;
+    coreHeteroEnabledChk.checked = true;
+    coreHeteroTypesArea.value = appState.defaultHeteroTypesYaml || "";
+    const curPreset = presetSelect.value || "";
+    if (curPreset === "core_heterogeneous_mixed" || curPreset === "core_minicore_3x3_zooming") {
+      coreHeteroMapArea.value = appState.defaultHeteroMapSpec || "";
+    } else if (curPreset === "core_nuscale") {
+      coreHeteroMapArea.value = "3,3: anomalo_deformado; 2,3: lta_fino_ifm; 3,2: lta_fino_ifm; 3,4: lta_fino_ifm; 4,3: lta_fino_ifm";
+    } else if (curPreset === "core_custom_reactor") {
+      coreHeteroMapArea.value = "2,2: anomalo_deformado; 1,2: lta_fino_ifm; 2,1: lta_fino_ifm; 2,3: lta_fino_ifm; 3,2: lta_fino_ifm";
+    } else {
+      coreHeteroMapArea.value = "7,8: anomalo_deformado; 7,9: lta_fino_ifm; 8,8: lta_fino_ifm";
+    }
+    updateHeterogeneousControls();
   }
 
   function populatePresetsForMaster(masterMode) {
@@ -417,7 +489,7 @@
       if (benchmarkBanner) benchmarkBanner.classList.add("hidden");
       showError("");
       emptyState.classList.add("hidden");
-      ["map2d", "core", "axial", "radial", "data", "opt", "console"].forEach((id) => {
+      ["map2d", "core", "axial", "radial", "data", "opt", "yaml", "console"].forEach((id) => {
         const el = $(`view-${id}`);
         if (el) el.classList.add("hidden");
       });
@@ -455,13 +527,16 @@
     }
 
     if (savedRes) {
-      onSimulationComplete(savedRes, { keepConsoleIfActive: appState.activeView === "console" });
+      onSimulationComplete(savedRes, {
+        keepConsoleIfActive: appState.activeView === "console",
+        keepYamlIfActive: appState.activeView === "yaml",
+      });
     } else {
       resetKpiDisplay();
       if (benchmarkBanner) benchmarkBanner.classList.add("hidden");
       const defaultView = masterMode === "core" ? "core" : "map2d";
-      if (appState.activeView === "console") {
-        setActiveView("console");
+      if (appState.activeView === "console" || appState.activeView === "yaml") {
+        setActiveView(appState.activeView);
       } else {
         setActiveView(defaultView);
       }
@@ -875,7 +950,7 @@
 
     document.querySelectorAll("[data-core-only]").forEach((el) => {
       el.classList.toggle("hidden", !isCore);
-      el.querySelectorAll("input, select").forEach((inp) => {
+      el.querySelectorAll("input, select, textarea, button").forEach((inp) => {
         inp.disabled = !isCore;
       });
     });
@@ -1034,6 +1109,28 @@
     if (coreSolverSel) {
       coreSolverSel.addEventListener("change", updatePyamgWarning);
     }
+    if (coreHeteroEnabledChk) {
+      coreHeteroEnabledChk.addEventListener("change", updateHeterogeneousControls);
+    }
+    if (coreHeteroSampleBtn) {
+      coreHeteroSampleBtn.addEventListener("click", loadHeterogeneousSampleIntoSidebar);
+    }
+
+    // Controles do Studio Arquivo YAML & Validador Banana
+    if (yamlLoadPresetBtn && yamlPresetSelect) {
+      yamlLoadPresetBtn.addEventListener("click", () => {
+        if (yamlPresetSelect.value) loadYamlPreset(yamlPresetSelect.value);
+      });
+    }
+    if (yamlUploadBtn && yamlFileInput) {
+      yamlUploadBtn.addEventListener("click", () => yamlFileInput.click());
+      yamlFileInput.addEventListener("change", handleYamlFileUpload);
+    }
+    if (yamlFromGuiBtn) yamlFromGuiBtn.addEventListener("click", exportGuiToYaml);
+    if (yamlDownloadBtn) yamlDownloadBtn.addEventListener("click", downloadYamlFile);
+    if (yamlValidateBtn) yamlValidateBtn.addEventListener("click", validateYamlInEditor);
+    if (yamlRunBtn) yamlRunBtn.addEventListener("click", runYamlSimulation);
+    if (yamlEditor) yamlEditor.addEventListener("input", updateYamlMetaBadge);
 
     // Controles do Console / Terminal
     document.querySelectorAll("[data-log-filter]").forEach((btn) => {
@@ -1192,10 +1289,10 @@
     }
     pills.forEach((p) => p.classList.toggle("active", p.dataset.view === viewId));
 
-    ["map2d", "core", "axial", "radial", "data", "opt", "console"].forEach((id) => {
+    ["map2d", "core", "axial", "radial", "data", "opt", "yaml", "console"].forEach((id) => {
       const el = $(`view-${id}`);
       if (!el) return;
-      if (id === "opt" || id === "console") {
+      if (id === "opt" || id === "console" || id === "yaml") {
         el.classList.toggle("hidden", viewId !== id);
       } else {
         el.classList.toggle("hidden", !appState.result || id !== viewId);
@@ -1205,6 +1302,19 @@
     if (viewId === "opt") {
       emptyState.classList.add("hidden");
       requestAnimationFrame(() => renderOptChart());
+      return;
+    }
+    if (viewId === "yaml") {
+      emptyState.classList.add("hidden");
+      if (!appState.yamlLoadedOnce && yamlEditor && !yamlEditor.value.trim()) {
+        const defaultId = appState.yamlPresets.some((p) => p.id === "core_heterogeneous_mixed")
+          ? "core_heterogeneous_mixed"
+          : (appState.yamlPresets[0] ? appState.yamlPresets[0].id : null);
+        if (defaultId) {
+          if (yamlPresetSelect) yamlPresetSelect.value = defaultId;
+          loadYamlPreset(defaultId);
+        }
+      }
       return;
     }
     if (viewId === "console") {
@@ -1340,6 +1450,9 @@
       payload.spider_insertion_spec = $("spider_insertion_spec").value;
       payload.spider_k_seated = parseFloat($("spider_k_seated").value);
       payload.spider_blockage_seated = parseFloat($("spider_blockage_seated").value);
+      payload.core_heterogeneous_enabled = coreHeteroEnabledChk ? coreHeteroEnabledChk.checked : false;
+      payload.core_assembly_types_yaml = coreHeteroTypesArea ? coreHeteroTypesArea.value : "";
+      payload.core_assembly_type_map_spec = coreHeteroMapArea ? coreHeteroMapArea.value : "";
     } else {
       payload.total_power_kw = parseFloat($("total_power_kw").value);
     }
@@ -1550,6 +1663,7 @@
   function setSimRunningUI(isRunning) {
     appState.simRunning = isRunning;
     runBtn.disabled = isRunning;
+    if (yamlRunBtn) yamlRunBtn.disabled = isRunning;
     runSpinner.classList.toggle("hidden", !isRunning);
     runBtnLabel.textContent = isRunning ? "Executando..." : "Executar Simulação";
     if (stopBtn) {
@@ -1595,6 +1709,110 @@
     } catch (err) {
       appendConsoleLog("error", `Falha ao enviar comando de parada: ${err.message}`);
     }
+  }
+
+  function streamSimulationJob(jobId, { autoSwitchMaster = false } = {}) {
+    return new Promise((resolve) => {
+      const es = new EventSource(`/api/simulate/stream/${encodeURIComponent(jobId)}`);
+      appState.simEventSource = es;
+
+      const finish = () => {
+        closeSimStream();
+        setSimRunningUI(false);
+        appState.simJobId = null;
+        resolve();
+      };
+
+      es.onmessage = (msgEv) => {
+        let ev;
+        try {
+          ev = JSON.parse(msgEv.data);
+        } catch {
+          return;
+        }
+        if (ev.type === "heartbeat") return;
+
+        if (ev.type === "log") {
+          appendConsoleLog(ev.level, ev.message, ev.ts);
+          return;
+        }
+
+        if (ev.type === "progress") {
+          const it = Number(ev.iteration || 0);
+          const maxIt = Math.max(1, Number(ev.max_outer_iter || 100));
+          const rp = Number(ev.res_pressure || 0);
+          const rh = Number(ev.res_enthalpy || 0);
+          const rpl = Number(ev.res_plenum || 0);
+          const elapsed = Number(ev.elapsed_s || 0);
+          appState.consoleHistory.push({
+            it,
+            res_p: rp,
+            res_h: rh,
+            res_pl: rpl,
+            use_pl: Boolean(ev.use_plenum),
+          });
+          const pct = Math.min(98, Math.round((it / maxIt) * 100));
+          if (simProgressFill) simProgressFill.style.width = `${pct}%`;
+          statusLine.textContent =
+            `Iter ${it}/${maxIt} · res_P=${rp.toExponential(1)} · res_H=${rh.toExponential(1)} · ${elapsed.toFixed(1)}s`;
+          if (consoleIterMeta) {
+            consoleIterMeta.textContent =
+              `Iter ${it}/${maxIt} · res_P=${rp.toExponential(2)} · res_H=${rh.toExponential(2)} · ${elapsed.toFixed(2)}s`;
+          }
+          if (appState.activeView === "console") {
+            renderConsoleConvergenceChart();
+          }
+          return;
+        }
+
+        if (ev.type === "done") {
+          const data = ev.result;
+          const targetMaster = data.meta.mode === "core" ? "core" : "subchannel";
+          appState.resultByMaster[targetMaster] = data;
+          if (autoSwitchMaster && appState.masterMode !== targetMaster) {
+            appState.simRunning = false;
+            setMasterMode(targetMaster);
+          }
+          if (appState.masterMode === targetMaster) {
+            appState.result = data;
+            onSimulationComplete(data, { keepConsoleIfActive: false, keepYamlIfActive: false });
+          }
+          const hasWarn = appState.consoleWarnCount > 0;
+          setConsoleStatus(hasWarn ? "warn" : "ok", hasWarn ? "Concluído (com avisos)" : "Convergido ✓");
+          statusLine.textContent =
+            `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
+            `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+          finish();
+          return;
+        }
+
+        if (ev.type === "cancelled") {
+          setConsoleStatus("warn", "Parado pelo usuário");
+          statusLine.textContent = "Simulação interrompida pelo usuário.";
+          setActiveView("console");
+          finish();
+          return;
+        }
+
+        if (ev.type === "error") {
+          const errMsg = ev.error || "Erro desconhecido na simulação.";
+          showError(errMsg);
+          setConsoleStatus("error", "Erro");
+          statusLine.textContent = "Falha na simulação (veja o Console).";
+          setActiveView("console");
+          finish();
+        }
+      };
+
+      es.onerror = () => {
+        if (appState.simRunning) {
+          appendConsoleLog("error", "Conexão SSE com o servidor foi interrompida.");
+          setConsoleStatus("error", "Conexão perdida");
+          statusLine.textContent = "Conexão perdida com o servidor.";
+        }
+        finish();
+      };
+    });
   }
 
   async function runSimulation() {
@@ -1647,104 +1865,7 @@
         throw new Error(started.error || `Erro HTTP ${resp.status}`);
       }
       appState.simJobId = started.job_id;
-
-      await new Promise((resolve) => {
-        const es = new EventSource(`/api/simulate/stream/${encodeURIComponent(started.job_id)}`);
-        appState.simEventSource = es;
-
-        const finish = () => {
-          closeSimStream();
-          setSimRunningUI(false);
-          appState.simJobId = null;
-          resolve();
-        };
-
-        es.onmessage = (msgEv) => {
-          let ev;
-          try {
-            ev = JSON.parse(msgEv.data);
-          } catch {
-            return;
-          }
-          if (ev.type === "heartbeat") return;
-
-          if (ev.type === "log") {
-            appendConsoleLog(ev.level, ev.message, ev.ts);
-            return;
-          }
-
-          if (ev.type === "progress") {
-            const it = Number(ev.iteration || 0);
-            const maxIt = Math.max(1, Number(ev.max_outer_iter || 100));
-            const rp = Number(ev.res_pressure || 0);
-            const rh = Number(ev.res_enthalpy || 0);
-            const rpl = Number(ev.res_plenum || 0);
-            const elapsed = Number(ev.elapsed_s || 0);
-            appState.consoleHistory.push({
-              it,
-              res_p: rp,
-              res_h: rh,
-              res_pl: rpl,
-              use_pl: Boolean(ev.use_plenum),
-            });
-            const pct = Math.min(98, Math.round((it / maxIt) * 100));
-            if (simProgressFill) simProgressFill.style.width = `${pct}%`;
-            statusLine.textContent =
-              `Iter ${it}/${maxIt} · res_P=${rp.toExponential(1)} · res_H=${rh.toExponential(1)} · ${elapsed.toFixed(1)}s`;
-            if (consoleIterMeta) {
-              consoleIterMeta.textContent =
-                `Iter ${it}/${maxIt} · res_P=${rp.toExponential(2)} · res_H=${rh.toExponential(2)} · ${elapsed.toFixed(2)}s`;
-            }
-            if (appState.activeView === "console") {
-              renderConsoleConvergenceChart();
-            }
-            return;
-          }
-
-          if (ev.type === "done") {
-            const data = ev.result;
-            const targetMaster = data.meta.mode === "core" ? "core" : "subchannel";
-            appState.resultByMaster[targetMaster] = data;
-            if (appState.masterMode === targetMaster) {
-              appState.result = data;
-              onSimulationComplete(data, { keepConsoleIfActive: false });
-            }
-            const hasWarn = appState.consoleWarnCount > 0;
-            setConsoleStatus(hasWarn ? "warn" : "ok", hasWarn ? "Concluído (com avisos)" : "Convergido ✓");
-            statusLine.textContent =
-              `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
-              `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
-            finish();
-            return;
-          }
-
-          if (ev.type === "cancelled") {
-            setConsoleStatus("warn", "Parado pelo usuário");
-            statusLine.textContent = "Simulação interrompida pelo usuário.";
-            setActiveView("console");
-            finish();
-            return;
-          }
-
-          if (ev.type === "error") {
-            const errMsg = ev.error || "Erro desconhecido na simulação.";
-            showError(errMsg);
-            setConsoleStatus("error", "Erro");
-            statusLine.textContent = "Falha na simulação (veja o Console).";
-            setActiveView("console");
-            finish();
-          }
-        };
-
-        es.onerror = () => {
-          if (appState.simRunning) {
-            appendConsoleLog("error", "Conexão SSE com o servidor foi interrompida.");
-            setConsoleStatus("error", "Conexão perdida");
-            statusLine.textContent = "Conexão perdida com o servidor.";
-          }
-          finish();
-        };
-      });
+      await streamSimulationJob(started.job_id, { autoSwitchMaster: false });
     } catch (err) {
       appendConsoleLog("error", err.message);
       showError(err.message);
@@ -1785,6 +1906,7 @@
 
   function onSimulationComplete(data, opts = {}) {
     const keepConsole = Boolean(opts.keepConsoleIfActive);
+    const keepYaml = Boolean(opts.keepYamlIfActive);
     emptyState.classList.add("hidden");
     exportVtkBtn.disabled = !data.meta.can_export_vtk;
 
@@ -1857,7 +1979,8 @@
       appState.coreSelectedAssembly = data.core.hot_assembly || null;
       appState.coreDrilldown = data.core.drilldown || null;
       populateDataView(data);
-      setActiveView(keepConsole ? "console" : "core");
+      const nextCoreView = keepConsole ? "console" : keepYaml ? "yaml" : "core";
+      setActiveView(nextCoreView);
       return;
     }
 
@@ -1880,9 +2003,11 @@
     setAxialIndex(appState.zIndex);
     const nextView = keepConsole
       ? "console"
-      : appState.activeView === "core" || appState.activeView === "console"
-        ? "map2d"
-        : appState.activeView;
+      : keepYaml
+        ? "yaml"
+        : appState.activeView === "core" || appState.activeView === "console" || appState.activeView === "yaml"
+          ? "map2d"
+          : appState.activeView;
     setActiveView(nextView);
   }
 
@@ -3715,7 +3840,244 @@
     placeTooltip(optTooltip, mx, my, rect.width, rect.height, html);
   }
 
-  // ==================== VIEW 1B: NÚCLEO MULTI-ESCALA + DRILL-DOWN (ONDA 3) ====================
+  // ==================== STUDIO ARQUIVO YAML & VALIDADOR "BANANA" (v0.3.1 / v0.3.2) ====================
+  function populateYamlPresetSelect() {
+    if (!yamlPresetSelect) return;
+    yamlPresetSelect.innerHTML = "";
+    const official = appState.yamlPresets.filter((p) => p.category === "official");
+    const examples = appState.yamlPresets.filter((p) => p.category !== "official");
+
+    if (official.length > 0) {
+      const og = document.createElement("optgroup");
+      og.label = "Presets Oficiais (io/presets/)";
+      for (const p of official) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = `${p.name} [${p.mode}]`;
+        opt.title = p.description || "";
+        og.appendChild(opt);
+      }
+      yamlPresetSelect.appendChild(og);
+    }
+    if (examples.length > 0) {
+      const og = document.createElement("optgroup");
+      og.label = "Exemplos Didáticos (examples/inputs/)";
+      for (const p of examples) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.filename.replace("examples/inputs/", "");
+        opt.title = p.description || "";
+        og.appendChild(opt);
+      }
+      yamlPresetSelect.appendChild(og);
+    }
+  }
+
+  function updateYamlMetaBadge() {
+    if (!yamlEditor || !yamlMetaBadge) return;
+    const text = yamlEditor.value || "";
+    const nLines = text ? text.split(/\r?\n/).length : 0;
+    const kb = (new Blob([text]).size / 1024).toFixed(1);
+    yamlMetaBadge.textContent = `${nLines} linhas · ${kb} KB`;
+  }
+
+  function setYamlDiagState(pillClass, pillText, outputClass, text) {
+    if (yamlDiagPill) {
+      yamlDiagPill.className = `console-status-pill ${pillClass}`;
+      yamlDiagPill.textContent = pillText;
+    }
+    if (yamlDiagOutput) {
+      yamlDiagOutput.className = `yaml-diag-output ${outputClass || ""}`.trim();
+      yamlDiagOutput.textContent = text;
+    }
+  }
+
+  async function loadYamlPreset(presetId) {
+    if (!presetId) return;
+    try {
+      const resp = await fetch(`/api/yaml/preset/${encodeURIComponent(presetId)}`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `Erro HTTP ${resp.status}`);
+      if (yamlEditor) yamlEditor.value = data.yaml || "";
+      appState.yamlLoadedOnce = true;
+      const baseName = (data.filename || `${presetId}.yaml`).split("/").pop();
+      appState.yamlCurrentFilename = baseName;
+      if (yamlFilenameBadge) yamlFilenameBadge.textContent = data.filename || baseName;
+      updateYamlMetaBadge();
+      setYamlDiagState(
+        "idle",
+        "Carregado",
+        "",
+        `Arquivo carregado: ${data.filename}\n\nClique em "Validar (Banana)" para verificar parâmetros em SI ou em "▶ Executar YAML" para rodar e visualizar na GUI.`
+      );
+    } catch (err) {
+      setYamlDiagState("error", "Erro ao carregar", "diag-err", err.message);
+    }
+  }
+
+  async function exportGuiToYaml() {
+    let payload;
+    try {
+      payload = collectFormPayload();
+    } catch (err) {
+      setYamlDiagState("error", "Erro na config.", "diag-err", err.message);
+      return;
+    }
+    try {
+      const resp = await fetch("/api/yaml/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `Erro HTTP ${resp.status}`);
+      if (yamlEditor) yamlEditor.value = data.yaml || "";
+      appState.yamlLoadedOnce = true;
+      appState.yamlCurrentFilename = data.filename || "pysubchannel_case.yaml";
+      if (yamlFilenameBadge) yamlFilenameBadge.textContent = `GUI → ${appState.yamlCurrentFilename}`;
+      updateYamlMetaBadge();
+      setYamlDiagState(
+        "ok",
+        "Gerado da GUI ✓",
+        "diag-ok",
+        `[OK] YAML gerado da configuração atual (${data.mode}: ${data.case_name}).\n` +
+          `Arquivo pronto para executar na GUI, baixar (.yaml) ou rodar na CLI via:\n` +
+          `  python -m pysubchannel run ${appState.yamlCurrentFilename}`
+      );
+    } catch (err) {
+      setYamlDiagState("error", "Falha ao gerar", "diag-err", err.message);
+    }
+  }
+
+  function downloadYamlFile() {
+    if (!yamlEditor) return;
+    const content = yamlEditor.value || "";
+    const blob = new Blob([content], { type: "text/yaml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = appState.yamlCurrentFilename || "pysubchannel_case.yaml";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function handleYamlFileUpload(ev) {
+    const file = ev.target && ev.target.files ? ev.target.files[0] : null;
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (yamlEditor) yamlEditor.value = String(reader.result || "");
+      appState.yamlLoadedOnce = true;
+      appState.yamlCurrentFilename = file.name;
+      if (yamlFilenameBadge) yamlFilenameBadge.textContent = file.name;
+      updateYamlMetaBadge();
+      await validateYamlInEditor();
+    };
+    reader.readAsText(file, "utf-8");
+    ev.target.value = "";
+  }
+
+  async function validateYamlInEditor() {
+    if (!yamlEditor) return null;
+    const yamlText = yamlEditor.value || "";
+    setYamlDiagState("running", "Validando...", "", "Executando validador declarativo (modo Banana)...");
+    try {
+      const resp = await fetch("/api/yaml/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml: yamlText }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `Erro HTTP ${resp.status}`);
+      if (data.ok) {
+        const lines = [
+          "[OK] Arquivo YAML válido e pronto para execução!",
+          "────────────────────────────────────────────────",
+          ...(data.summary_lines || []).map((l) => `  • ${l}`),
+        ];
+        setYamlDiagState("ok", `Válido (${data.mode}) ✓`, "diag-ok", lines.join("\n"));
+      } else {
+        const pillTxt = data.has_banana
+          ? `Ajuda Banana (${data.n_issues})`
+          : `${data.n_issues || 1} problema(s)`;
+        setYamlDiagState(
+          data.has_banana ? "warn" : "error",
+          pillTxt,
+          data.has_banana ? "diag-banana" : "diag-err",
+          data.error || "Erro de validação YAML."
+        );
+      }
+      return data;
+    } catch (err) {
+      setYamlDiagState("error", "Erro HTTP", "diag-err", err.message);
+      return null;
+    }
+  }
+
+  async function runYamlSimulation() {
+    if (!yamlEditor || appState.simRunning) return;
+    const yamlText = yamlEditor.value || "";
+    if (!yamlText.trim()) {
+      setYamlDiagState("warn", "Editor vazio", "diag-banana", "Carregue um preset ou escreva um YAML antes de executar.");
+      return;
+    }
+    stopAxialPlay();
+    closeSimStream();
+    showError("");
+    vtkLinks.classList.add("hidden");
+    vtkLinks.innerHTML = "";
+
+    appState.consoleHistory = [];
+    appState.consoleWarnCount = 0;
+    appState.consoleErrCount = 0;
+    updateConsoleBadge();
+    if (consoleOutput && appState.consoleLogs.length === 0) {
+      consoleOutput.innerHTML = "";
+    }
+    setSimRunningUI(true);
+    setConsoleStatus("running", "Executando YAML...");
+    if (consoleIterMeta) consoleIterMeta.textContent = "Iterações: iniciando...";
+    statusLine.textContent = "Validando e compilando arquivo YAML...";
+
+    try {
+      const resp = await fetch("/api/yaml/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml: yamlText }),
+      });
+      const started = await resp.json();
+      if (!resp.ok) {
+        setSimRunningUI(false);
+        setConsoleStatus("error", "YAML inválido");
+        statusLine.textContent = "Corrija o YAML indicado pelo validador Banana.";
+        setYamlDiagState(
+          started.banana ? "warn" : "error",
+          started.banana ? "Modo Banana" : "YAML inválido",
+          started.banana ? "diag-banana" : "diag-err",
+          started.error || `Erro HTTP ${resp.status}`
+        );
+        return;
+      }
+
+      appendConsoleLog(
+        "info",
+        `━━━━━━━━ Nova execução via Arquivo YAML (${started.preset} · modo=${started.mode}) ━━━━━━━━`
+      );
+      setActiveView("console");
+      appState.simJobId = started.job_id;
+      await streamSimulationJob(started.job_id, { autoSwitchMaster: true });
+    } catch (err) {
+      appendConsoleLog("error", err.message);
+      showError(err.message);
+      setConsoleStatus("error", "Erro");
+      statusLine.textContent = "Falha ao executar YAML.";
+      setSimRunningUI(false);
+    }
+  }
+
+  // ==================== VIEW 1B: NÚCLEO MULTI-ESCALA + DRILL-DOWN (ONDA 3 + v0.3.2) ====================
   function renderCoreView() {
     const data = appState.result;
     const canvas = $("core-map-canvas");
@@ -3731,12 +4093,25 @@
         bypBadge.textContent = "Bypass: desativado";
       }
     }
+    const typesBadge = $("core-types-badge");
+    if (typesBadge) {
+      if (core.is_heterogeneous && core.assembly_type_counts) {
+        const parts = Object.entries(core.assembly_type_counts).map(([k, v]) => `${k}(${v})`);
+        typesBadge.textContent = `Heterogêneo: ${parts.join(" · ")}`;
+        typesBadge.classList.remove("hidden");
+      } else {
+        typesBadge.classList.add("hidden");
+      }
+    }
 
     const { ctx, w, h } = prepCanvas(canvas);
     const assemblies = core.assemblies || [];
     if (assemblies.length === 0) return;
 
     const field = appState.coreMapField || "t_out_max_K";
+    const isCategorical = field === "assembly_type_id";
+    const typeNames = Array.isArray(core.assembly_type_names) ? core.assembly_type_names : ["default"];
+
     const ys = assemblies.map((a) => a.ay);
     const xs = assemblies.map((a) => a.ax);
     const minY = Math.min(...ys);
@@ -3748,23 +4123,25 @@
 
     let vmin = Infinity;
     let vmax = -Infinity;
-    for (const a of assemblies) {
-      const v = a[field];
-      if (v !== null && v !== undefined && Number.isFinite(v)) {
-        if (v < vmin) vmin = v;
-        if (v > vmax) vmax = v;
+    if (!isCategorical) {
+      for (const a of assemblies) {
+        const v = a[field];
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          if (v < vmin) vmin = v;
+          if (v > vmax) vmax = v;
+        }
       }
+      if (!Number.isFinite(vmin)) {
+        vmin = 0;
+        vmax = 1;
+      }
+      if (Math.abs(vmax - vmin) < 1e-12) vmax = vmin + 1e-6;
     }
-    if (!Number.isFinite(vmin)) {
-      vmin = 0;
-      vmax = 1;
-    }
-    if (Math.abs(vmax - vmin) < 1e-12) vmax = vmin + 1e-6;
 
-    const padL = 36;
+    const padL = 32;
     const padT = 32;
     const padB = 28;
-    const padR = 76;
+    const padR = isCategorical ? 132 : 76;
     const cellSize = Math.max(12, Math.min((w - padL - padR) / nx, (h - padT - padB) / ny));
     const gridW = cellSize * nx;
     const gridH = cellSize * ny;
@@ -3774,9 +4151,10 @@
     ctx.fillStyle = "#152232";
     ctx.font = "600 12.5px 'Segoe UI', sans-serif";
     ctx.textAlign = "left";
+    const hetTag = core.is_heterogeneous ? " · heterogêneo" : "";
     ctx.fillText(
-      `Mapa 2D do Núcleo (${core.symmetry}, ${core.n_assemblies} elem., ${data.meta.n_ch} canais) — clique para Drill-Down`,
-      ox,
+      `Mapa 2D do Núcleo (${core.symmetry}, ${core.n_assemblies} elem., ${data.meta.n_ch} canais${hetTag}) — clique para Drill-Down`,
+      Math.max(12, ox - 10),
       19
     );
 
@@ -3788,8 +4166,13 @@
       const x0 = ox + gx * cellSize;
       const y0 = oy + gy * cellSize;
       const val = a[field];
-      const t = val !== null && Number.isFinite(val) ? (val - vmin) / (vmax - vmin) : 0;
-      const col = sampleColormap(appState.mapCmap || "turbo", t);
+      const tid = Number(a.assembly_type_id || 0);
+      const col = isCategorical
+        ? HETERO_TYPE_COLORS[tid % HETERO_TYPE_COLORS.length]
+        : sampleColormap(
+            appState.mapCmap || "turbo",
+            val !== null && Number.isFinite(val) ? (val - vmin) / (vmax - vmin) : 0
+          );
 
       ctx.fillStyle = col.css;
       ctx.fillRect(x0 + 1, y0 + 1, cellSize - 2, cellSize - 2);
@@ -3799,17 +4182,21 @@
       ctx.lineWidth = isSel ? 2.6 : 1.0;
       ctx.strokeRect(x0 + 1, y0 + 1, cellSize - 2, cellSize - 2);
 
-      // Marcador de fidelidade / aranha / bloqueio
+      // Marcador de fidelidade / valor / tipo
       const txtCol = luminance(col.r, col.g, col.b) > 145 ? "#0f172a" : "#ffffff";
       ctx.fillStyle = txtCol;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       if (cellSize >= 26) {
         const tag = a.fidelity === "pin_by_pin" ? "PIN" : a.fidelity === "lumped_4ch" ? "4C" : "1C";
-        ctx.font = `700 ${Math.min(11, Math.floor(cellSize * 0.28))}px monospace`;
-        ctx.fillText(tag, x0 + cellSize * 0.5, y0 + cellSize * 0.36);
-        if (val !== null && Number.isFinite(val)) {
-          ctx.font = `600 ${Math.min(10, Math.floor(cellSize * 0.24))}px monospace`;
+        ctx.font = `700 ${Math.min(11, Math.floor(cellSize * 0.25))}px monospace`;
+        ctx.fillText(tag, x0 + cellSize * 0.5, y0 + cellSize * 0.34);
+        if (isCategorical) {
+          const shortType = String(a.assembly_type || "default").slice(0, Math.max(4, Math.floor(cellSize / 7)));
+          ctx.font = `600 ${Math.min(10, Math.floor(cellSize * 0.20))}px monospace`;
+          ctx.fillText(shortType, x0 + cellSize * 0.5, y0 + cellSize * 0.68);
+        } else if (val !== null && Number.isFinite(val)) {
+          ctx.font = `600 ${Math.min(10, Math.floor(cellSize * 0.22))}px monospace`;
           ctx.fillText(Number(val).toFixed(field === "max_void" ? 3 : 1), x0 + cellSize * 0.5, y0 + cellSize * 0.68);
         }
       }
@@ -3824,29 +4211,77 @@
         ctx.lineWidth = 2;
         ctx.strokeRect(x0 + 3, y0 + 3, cellSize - 6, cellSize - 6);
       }
+      if (a.has_axial_blockage) {
+        ctx.save();
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([4, 2]);
+        ctx.strokeRect(x0 + 4, y0 + 4, cellSize - 8, cellSize - 8);
+        ctx.restore();
+        if (cellSize >= 24) {
+          ctx.fillStyle = "#f59e0b";
+          ctx.beginPath();
+          ctx.moveTo(x0 + 4, y0 + 4);
+          ctx.lineTo(x0 + 13, y0 + 4);
+          ctx.lineTo(x0 + 4, y0 + 13);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      if (core.is_heterogeneous && !isCategorical && tid > 0 && cellSize >= 20) {
+        const dotCol = HETERO_TYPE_COLORS[tid % HETERO_TYPE_COLORS.length].css;
+        ctx.fillStyle = dotCol;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(x0 + 7, y0 + cellSize - 7, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       hits.push({ x0, y0, x1: x0 + cellSize, y1: y0 + cellSize, assembly: a });
     }
     appState.coreHitCells = hits;
 
-    // Barra de cores
+    // Legenda categórica (heterogêneo) ou Barra de cores contínua
     const cbX = ox + gridW + 14;
-    const cbW = 14;
-    for (let py = 0; py < Math.floor(gridH); py++) {
-      const frac = 1.0 - py / Math.max(gridH - 1, 1);
-      ctx.fillStyle = sampleColormap(appState.mapCmap || "turbo", frac).css;
-      ctx.fillRect(cbX, oy + py, cbW, 1.5);
+    if (isCategorical) {
+      ctx.font = "700 11px 'Segoe UI', sans-serif";
+      ctx.fillStyle = "#152232";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText("Tipos no Núcleo:", cbX, oy + 8);
+      typeNames.forEach((tName, idx) => {
+        const ly = oy + 28 + idx * 22;
+        const c = HETERO_TYPE_COLORS[idx % HETERO_TYPE_COLORS.length].css;
+        const cnt = core.assembly_type_counts ? core.assembly_type_counts[tName] || 0 : 0;
+        ctx.fillStyle = c;
+        ctx.fillRect(cbX, ly - 6, 12, 12);
+        ctx.strokeStyle = "#1e293b";
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(cbX, ly - 6, 12, 12);
+        ctx.fillStyle = "#334155";
+        ctx.font = "11px monospace";
+        ctx.fillText(`${tName} (${cnt})`, cbX + 17, ly);
+      });
+    } else {
+      const cbW = 14;
+      for (let py = 0; py < Math.floor(gridH); py++) {
+        const frac = 1.0 - py / Math.max(gridH - 1, 1);
+        ctx.fillStyle = sampleColormap(appState.mapCmap || "turbo", frac).css;
+        ctx.fillRect(cbX, oy + py, cbW, 1.5);
+      }
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cbX, oy, cbW, gridH);
+      ctx.fillStyle = "#334155";
+      ctx.font = "11px monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(vmax.toFixed(2), cbX + cbW + 5, oy + 6);
+      ctx.fillText(((vmin + vmax) * 0.5).toFixed(2), cbX + cbW + 5, oy + gridH * 0.5);
+      ctx.fillText(vmin.toFixed(2), cbX + cbW + 5, oy + gridH - 6);
     }
-    ctx.strokeStyle = "#64748b";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(cbX, oy, cbW, gridH);
-    ctx.fillStyle = "#334155";
-    ctx.font = "11px monospace";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(vmax.toFixed(2), cbX + cbW + 5, oy + 6);
-    ctx.fillText(((vmin + vmax) * 0.5).toFixed(2), cbX + cbW + 5, oy + gridH * 0.5);
-    ctx.fillText(vmin.toFixed(2), cbX + cbW + 5, oy + gridH - 6);
   }
 
   function renderCoreDrilldown() {
@@ -3857,8 +4292,12 @@
     const inspEl = $("core-inspector");
     if (!dd || !canvas) return;
 
+    const aType = dd.assembly_type || "default";
     if (titleEl) titleEl.textContent = `Drill-Down: Elemento (${dd.ay}, ${dd.ax})`;
-    if (metaEl) metaEl.textContent = `${dd.fidelity} · ${dd.ny}×${dd.nx} canais`;
+    if (metaEl) {
+      const blkTag = dd.has_axial_blockage ? " · Bloq. axial" : "";
+      metaEl.textContent = `${aType} · ${dd.fidelity} · ${dd.ny}×${dd.nx} canais${blkTag}`;
+    }
 
     const field = appState.coreDrillField || "t_out_c";
     const mat = dd[field];
@@ -3936,12 +4375,17 @@
     if (inspEl && appState.result && appState.result.core) {
       const info = appState.result.core.assemblies.find((a) => a.ay === dd.ay && a.ax === dd.ax);
       if (info) {
+        const blkFlags = [];
+        if (info.has_inlet_blockage) blkFlags.push("bocal entrada");
+        if (info.has_outlet_blockage) blkFlags.push("bocal saída");
+        if (info.has_axial_blockage) blkFlags.push("bloqueio axial localizado");
+        const blkStr = blkFlags.length > 0 ? blkFlags.join(", ") : "nenhum";
         inspEl.innerHTML =
-          `<div><strong>Elemento (${info.ay}, ${info.ax})</strong> · Fidelidade: <code>${info.fidelity}</code></div>` +
-          `<div>Potência: <strong>${info.power_MW.toFixed(2)} MW</strong> · Vazão: <strong>${info.mass_flow_out_kg_s.toFixed(1)} kg/s</strong></div>` +
+          `<div><strong>Elemento (${info.ay}, ${info.ax})</strong> · Tipo: <code>${escapeHtmlText(info.assembly_type || "default")}</code> · <code>${info.fidelity}</code></div>` +
+          `<div>Potência: <strong>${info.power_MW.toFixed(2)} MW</strong> · Vazão: <strong>${info.mass_flow_in_kg_s.toFixed(1)} → ${info.mass_flow_out_kg_s.toFixed(1)} kg/s</strong></div>` +
           `<div>T saída máx/méd: <strong>${info.t_out_max_K.toFixed(2)} / ${info.t_out_avg_K.toFixed(2)} K</strong> · α máx: <strong>${info.max_void.toFixed(4)}</strong></div>` +
           `<div>DNBR mín: <strong>${info.min_dnbr ?? "—"}</strong> · F_ΔH: <strong>${info.f_delta_h_max.toFixed(3)}</strong> · ΔP: <strong>${info.delta_p_kPa.toFixed(2)} kPa</strong></div>` +
-          `<div>T_centro UO₂: <strong>${info.max_t_fuel_centerline_K.toFixed(1)} K</strong> · Aranha RCCA: <strong>${(info.spider_insertion * 100).toFixed(0)}%</strong></div>`;
+          `<div>T_centro UO₂: <strong>${info.max_t_fuel_centerline_K.toFixed(1)} K</strong> · Aranha: <strong>${(info.spider_insertion * 100).toFixed(0)}%</strong> · Bloq.: <strong>${blkStr}</strong></div>`;
       }
     }
   }
@@ -3961,11 +4405,17 @@
       return;
     }
     const a = hit.assembly;
+    const flags = [];
+    if (a.has_axial_blockage) flags.push("Bloq. axial");
+    if (a.has_inlet_blockage) flags.push("Bloq. entrada");
+    if (a.has_outlet_blockage) flags.push("Bloq. saída");
+    const flagLine = flags.length > 0 ? `<br>⚠ <strong>${flags.join(" · ")}</strong>` : "";
     const html =
       `<strong>Elemento (${a.ay}, ${a.ax})</strong> [${a.fidelity}]<br>` +
+      `Tipo: <strong>${escapeHtmlText(a.assembly_type || "default")}</strong><br>` +
       `Potência: <strong>${a.power_MW.toFixed(2)} MW</strong> · Vazão: <strong>${a.mass_flow_out_kg_s.toFixed(1)} kg/s</strong><br>` +
       `T<sub>out,max</sub>: <strong>${a.t_out_max_K.toFixed(2)} K</strong> · DNBR: <strong>${a.min_dnbr ?? "—"}</strong><br>` +
-      `ΔP: <strong>${a.delta_p_kPa.toFixed(2)} kPa</strong> · Aranha: <strong>${(a.spider_insertion * 100).toFixed(0)}%</strong>`;
+      `ΔP: <strong>${a.delta_p_kPa.toFixed(2)} kPa</strong> · Aranha: <strong>${(a.spider_insertion * 100).toFixed(0)}%</strong>${flagLine}`;
     placeTooltip(tt, mx, my, rect.width, rect.height, html);
   }
 

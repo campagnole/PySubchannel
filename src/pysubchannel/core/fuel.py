@@ -514,10 +514,10 @@ def _solve_core_rods_csr_kernel(
     dp: float,
     h_min: float,
     dh_tab: float,
-    r_fuel: float,
-    r_ci: float,
-    r_co: float,
-    h_gap: float,
+    r_fuel_arr: np.ndarray,
+    r_ci_arr: np.ndarray,
+    r_co_arr: np.ndarray,
+    h_gap_arr: np.ndarray,
     n_fuel: int,
     n_clad: int,
     constant_k: bool,
@@ -534,12 +534,16 @@ def _solve_core_rods_csr_kernel(
 ) -> None:
     """Resolve condução radial 1D em topologia CSR arbitrária vareta <-> subcanais."""
     n_rods_tot = rod_ch_ptr.shape[0] - 1
-    two_pi_rco = 2.0 * math.pi * r_co
     n_radial = n_fuel + n_clad
 
     for r in range(n_rods_tot):
         p0 = rod_ch_ptr[r]
         p1 = rod_ch_ptr[r + 1]
+        r_fuel = r_fuel_arr[r]
+        r_ci = r_ci_arr[r]
+        r_co = r_co_arr[r]
+        h_gap = h_gap_arr[r]
+        two_pi_rco = 2.0 * math.pi * r_co
         for n in range(n_z):
             t_bulk = 0.0
             h_conv = 0.0
@@ -630,10 +634,10 @@ def _solve_core_rods_csr_kernel_parallel(
     dp: float,
     h_min: float,
     dh_tab: float,
-    r_fuel: float,
-    r_ci: float,
-    r_co: float,
-    h_gap: float,
+    r_fuel_arr: np.ndarray,
+    r_ci_arr: np.ndarray,
+    r_co_arr: np.ndarray,
+    h_gap_arr: np.ndarray,
     n_fuel: int,
     n_clad: int,
     constant_k: bool,
@@ -650,12 +654,16 @@ def _solve_core_rods_csr_kernel_parallel(
 ) -> None:
     """Versão paralela (prange sobre N_rods) da condução radial 1D em topologia CSR."""
     n_rods_tot = rod_ch_ptr.shape[0] - 1
-    two_pi_rco = 2.0 * math.pi * r_co
     n_radial = n_fuel + n_clad
 
     for r in prange(n_rods_tot):
         p0 = rod_ch_ptr[r]
         p1 = rod_ch_ptr[r + 1]
+        r_fuel = r_fuel_arr[r]
+        r_ci = r_ci_arr[r]
+        r_co = r_co_arr[r]
+        h_gap = h_gap_arr[r]
+        two_pi_rco = 2.0 * math.pi * r_co
         for n in range(n_z):
             t_bulk = 0.0
             h_conv = 0.0
@@ -784,6 +792,10 @@ def solve_core_fuel_rods(
     *,
     is_guide_tube: NDArray[np.bool_] | None = None,
     rod_multiplicity: NDArray[np.float64] | None = None,
+    rod_r_fuel: NDArray[np.float64] | None = None,
+    rod_r_clad_inner: NDArray[np.float64] | None = None,
+    rod_r_clad_outer: NDArray[np.float64] | None = None,
+    rod_h_gap: NDArray[np.float64] | None = None,
     parallel: bool = True,
 ) -> FuelRodState:
     """Resolve condução radial 1D para varetas em topologia SoA arbitrária (núcleo multi-escala)."""
@@ -812,6 +824,41 @@ def solve_core_fuel_rods(
             )
     else:
         mult_arr = np.ones(n_rods_tot, dtype=np.float64)
+
+    r_fuel_arr = (
+        np.ascontiguousarray(rod_r_fuel, dtype=np.float64)
+        if rod_r_fuel is not None
+        else np.full(n_rods_tot, spec.r_fuel, dtype=np.float64)
+    )
+    r_ci_arr = (
+        np.ascontiguousarray(rod_r_clad_inner, dtype=np.float64)
+        if rod_r_clad_inner is not None
+        else np.full(n_rods_tot, spec.r_clad_inner, dtype=np.float64)
+    )
+    r_co_arr = (
+        np.ascontiguousarray(rod_r_clad_outer, dtype=np.float64)
+        if rod_r_clad_outer is not None
+        else np.full(n_rods_tot, spec.r_clad_outer, dtype=np.float64)
+    )
+    h_gap_arr = (
+        np.ascontiguousarray(rod_h_gap, dtype=np.float64)
+        if rod_h_gap is not None
+        else np.full(n_rods_tot, spec.h_gap, dtype=np.float64)
+    )
+    for arr_name, arr_v in (
+        ("rod_r_fuel", r_fuel_arr),
+        ("rod_r_clad_inner", r_ci_arr),
+        ("rod_r_clad_outer", r_co_arr),
+        ("rod_h_gap", h_gap_arr),
+    ):
+        if arr_v.shape != (n_rods_tot,):
+            raise ValueError(
+                f"{arr_name} deve ter shape ({n_rods_tot},), recebido {arr_v.shape}."
+            )
+    if np.any(r_fuel_arr <= 0.0) or np.any(r_ci_arr <= r_fuel_arr) or np.any(r_co_arr <= r_ci_arr):
+        raise ValueError("Raios por vareta devem satisfazer 0 < r_fuel < r_clad_inner < r_clad_outer.")
+    if np.any(h_gap_arr <= 0.0):
+        raise ValueError("rod_h_gap deve ser estritamente positivo (> 0 W/(m^2*K)).")
 
     if np.any(is_gt_bool):
         q_arr[:, is_gt_bool] = 0.0
@@ -857,10 +904,10 @@ def solve_core_fuel_rods(
         fluid.dp,
         fluid.h_min,
         fluid.dh,
-        spec.r_fuel,
-        spec.r_clad_inner,
-        spec.r_clad_outer,
-        spec.h_gap,
+        r_fuel_arr,
+        r_ci_arr,
+        r_co_arr,
+        h_gap_arr,
         spec.n_fuel_rings,
         spec.n_clad_rings,
         spec.constant_k,

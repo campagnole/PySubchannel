@@ -802,6 +802,8 @@ fluid:
         "nuscale",
         "nuscale_smr",
         "npm160",
+        "heterogeneous_mixed",
+        "anomalous_fuel",
         "custom_reactor",
         "psbt_b5",
         "psbt_s1",
