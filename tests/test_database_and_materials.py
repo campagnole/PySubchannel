@@ -341,7 +341,7 @@ solver:
     assert sim2.fuel.clad_material == "fecral"
     assert sim2.spacer_grids.items[0].loss_model == "chun_oh_in"
 
-    res = run_simulation_input(sim)
+    res = run_simulation_input(sim, save_bundle=False)
     assert res.report.converged
     assert res.report.mass_balance_error < 1e-12
     assert res.report.energy_balance_error < 1e-11

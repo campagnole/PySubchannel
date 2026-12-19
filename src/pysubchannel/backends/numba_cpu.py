@@ -2739,6 +2739,17 @@ class NumbaCPUBackend:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, float]:
+        if geom.has_axial_deformation:
+            from pysubchannel.backends.numba_cpu_deformed import solve_steady_state_deformed
+
+            return solve_steady_state_deformed(
+                geom,
+                state,
+                fluid,
+                config,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
         t_solve_start = time.perf_counter()
         n_z = geom.n_z
         n_ch = geom.n_ch
@@ -3642,6 +3653,19 @@ class NumbaCPUBackend:
         cancel_event: threading.Event | None = None,
     ) -> dict[str, float]:
         """Resolve um passo transiente Backward Euler implícito in-place em `state`."""
+        if geom.has_axial_deformation:
+            from pysubchannel.backends.numba_cpu_deformed import solve_transient_step_deformed
+
+            return solve_transient_step_deformed(
+                geom,
+                state,
+                state_old,
+                fluid,
+                config,
+                dt,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
         if dt <= 0.0 or not np.isfinite(dt):
             raise ValueError(f"dt deve ser finito e > 0 s, recebido {dt}.")
         t_solve_start = time.perf_counter()

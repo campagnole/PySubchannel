@@ -397,8 +397,8 @@ def test_heterogeneous_nonconforming_lattice_4x4_next_to_5x5() -> None:
 
 def test_heterogeneous_yaml_round_trip_banana_and_official_example(tmp_path: Path) -> None:
     """Valida preset/exemplo YAML heterogêneo end-to-end, round-trip YAML e diagnósticos 'banana'."""
-    # 1. Execução end-to-end do exemplo oficial `examples/inputs/nucleo_heterogeneo_anomalo.yaml`
-    ex_path = REPO_ROOT / "examples" / "inputs" / "nucleo_heterogeneo_anomalo.yaml"
+    # 1. Execução end-to-end do exemplo oficial `examples/full_core/core_heterogeneous_mixed.yaml`
+    ex_path = REPO_ROOT / "examples" / "full_core" / "core_heterogeneous_mixed.yaml"
     res = run_input_file(ex_path, output_dir=tmp_path / "het_ex_out")
     assert res.core_model is not None
     assert res.core_model.is_heterogeneous
@@ -431,7 +431,7 @@ def test_heterogeneous_yaml_round_trip_banana_and_official_example(tmp_path: Pat
     }
 
     # 2. Round-trip YAML preserva todos os tipos, swelling, bowing, bloqueios axiais e overrides
-    preset_sim = load_input(get_preset_path("core_heterogeneous_mixed"))
+    preset_sim = load_input(get_preset_path("full_core/core_heterogeneous_mixed"))
     rt_path = tmp_path / "het_roundtrip.yaml"
     preset_sim.to_yaml(rt_path)
     reloaded = load_input(rt_path)

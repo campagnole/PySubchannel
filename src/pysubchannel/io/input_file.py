@@ -22,16 +22,17 @@ from pysubchannel.core.builders import get_standard_guide_tube_positions
 from pysubchannel.core.core_map import VALID_FIDELITIES
 from pysubchannel.core.database import KineticsDatabase, MaterialDatabase, SpacerGridDatabase
 from pysubchannel.core.grids import LocalAxialBlockageSpec, SpacerGridSpec
-from pysubchannel.io.presets import (
+from pysubchannel.io.examples_catalog import (
     deep_merge_input_dicts,
     list_db_templates,
-    list_preset_choices_with_files,
-    list_presets,
+    list_example_choices_with_files,
+    list_examples,
     list_template_names_map,
-    load_preset_mapping,
-    read_preset_text,
+    load_base_input_mapping,
+    read_example_text,
     resolve_db_template_path,
-    resolve_preset_path,
+    resolve_example_path,
+    strip_example_flag_from_yaml,
 )
 from pysubchannel.io.schedules import TimeSchedule
 from pysubchannel.io.schema import (
@@ -41,9 +42,18 @@ from pysubchannel.io.schema import (
     CORE_ASSEMBLY_FIELDS,
     CORE_ASSEMBLY_TYPE_FIELDS,
     CORE_GEOMETRY_FIELDS,
+    COUPLING_FIELDS,
+    COUPLING_FMI_FIELDS,
+    COUPLING_GCI_FIELDS,
+    COUPLING_MAPPING_FIELDS,
+    COUPLING_OPENMC_FIELDS,
+    COUPLING_PRECICE_FIELDS,
+    COUPLING_RELAXATION_FIELDS,
+    COUPLING_SERPENT_FIELDS,
     DECAY_HEAT_FIELDS,
     FLUID_FIELDS,
     FUEL_FIELDS,
+    INITIAL_CONDITION_FIELDS,
     KINETICS_FIELDS,
     LIMITS_FIELDS,
     LOCAL_BLOCKAGE_ITEM_FIELDS,
@@ -89,6 +99,17 @@ class CaseMetadata:
     name: str = "pysubchannel_case"
     description: str = ""
     schema_version: int = 1
+    is_example: bool = False
+
+
+@dataclass(frozen=True)
+class InitialConditionInput:
+    """Condição inicial opcional a partir de pasta `*_RES/` ou `checkpoint.npz` (v0.5.3)."""
+
+    enabled: bool = True
+    source: str | None = None
+    allow_axial_interpolation: bool = True
+    reset_time: bool = False
 
 
 @dataclass(frozen=True)
@@ -366,6 +387,48 @@ class OutputsInput:
 
 
 @dataclass(frozen=True)
+class CouplingInput:
+    """Especificação declarativa opcional de acoplamento multifísico (Onda 5, v0.5.0)."""
+
+    mode: str = "none"
+    relaxation_scheme: str = "picard"
+    relaxation_omega: float = 0.5
+    relaxation_omega_min: float = 0.05
+    relaxation_omega_max: float = 1.0
+    robbins_monro_offset: float = 1.0
+    mapping_mode: str = "one_to_one"
+    power_tol: float = 1.0e-12
+    gci_enabled: bool = False
+    gci_mesh_levels: tuple[int, int, int] = (6, 12, 24)
+    gci_safety_factor: float = 1.25
+    gci_mc_coverage_k: float = 2.0
+    openmc_driver: str = "surrogate"
+    openmc_max_iterations: int = 20
+    openmc_tol_power: float = 1.0e-4
+    openmc_tol_t_fuel_k: float = 0.5
+    openmc_tol_rho_kg_m3: float = 0.5
+    openmc_tol_keff_pcm: float = 10.0
+    openmc_use_mc_sigma: bool = False
+    openmc_mc_noise_rel: float = 0.0
+    openmc_working_dir: str | None = None
+    serpent_ifc_file: str | None = None
+    serpent_power_file: str | None = None
+    serpent_res_file: str | None = None
+    serpent_material_name: str = "water"
+    precice_scenario: str = "three_way_openfoam_subchannel_offbeat"
+    precice_config_file: str = "precice-config.xml"
+    precice_participant_name: str = "PySubchannel"
+    precice_cfd_inlet_mode: str = "mass_flow_enthalpy"
+    precice_structural_mode: str = "robin_neumann"
+    precice_time_window_size: float = 0.1
+    precice_max_time: float = 1.0
+    fmi_inlet_bc_type: str = "enthalpy"
+    fmi_model_name: str = "PySubchannelFMU"
+    fmi_step_size: float = 0.1
+    fmi_implicit_coupling: bool = False
+
+
+@dataclass(frozen=True)
 class SimulationInput:
     """Modelo declarativo único e validado de uma simulação PySubchannel (estilo OpenMC)."""
 
@@ -382,6 +445,8 @@ class SimulationInput:
     limits: LimitsInput = field(default_factory=LimitsInput)
     outputs: OutputsInput = field(default_factory=OutputsInput)
     transient: TransientInput | None = None
+    coupling: CouplingInput | None = None
+    initial_condition: InitialConditionInput | None = None
     source_path: Path | None = None
     base_dir: Path | None = None
 
@@ -399,7 +464,7 @@ class SimulationInput:
                     "  • Informe um caminho existente de arquivo `.yaml` / `.yml` / `.json`.",
                     "  • Para criar um modelo pronto, execute: `pysubchannel init bundle -o caso.yaml`",
                 ),
-                example="pysubchannel run examples/inputs/pwr_3x3.yaml",
+                example="pysubchannel run examples/bundles/pwr_3x3.yaml",
             )
             raise InputValidationError([issue], source_name=src)
 
@@ -1291,7 +1356,7 @@ def _load_geometry_preset_section(
     if expected_mode == "core" and key_l == "custom":
         return "custom", None
 
-    resolved = resolve_preset_path(key, base_dir=base_dir)
+    resolved = resolve_example_path(key, base_dir=base_dir)
     if resolved is None:
         valid_names = list((spec.choices or {}).keys())
         issues.append(
@@ -1299,7 +1364,7 @@ def _load_geometry_preset_section(
                 spec,
                 path,
                 raw_preset,
-                f"Preset {raw_preset!r} não encontrado (nem nos arquivos oficiais `io/presets/` nem como arquivo `.yaml`).",
+                f"Arquivo base/exemplo {raw_preset!r} não encontrado (nem em `examples/` nem como caminho `.yaml`).",
                 line_map,
                 suggestion=suggest_closest(key_l, valid_names),
             )
@@ -1307,7 +1372,7 @@ def _load_geometry_preset_section(
         return None, None
 
     try:
-        doc, _ = load_preset_mapping(str(resolved), base_dir=resolved.parent)
+        doc, _ = load_base_input_mapping(str(resolved), base_dir=resolved.parent)
     except (FileNotFoundError, ValueError) as exc:
         issues.append(_make_banana_or_invalid_issue(spec, path, raw_preset, str(exc), line_map))
         return None, None
@@ -4183,22 +4248,22 @@ def _parse_and_validate_input(
             )
             raise InputValidationError(issues, source_name=source_name)
 
-        resolved_top = resolve_preset_path(raw_top_preset, base_dir=base_dir)
+        resolved_top = resolve_example_path(raw_top_preset, base_dir=base_dir)
         if resolved_top is None:
-            valid_top = list(list_preset_choices_with_files().keys())
+            valid_top = list(list_example_choices_with_files().keys())
             issues.append(
                 _make_banana_or_invalid_issue(
                     p_spec,
                     "preset",
                     raw_top_preset,
-                    f"Preset {raw_top_preset!r} não encontrado em `src/pysubchannel/io/presets/` nem como caminho `.yaml`.",
+                    f"Arquivo base/exemplo {raw_top_preset!r} não encontrado em `examples/` nem como caminho `.yaml`.",
                     line_map,
                     suggestion=suggest_closest(raw_top_preset.strip().lower(), valid_top),
                 )
             )
             raise InputValidationError(issues, source_name=source_name)
         try:
-            preset_doc, _ = load_preset_mapping(str(resolved_top), base_dir=resolved_top.parent)
+            preset_doc, _ = load_base_input_mapping(str(resolved_top), base_dir=resolved_top.parent)
         except (FileNotFoundError, ValueError) as exc:
             issues.append(_make_banana_or_invalid_issue(p_spec, "preset", raw_top_preset, str(exc), line_map))
             raise InputValidationError(issues, source_name=source_name) from exc
@@ -4211,10 +4276,12 @@ def _parse_and_validate_input(
         cname = _validate_string(case_sec, "name", CASE_FIELDS["name"], "case.name", line_map, issues, default=default_name)
         cdesc = _validate_string(case_sec, "description", CASE_FIELDS["description"], "case.description", line_map, issues, default="")
         cver = _validate_int(case_sec, "schema_version", CASE_FIELDS["schema_version"], "case.schema_version", line_map, issues, default=1)
+        cex = _validate_bool(case_sec, "is_example", CASE_FIELDS["is_example"], "case.is_example", line_map, issues, default=False)
         case_meta = CaseMetadata(
             name=default_name if not cname else cname,
             description="" if cdesc is None else cdesc,
             schema_version=1 if cver is None else cver,
+            is_example=bool(cex),
         )
     else:
         case_meta = CaseMetadata(name=default_name)
@@ -4289,6 +4356,68 @@ def _parse_and_validate_input(
     limits_in = _parse_limits(data, line_map, issues)
     outputs_in = _parse_outputs(data, line_map, issues)
     transient_in = _parse_transient(data, eff_mode, core_in, line_map, issues, base_dir=base_dir)
+    coupling_in = _parse_coupling(data, line_map, issues)
+
+    ic_in: InitialConditionInput | None = None
+    ic_sec = _extract_section(
+        data,
+        "initial_condition",
+        TOP_LEVEL_SCHEMA["initial_condition"],
+        "initial_condition",
+        line_map,
+        issues,
+    )
+    if ic_sec is not None:
+        ic_en = _validate_bool(
+            ic_sec,
+            "enabled",
+            INITIAL_CONDITION_FIELDS["enabled"],
+            "initial_condition.enabled",
+            line_map,
+            issues,
+            default=True,
+        )
+        ic_src = _validate_string(
+            ic_sec,
+            "source",
+            INITIAL_CONDITION_FIELDS["source"],
+            "initial_condition.source",
+            line_map,
+            issues,
+            default=None,
+        )
+        ic_interp = _validate_bool(
+            ic_sec,
+            "allow_axial_interpolation",
+            INITIAL_CONDITION_FIELDS["allow_axial_interpolation"],
+            "initial_condition.allow_axial_interpolation",
+            line_map,
+            issues,
+            default=True,
+        )
+        ic_reset = _validate_bool(
+            ic_sec,
+            "reset_time",
+            INITIAL_CONDITION_FIELDS["reset_time"],
+            "initial_condition.reset_time",
+            line_map,
+            issues,
+            default=False,
+        )
+        if ic_en and not (ic_src and ic_src.strip()):
+            issues.append(
+                _make_missing_issue(
+                    INITIAL_CONDITION_FIELDS["source"],
+                    "initial_condition.source",
+                    reason="`initial_condition.enabled: true` exige informar `source` (pasta `*_RES` ou `checkpoint.npz`).",
+                )
+            )
+        ic_in = InitialConditionInput(
+            enabled=bool(ic_en),
+            source=ic_src.strip() if ic_src else None,
+            allow_axial_interpolation=bool(ic_interp),
+            reset_time=bool(ic_reset),
+        )
 
     if issues or mode is None or operating_in is None:
         has_missing = any(i.is_missing for i in issues)
@@ -4313,6 +4442,8 @@ def _parse_and_validate_input(
         limits=limits_in,
         outputs=outputs_in,
         transient=transient_in,
+        coupling=coupling_in,
+        initial_condition=ic_in,
         source_path=source_path,
         base_dir=base_dir,
     )
@@ -4353,13 +4484,24 @@ def _bundle_to_dict(b: BundleGeometryInput, *, include_type: bool) -> dict[str, 
 
 
 def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
-    doc: dict[str, Any] = {
-        "case": {
-            "name": sim.case.name,
-            "description": sim.case.description,
-            "schema_version": sim.case.schema_version,
-        }
+    case_d: dict[str, Any] = {
+        "name": sim.case.name,
+        "description": sim.case.description,
+        "schema_version": sim.case.schema_version,
     }
+    if sim.case.is_example:
+        case_d["is_example"] = True
+    doc: dict[str, Any] = {"case": case_d}
+    if sim.initial_condition is not None:
+        ic = sim.initial_condition
+        ic_d: dict[str, Any] = {
+            "enabled": ic.enabled,
+            "allow_axial_interpolation": ic.allow_axial_interpolation,
+            "reset_time": ic.reset_time,
+        }
+        if ic.source is not None:
+            ic_d["source"] = ic.source
+        doc["initial_condition"] = ic_d
 
     if sim.mode == "bundle" and sim.bundle is not None:
         doc["geometry"] = _bundle_to_dict(sim.bundle, include_type=True)
@@ -4556,7 +4698,7 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
                         ft_d["fuel_porosity"] = ft.fuel_porosity
                     if ft.materials_db is not None:
                         ft_d["materials_db"] = ft.materials_db
-                    if ft.r_fuel is not None:
+                    if ft.r_fuel is not None and (ft.rod_type != "heater_tube" or ft.r_fuel > 0.0):
                         ft_d["r_fuel"] = ft.r_fuel
                     if ft.r_clad_inner is not None:
                         ft_d["r_clad_inner"] = ft.r_clad_inner
@@ -4738,7 +4880,7 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         fu_d["fuel_porosity"] = fu.fuel_porosity
     if fu.materials_db is not None:
         fu_d["materials_db"] = fu.materials_db
-    if fu.r_fuel is not None:
+    if fu.r_fuel is not None and (fu.rod_type != "heater_tube" or fu.r_fuel > 0.0):
         fu_d["r_fuel"] = fu.r_fuel
     if fu.r_clad_inner is not None:
         fu_d["r_clad_inner"] = fu.r_clad_inner
@@ -4892,7 +5034,532 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
             tr_d["decay_heat"] = dhd
         doc["transient"] = tr_d
 
+    if sim.coupling is not None:
+        cp = sim.coupling
+        doc["coupling"] = {
+            "mode": cp.mode,
+            "relaxation": {
+                "scheme": cp.relaxation_scheme,
+                "omega": cp.relaxation_omega,
+                "omega_min": cp.relaxation_omega_min,
+                "omega_max": cp.relaxation_omega_max,
+                "robbins_monro_offset": cp.robbins_monro_offset,
+            },
+            "mapping": {
+                "mode": cp.mapping_mode,
+                "power_tol": cp.power_tol,
+            },
+            "uncertainty_gci": {
+                "enabled": cp.gci_enabled,
+                "mesh_levels": list(cp.gci_mesh_levels),
+                "safety_factor": cp.gci_safety_factor,
+                "mc_coverage_k": cp.gci_mc_coverage_k,
+            },
+            "openmc": {
+                "driver": cp.openmc_driver,
+                "max_iterations": cp.openmc_max_iterations,
+                "tol_power": cp.openmc_tol_power,
+                "tol_t_fuel_k": cp.openmc_tol_t_fuel_k,
+                "tol_rho_kg_m3": cp.openmc_tol_rho_kg_m3,
+                "tol_keff_pcm": cp.openmc_tol_keff_pcm,
+                "use_mc_sigma": cp.openmc_use_mc_sigma,
+                "mc_noise_rel": cp.openmc_mc_noise_rel,
+                "working_dir": cp.openmc_working_dir,
+            },
+            "serpent": {
+                "ifc_file": cp.serpent_ifc_file,
+                "power_file": cp.serpent_power_file,
+                "res_file": cp.serpent_res_file,
+                "material_name": cp.serpent_material_name,
+            },
+            "precice": {
+                "scenario": cp.precice_scenario,
+                "config_file": cp.precice_config_file,
+                "participant_name": cp.precice_participant_name,
+                "cfd_inlet_mode": cp.precice_cfd_inlet_mode,
+                "structural_mode": cp.precice_structural_mode,
+                "time_window_size": cp.precice_time_window_size,
+                "max_time": cp.precice_max_time,
+            },
+            "fmi": {
+                "inlet_bc_type": cp.fmi_inlet_bc_type,
+                "model_name": cp.fmi_model_name,
+                "step_size": cp.fmi_step_size,
+                "implicit_coupling": cp.fmi_implicit_coupling,
+            },
+        }
+
     return doc
+
+
+def _parse_coupling(
+    root: Mapping[str, Any],
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> CouplingInput | None:
+    if "coupling" not in root or root["coupling"] is None:
+        return None
+    raw = root["coupling"]
+    if is_banana_token(raw):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA["coupling"],
+                "coupling",
+                raw,
+                "Consulta 'banana' para a seção `coupling`.",
+                line_map,
+            )
+        )
+        return None
+    if not isinstance(raw, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA["coupling"],
+                "coupling",
+                raw,
+                "A seção `coupling` deve ser um mapeamento YAML.",
+                line_map,
+            )
+        )
+        return None
+
+    issues.extend(unknown_keys_issues(raw, COUPLING_FIELDS, "coupling", line_map))
+
+    def _sub(sec_key: str, fields_map: Mapping[str, FieldSpec]) -> Mapping[str, Any]:
+        val = raw.get(sec_key)
+        if val is None:
+            return {}
+        if is_banana_token(val) or not isinstance(val, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    COUPLING_FIELDS[sec_key],
+                    f"coupling.{sec_key}",
+                    val,
+                    f"Consulta 'banana' ou tipo inválido em `coupling.{sec_key}`.",
+                    line_map,
+                )
+            )
+            return {}
+        issues.extend(unknown_keys_issues(val, fields_map, f"coupling.{sec_key}", line_map))
+        return val
+
+    mode = (
+        _validate_enum(
+            raw,
+            "mode",
+            COUPLING_FIELDS["mode"],
+            "coupling.mode",
+            line_map,
+            issues,
+            default="none",
+        )
+        or "none"
+    )
+
+    rel_m = _sub("relaxation", COUPLING_RELAXATION_FIELDS)
+    map_m = _sub("mapping", COUPLING_MAPPING_FIELDS)
+    gci_m = _sub("uncertainty_gci", COUPLING_GCI_FIELDS)
+    omc_m = _sub("openmc", COUPLING_OPENMC_FIELDS)
+    srp_m = _sub("serpent", COUPLING_SERPENT_FIELDS)
+    prc_m = _sub("precice", COUPLING_PRECICE_FIELDS)
+    fmi_m = _sub("fmi", COUPLING_FMI_FIELDS)
+
+    rel_scheme = _validate_enum(
+        rel_m,
+        "scheme",
+        COUPLING_RELAXATION_FIELDS["scheme"],
+        "coupling.relaxation.scheme",
+        line_map,
+        issues,
+        default="picard",
+    )
+    rel_omega = _validate_float(
+        rel_m,
+        "omega",
+        COUPLING_RELAXATION_FIELDS["omega"],
+        "coupling.relaxation.omega",
+        line_map,
+        issues,
+        default=0.5,
+    )
+    rel_omin = _validate_float(
+        rel_m,
+        "omega_min",
+        COUPLING_RELAXATION_FIELDS["omega_min"],
+        "coupling.relaxation.omega_min",
+        line_map,
+        issues,
+        default=0.05,
+    )
+    rel_omax = _validate_float(
+        rel_m,
+        "omega_max",
+        COUPLING_RELAXATION_FIELDS["omega_max"],
+        "coupling.relaxation.omega_max",
+        line_map,
+        issues,
+        default=1.0,
+    )
+    rel_off = _validate_float(
+        rel_m,
+        "robbins_monro_offset",
+        COUPLING_RELAXATION_FIELDS["robbins_monro_offset"],
+        "coupling.relaxation.robbins_monro_offset",
+        line_map,
+        issues,
+        default=1.0,
+    )
+    if rel_omin is not None and rel_omax is not None and rel_omin > rel_omax:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                COUPLING_RELAXATION_FIELDS["omega_max"],
+                "coupling.relaxation.omega_max",
+                rel_omax,
+                f"omega_max ({rel_omax}) deve ser >= omega_min ({rel_omin}).",
+                line_map,
+            )
+        )
+
+    map_mode = _validate_enum(
+        map_m,
+        "mode",
+        COUPLING_MAPPING_FIELDS["mode"],
+        "coupling.mapping.mode",
+        line_map,
+        issues,
+        default="one_to_one",
+    )
+    power_tol = _validate_float(
+        map_m,
+        "power_tol",
+        COUPLING_MAPPING_FIELDS["power_tol"],
+        "coupling.mapping.power_tol",
+        line_map,
+        issues,
+        default=1.0e-12,
+    )
+
+    gci_enabled = _validate_bool(
+        gci_m,
+        "enabled",
+        COUPLING_GCI_FIELDS["enabled"],
+        "coupling.uncertainty_gci.enabled",
+        line_map,
+        issues,
+        default=False,
+    )
+    gci_levels: tuple[int, int, int] = (6, 12, 24)
+    if "mesh_levels" in gci_m:
+        ml_raw = gci_m["mesh_levels"]
+        if (
+            is_banana_token(ml_raw)
+            or not isinstance(ml_raw, Sequence)
+            or isinstance(ml_raw, (str, bytes))
+            or len(ml_raw) != 3
+            or any(isinstance(v, bool) or not isinstance(v, int) or v < 1 for v in ml_raw)
+            or len(set(ml_raw)) != 3
+        ):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    COUPLING_GCI_FIELDS["mesh_levels"],
+                    "coupling.uncertainty_gci.mesh_levels",
+                    ml_raw,
+                    "Informe exatamente 3 inteiros distintos >= 1 (ex.: [6, 12, 24]).",
+                    line_map,
+                )
+            )
+        else:
+            s_lv = sorted(int(v) for v in ml_raw)
+            gci_levels = (s_lv[0], s_lv[1], s_lv[2])
+    gci_fs = _validate_float(
+        gci_m,
+        "safety_factor",
+        COUPLING_GCI_FIELDS["safety_factor"],
+        "coupling.uncertainty_gci.safety_factor",
+        line_map,
+        issues,
+        default=1.25,
+    )
+    gci_k = _validate_float(
+        gci_m,
+        "mc_coverage_k",
+        COUPLING_GCI_FIELDS["mc_coverage_k"],
+        "coupling.uncertainty_gci.mc_coverage_k",
+        line_map,
+        issues,
+        default=2.0,
+    )
+
+    omc_driver = _validate_enum(
+        omc_m,
+        "driver",
+        COUPLING_OPENMC_FIELDS["driver"],
+        "coupling.openmc.driver",
+        line_map,
+        issues,
+        default="surrogate",
+    )
+    omc_max_it = _validate_int(
+        omc_m,
+        "max_iterations",
+        COUPLING_OPENMC_FIELDS["max_iterations"],
+        "coupling.openmc.max_iterations",
+        line_map,
+        issues,
+        default=20,
+    )
+    omc_tol_p = _validate_float(
+        omc_m,
+        "tol_power",
+        COUPLING_OPENMC_FIELDS["tol_power"],
+        "coupling.openmc.tol_power",
+        line_map,
+        issues,
+        default=1.0e-4,
+    )
+    omc_tol_tf = _validate_float(
+        omc_m,
+        "tol_t_fuel_k",
+        COUPLING_OPENMC_FIELDS["tol_t_fuel_k"],
+        "coupling.openmc.tol_t_fuel_k",
+        line_map,
+        issues,
+        default=0.5,
+    )
+    omc_tol_r = _validate_float(
+        omc_m,
+        "tol_rho_kg_m3",
+        COUPLING_OPENMC_FIELDS["tol_rho_kg_m3"],
+        "coupling.openmc.tol_rho_kg_m3",
+        line_map,
+        issues,
+        default=0.5,
+    )
+    omc_tol_k = _validate_float(
+        omc_m,
+        "tol_keff_pcm",
+        COUPLING_OPENMC_FIELDS["tol_keff_pcm"],
+        "coupling.openmc.tol_keff_pcm",
+        line_map,
+        issues,
+        default=10.0,
+    )
+    omc_use_sig = _validate_bool(
+        omc_m,
+        "use_mc_sigma",
+        COUPLING_OPENMC_FIELDS["use_mc_sigma"],
+        "coupling.openmc.use_mc_sigma",
+        line_map,
+        issues,
+        default=False,
+    )
+    omc_noise = _validate_float(
+        omc_m,
+        "mc_noise_rel",
+        COUPLING_OPENMC_FIELDS["mc_noise_rel"],
+        "coupling.openmc.mc_noise_rel",
+        line_map,
+        issues,
+        default=0.0,
+    )
+    omc_wdir = _validate_string(
+        omc_m,
+        "working_dir",
+        COUPLING_OPENMC_FIELDS["working_dir"],
+        "coupling.openmc.working_dir",
+        line_map,
+        issues,
+        default=None,
+    )
+
+    srp_ifc = _validate_string(
+        srp_m,
+        "ifc_file",
+        COUPLING_SERPENT_FIELDS["ifc_file"],
+        "coupling.serpent.ifc_file",
+        line_map,
+        issues,
+        default=None,
+    )
+    srp_pow = _validate_string(
+        srp_m,
+        "power_file",
+        COUPLING_SERPENT_FIELDS["power_file"],
+        "coupling.serpent.power_file",
+        line_map,
+        issues,
+        default=None,
+    )
+    srp_res = _validate_string(
+        srp_m,
+        "res_file",
+        COUPLING_SERPENT_FIELDS["res_file"],
+        "coupling.serpent.res_file",
+        line_map,
+        issues,
+        default=None,
+    )
+    srp_mat = (
+        _validate_string(
+            srp_m,
+            "material_name",
+            COUPLING_SERPENT_FIELDS["material_name"],
+            "coupling.serpent.material_name",
+            line_map,
+            issues,
+            default="water",
+        )
+        or "water"
+    )
+
+    prc_scen = _validate_enum(
+        prc_m,
+        "scenario",
+        COUPLING_PRECICE_FIELDS["scenario"],
+        "coupling.precice.scenario",
+        line_map,
+        issues,
+        default="three_way_openfoam_subchannel_offbeat",
+    )
+    prc_cfg = (
+        _validate_string(
+            prc_m,
+            "config_file",
+            COUPLING_PRECICE_FIELDS["config_file"],
+            "coupling.precice.config_file",
+            line_map,
+            issues,
+            default="precice-config.xml",
+        )
+        or "precice-config.xml"
+    )
+    prc_name = (
+        _validate_string(
+            prc_m,
+            "participant_name",
+            COUPLING_PRECICE_FIELDS["participant_name"],
+            "coupling.precice.participant_name",
+            line_map,
+            issues,
+            default="PySubchannel",
+        )
+        or "PySubchannel"
+    )
+    prc_in = _validate_enum(
+        prc_m,
+        "cfd_inlet_mode",
+        COUPLING_PRECICE_FIELDS["cfd_inlet_mode"],
+        "coupling.precice.cfd_inlet_mode",
+        line_map,
+        issues,
+        default="mass_flow_enthalpy",
+    )
+    prc_st = _validate_enum(
+        prc_m,
+        "structural_mode",
+        COUPLING_PRECICE_FIELDS["structural_mode"],
+        "coupling.precice.structural_mode",
+        line_map,
+        issues,
+        default="robin_neumann",
+    )
+    prc_tw = _validate_float(
+        prc_m,
+        "time_window_size",
+        COUPLING_PRECICE_FIELDS["time_window_size"],
+        "coupling.precice.time_window_size",
+        line_map,
+        issues,
+        default=0.1,
+    )
+    prc_mt = _validate_float(
+        prc_m,
+        "max_time",
+        COUPLING_PRECICE_FIELDS["max_time"],
+        "coupling.precice.max_time",
+        line_map,
+        issues,
+        default=1.0,
+    )
+
+    fmi_bc = _validate_enum(
+        fmi_m,
+        "inlet_bc_type",
+        COUPLING_FMI_FIELDS["inlet_bc_type"],
+        "coupling.fmi.inlet_bc_type",
+        line_map,
+        issues,
+        default="enthalpy",
+    )
+    fmi_name = (
+        _validate_string(
+            fmi_m,
+            "model_name",
+            COUPLING_FMI_FIELDS["model_name"],
+            "coupling.fmi.model_name",
+            line_map,
+            issues,
+            default="PySubchannelFMU",
+        )
+        or "PySubchannelFMU"
+    )
+    fmi_dt = _validate_float(
+        fmi_m,
+        "step_size",
+        COUPLING_FMI_FIELDS["step_size"],
+        "coupling.fmi.step_size",
+        line_map,
+        issues,
+        default=0.1,
+    )
+    fmi_imp = _validate_bool(
+        fmi_m,
+        "implicit_coupling",
+        COUPLING_FMI_FIELDS["implicit_coupling"],
+        "coupling.fmi.implicit_coupling",
+        line_map,
+        issues,
+        default=False,
+    )
+
+    return CouplingInput(
+        mode=mode,
+        relaxation_scheme=rel_scheme or "picard",
+        relaxation_omega=0.5 if rel_omega is None else float(rel_omega),
+        relaxation_omega_min=0.05 if rel_omin is None else float(rel_omin),
+        relaxation_omega_max=1.0 if rel_omax is None else float(rel_omax),
+        robbins_monro_offset=1.0 if rel_off is None else float(rel_off),
+        mapping_mode=map_mode or "one_to_one",
+        power_tol=1.0e-12 if power_tol is None else float(power_tol),
+        gci_enabled=bool(gci_enabled) if gci_enabled is not None else False,
+        gci_mesh_levels=gci_levels,
+        gci_safety_factor=1.25 if gci_fs is None else float(gci_fs),
+        gci_mc_coverage_k=2.0 if gci_k is None else float(gci_k),
+        openmc_driver=omc_driver or "surrogate",
+        openmc_max_iterations=20 if omc_max_it is None else int(omc_max_it),
+        openmc_tol_power=1.0e-4 if omc_tol_p is None else float(omc_tol_p),
+        openmc_tol_t_fuel_k=0.5 if omc_tol_tf is None else float(omc_tol_tf),
+        openmc_tol_rho_kg_m3=0.5 if omc_tol_r is None else float(omc_tol_r),
+        openmc_tol_keff_pcm=10.0 if omc_tol_k is None else float(omc_tol_k),
+        openmc_use_mc_sigma=bool(omc_use_sig) if omc_use_sig is not None else False,
+        openmc_mc_noise_rel=0.0 if omc_noise is None else float(omc_noise),
+        openmc_working_dir=omc_wdir,
+        serpent_ifc_file=srp_ifc,
+        serpent_power_file=srp_pow,
+        serpent_res_file=srp_res,
+        serpent_material_name=srp_mat,
+        precice_scenario=prc_scen or "three_way_openfoam_subchannel_offbeat",
+        precice_config_file=prc_cfg,
+        precice_participant_name=prc_name,
+        precice_cfd_inlet_mode=prc_in or "mass_flow_enthalpy",
+        precice_structural_mode=prc_st or "robin_neumann",
+        precice_time_window_size=0.1 if prc_tw is None else float(prc_tw),
+        precice_max_time=1.0 if prc_mt is None else float(prc_mt),
+        fmi_inlet_bc_type=fmi_bc or "enthalpy",
+        fmi_model_name=fmi_name,
+        fmi_step_size=0.1 if fmi_dt is None else float(fmi_dt),
+        fmi_implicit_coupling=bool(fmi_imp) if fmi_imp is not None else False,
+    )
 
 
 # ==================== PRESETS & TEMPLATES BASEADOS EM ARQUIVOS YAML ====================
@@ -4904,49 +5571,51 @@ def list_templates() -> dict[str, str]:
 
 
 def get_preset_path(name: str) -> Path:
-    """Retorna o caminho físico do arquivo `.yaml` de um preset oficial (suporta 'banana')."""
+    """Retorna o caminho físico do arquivo `.yaml` de um exemplo em `examples/` (suporta 'banana')."""
     if not is_banana_token(name):
-        path = resolve_preset_path(name)
+        path = resolve_example_path(name)
         if path is not None and path.is_file():
             return path
 
     spec = FieldSpec(
-        name="preset",
+        name="example",
         kind="enum",
         summary=(
-            "Preset oficial em `src/pysubchannel/io/presets/` ou template de banco modular "
+            "Arquivo YAML de exemplo em `examples/<tema>/` ou template de banco modular "
             "(`materials_db`, `grids_db`) em `src/pysubchannel/data/templates/`."
         ),
         choices=list_template_names_map(),
-        default="pwr_3x3",
-        example="pysubchannel init grade_detalhada_materiais -o caso.yaml",
+        default="bundles/pwr_3x3",
+        example="pysubchannel init bundles/pwr_3x3 -o caso.yaml",
     )
-    all_keys = list(list_presets().keys())
-    for p in list_presets().values():
-        all_keys.extend(p.aliases)
+    all_keys: list[str] = []
+    for e in list_examples():
+        all_keys.append(e.id)
+        all_keys.append(e.name)
     for t in list_db_templates().values():
         all_keys.append(t.name)
         all_keys.extend(t.aliases)
     issue = _make_banana_or_invalid_issue(
         spec,
-        "preset",
+        "example",
         name,
-        f"Preset/template desconhecido {name!r}.",
+        f"Exemplo/template desconhecido {name!r}.",
         {},
         suggestion=suggest_closest(name.strip().lower(), all_keys),
     )
     raise InputValidationError([issue])
 
 
-def generate_template(template_name: str = "bundle") -> str:
-    """Lê e retorna o texto YAML comentado de um preset oficial ou template de banco (suporta 'banana')."""
+def generate_template(template_name: str = "bundle", *, strip_example_flag: bool = False) -> str:
+    """Lê e retorna o texto YAML comentado de um exemplo em `examples/` ou template de banco."""
     if not is_banana_token(template_name):
         db_path = resolve_db_template_path(template_name)
         if db_path is not None and db_path.is_file():
-            return db_path.read_text(encoding="utf-8")
+            text = db_path.read_text(encoding="utf-8")
+            return strip_example_flag_from_yaml(text, keep_as_example=False) if strip_example_flag else text
     path = get_preset_path(template_name)
-    text, _ = read_preset_text(str(path))
-    return text
+    text, _ = read_example_text(str(path))
+    return strip_example_flag_from_yaml(text, keep_as_example=False) if strip_example_flag else text
 
 
 def load_input(path: str | Path) -> SimulationInput:

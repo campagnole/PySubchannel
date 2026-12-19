@@ -1,0 +1,166 @@
+# PySubchannel v0.5.3 — Exemplo Declarativo de Acoplamento Multifísico
+
+case:
+  is_example: true
+  name: multiphysics_coupling_demo
+  description: Exemplo declarativo autocontido com seção `coupling:` (OpenMC/Serpent,
+    preCICE, FMI, GCI)
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.60 mm
+  rod_diameter: 9.50 mm
+  height: 3.66 m
+  n_z: 24
+  boundary_condition: wall
+  wall_distance: 6.30 mm
+  guide_tube_arrangement: none
+spacer_grids:
+  decay_superposition: max
+  items:
+  - z_center: 0.61 m
+    strap_height: 40 mm
+    grid_type: mv
+    loss_model: direct
+    k_loss: 0.9
+    blockage_ratio: 0.24
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28 deg
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+  - z_center: 1.22 m
+    strap_height: 40 mm
+    grid_type: mv
+    loss_model: direct
+    k_loss: 0.9
+    blockage_ratio: 0.24
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28 deg
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+  - z_center: 1.83 m
+    strap_height: 40 mm
+    grid_type: mv
+    loss_model: direct
+    k_loss: 0.9
+    blockage_ratio: 0.24
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28 deg
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+  - z_center: 2.44 m
+    strap_height: 40 mm
+    grid_type: mv
+    loss_model: direct
+    k_loss: 0.9
+    blockage_ratio: 0.24
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28 deg
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+  - z_center: 3.05 m
+    strap_height: 40 mm
+    grid_type: mv
+    loss_model: direct
+    k_loss: 0.9
+    blockage_ratio: 0.24
+    vane_pattern: checkerboard_swirl
+    vane_angle_deg: 28 deg
+    delta_beta_mv: 0.018
+    decay_length_mix_dh: 12.0
+    decay_length_vane_dh: 8.0
+    tdc: 0.038
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3200.0
+  t_inlet: 296.0 C
+  q_rod_avg: 24.0 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.5
+fluid:
+  source: auto
+fuel:
+  enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
+  r_fuel: 4.095 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  beus_theta_m: 5.0
+  void_drift_model: none
+  chf_model: epri
+  vane_crossflow_mode: momentum
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-07
+  tol_enthalpy: 1.0e-07
+limits:
+  dnbr_min: 1.3
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.7
+  max_velocity: 8.0 m/s
+outputs:
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false
+  print_summary: true
+coupling:
+  mode: openmc
+  relaxation:
+    scheme: aitken
+    omega: 0.5
+    omega_min: 0.1
+    omega_max: 1.0
+  mapping:
+    mode: one_to_one
+    power_tol: 1.0e-12
+  uncertainty_gci:
+    enabled: true
+    mesh_levels:
+    - 6
+    - 12
+    - 24
+    safety_factor: 1.25
+    mc_coverage_k: 2.0
+  openmc:
+    driver: surrogate
+    max_iterations: 20
+    tol_power: 0.0001
+    tol_t_fuel_k: 0.5
+    tol_rho_kg_m3: 0.5
+    tol_keff_pcm: 10.0
+    use_mc_sigma: false
+    mc_noise_rel: 0.0
+  precice:
+    scenario: three_way_openfoam_subchannel_offbeat
+    config_file: precice-config.xml
+    cfd_inlet_mode: mass_flow_enthalpy
+    structural_mode: robin_neumann
+    time_window_size: 0.1 s
+    max_time: 1.0 s
+  fmi:
+    inlet_bc_type: enthalpy
+    model_name: PySubchannelFMU
+    step_size: 0.1 s
+    implicit_coupling: false

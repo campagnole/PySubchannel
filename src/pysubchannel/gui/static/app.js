@@ -153,6 +153,30 @@
     defaultHeteroMapSpec: "",
     yamlCurrentFilename: "caso.yaml",
     yamlLoadedOnce: false,
+    // Estado unificado v0.5.3 (Arquivo / Pasta de Trabalho / NOME_RES / IC)
+    caseMode: "bundle",
+    workdir: "",
+    activeFile: null,
+    activeFilename: null,
+    activeStem: null,
+    activeIsExample: false,
+    activeResultDir: null,
+    recentFiles: [],
+    resultsInWorkdir: [],
+    examplesByTheme: [],
+    selectedExampleTheme: "all",
+    yamlText: "",
+    isDirty: false,
+    resultStatus: "none", // "none" | "loaded" | "saved" | "stale"
+    icEnabled: false,
+    icSource: "",
+    icAllowAxialInterpolation: true,
+    icResetTime: false,
+    unmappedBlocks: [],
+    patchTimer: null,
+    suppressPatch: false,
+    fsModalResolve: null,
+    fsModalState: { currentDir: "", parentDir: null, filter: "yaml", mode: "open_file", selectedPath: null },
   };
 
   const HETERO_TYPE_COLORS = [
@@ -170,8 +194,8 @@
   const $ = (id) => document.getElementById(id);
 
   const form = $("sim-form");
-  const presetSelect = $("preset");
-  const presetDesc = $("preset-desc");
+  const presetSelect = { value: "case" };
+  const presetDesc = { textContent: "" };
   const runBtn = $("run-btn");
   const stopBtn = $("stop-btn");
   const runSpinner = $("run-spinner");
@@ -267,12 +291,12 @@
   const coreHeteroMapArea = $("core_assembly_type_map_spec");
   const coreHeteroSampleBtn = $("core-hetero-load-sample-btn");
 
-  const yamlPresetSelect = $("yaml-preset-select");
-  const yamlLoadPresetBtn = $("yaml-load-preset-btn");
-  const yamlFileInput = $("yaml-file-input");
-  const yamlUploadBtn = $("yaml-upload-btn");
-  const yamlFromGuiBtn = $("yaml-from-gui-btn");
-  const yamlDownloadBtn = $("yaml-download-btn");
+  const yamlPresetSelect = null;
+  const yamlLoadPresetBtn = null;
+  const yamlFileInput = null;
+  const yamlUploadBtn = null;
+  const yamlFromGuiBtn = null;
+  const yamlDownloadBtn = null;
   const yamlValidateBtn = $("yaml-validate-btn");
   const yamlRunBtn = $("yaml-run-btn");
   const yamlEditor = $("yaml-editor");
@@ -281,26 +305,26 @@
   const yamlDiagPill = $("yaml-diag-pill");
   const yamlDiagOutput = $("yaml-diag-output");
 
-  // ==================== INICIALIZAÇÃO ====================
+  // ==================== INICIALIZAÇÃO (v0.5.3 — SEM AUTO-RUN) ====================
   async function init() {
     try {
-      const resp = await fetch("/api/presets");
+      const resp = await fetch("/api/bootstrap");
       const data = await resp.json();
-      appState.presets = data.presets || [];
-      appState.yamlPresets = data.yaml_presets || [];
       appState.databases = data.databases || null;
       appState.defaultHeteroTypesYaml = data.default_heterogeneous_types_yaml || "";
       appState.defaultHeteroMapSpec = data.default_heterogeneous_map_spec || "";
       appState.guideTubeArrangements = data.guide_tube_arrangements || [];
       appState.spacerGridPresets = data.spacer_grid_presets || [];
-      appState.transientPresets = data.transient_presets || [];
+      appState.examplesByTheme = data.examples_by_theme || [];
       appState.optimizationVariables = data.optimization_variables || [];
       appState.dakotaAvailable = Boolean(data.dakota_available);
       appState.coolpropAvailable = Boolean(data.coolprop_available);
       appState.pyamgAvailable = Boolean(data.pyamg_available);
-      $("app-version").textContent = `v${data.version || "0.4.0"}`;
+      appState.resultsInWorkdir = data.results_in_workdir || [];
+      applyWorkspaceState(data.workspace || {});
+      $("app-version").textContent = `v${data.version || "0.5.3"}`;
+
       populateDatabaseControls();
-      populateYamlPresetSelect();
 
       const pyamgOpt = $("core_linear_solver")
         ? $("core_linear_solver").querySelector('option[value="pcg_pyamg"]')
@@ -346,10 +370,13 @@
       }
 
       bindEvents();
+      bindProjectEventsV053();
       initTransientUI();
+      updateProjectBarUI();
+      renderWelcomePanel();
       setMasterMode("subchannel");
-      // Executa simulação inicial automática no módulo Subcanal para mostrar resultados imediatamente
-      await runSimulation();
+      emptyState.classList.remove("hidden");
+      statusLine.textContent = "Abra um arquivo .yaml, explore os Exemplos ou crie um Novo Caso.";
     } catch (err) {
       showError(`Erro ao inicializar a interface: ${err.message}`);
     }
@@ -559,14 +586,16 @@
       });
       const vCoup = $("view-coupling");
       if (vCoup) vCoup.classList.remove("hidden");
+      initCouplingStudio();
+      loadCouplingStatus();
       return;
     }
 
     const vCoup = $("view-coupling");
     if (vCoup) vCoup.classList.add("hidden");
 
-    // Filtra presets e visibilidade das abas/opções de visualização conforme o módulo master
-    populatePresetsForMaster(masterMode);
+    // Atualiza visibilidade de controles de feixe/núcleo conforme o modo do caso atual
+    updateFormVisibility(masterMode === "core" ? "core" : (appState.caseMode === "core" ? "bundle" : appState.caseMode));
 
     pills.forEach((btn) => {
       const scope = btn.dataset.masterScope || "both";
@@ -635,8 +664,7 @@
     const wdInp = $("wall_distance_mm");
     if (!bcSel || !wdInp) return;
     const isSym = bcSel.value === "symmetry";
-    const preset = appState.presets.find((p) => p.id === presetSelect.value);
-    const isBundle = !preset || preset.mode === "bundle";
+    const isBundle = appState.caseMode === "bundle";
     if (isSym) {
       const p = parseFloat($("pitch_mm").value);
       if (Number.isFinite(p) && p > 0) {
@@ -753,8 +781,7 @@
   function updateRadialProfileControls(resetMatrixIfMismatch = false) {
     const rpSel = $("radial_profile");
     if (!rpSel) return;
-    const preset = appState.presets.find((p) => p.id === presetSelect.value);
-    const isBundle = !preset || preset.mode === "bundle";
+    const isBundle = appState.caseMode === "bundle";
     const rp = rpSel.value;
 
     const hotField = $("hot-rod-factor-field");
@@ -1339,7 +1366,7 @@
   }
 
   function bindEvents() {
-    presetSelect.addEventListener("change", () => applyPreset(presetSelect.value));
+    // v0.5.3: sem dropdown de preset hardcoded; arquivos são carregados via Open/Examples
     $("two_phase").addEventListener("change", updateTwoPhaseControls);
     if ($("boundary_condition")) {
       $("boundary_condition").addEventListener("change", updateBoundaryConditionControls);
@@ -1501,7 +1528,7 @@
     }
     if ($("adv-open-yaml-tpl-btn")) {
       $("adv-open-yaml-tpl-btn").addEventListener("click", () =>
-        openTemplateInYamlStudio("grade_detalhada_materiais")
+        openTemplateInYamlStudio("grids_and_materials/grade_anexo_a_materiais_atf")
       );
     }
 
@@ -1515,7 +1542,6 @@
       yamlUploadBtn.addEventListener("click", () => yamlFileInput.click());
       yamlFileInput.addEventListener("change", handleYamlFileUpload);
     }
-    if (yamlFromGuiBtn) yamlFromGuiBtn.addEventListener("click", exportGuiToYaml);
     if (yamlDownloadBtn) yamlDownloadBtn.addEventListener("click", downloadYamlFile);
     if (yamlValidateBtn) yamlValidateBtn.addEventListener("click", validateYamlInEditor);
     if (yamlRunBtn) yamlRunBtn.addEventListener("click", runYamlSimulation);
@@ -1701,15 +1727,10 @@
     }
     if (viewId === "yaml") {
       emptyState.classList.add("hidden");
-      if (!appState.yamlLoadedOnce && yamlEditor && !yamlEditor.value.trim()) {
-        const defaultId = appState.yamlPresets.some((p) => p.id === "core_heterogeneous_mixed")
-          ? "core_heterogeneous_mixed"
-          : (appState.yamlPresets[0] ? appState.yamlPresets[0].id : null);
-        if (defaultId) {
-          if (yamlPresetSelect) yamlPresetSelect.value = defaultId;
-          loadYamlPreset(defaultId);
-        }
+      if (yamlEditor && yamlEditor.value !== appState.yamlText && !appState.isDirty) {
+        yamlEditor.value = appState.yamlText || "";
       }
+      updateYamlMetaBadge();
       return;
     }
     if (viewId === "console") {
@@ -1787,10 +1808,15 @@
 
   // ==================== EXECUÇÃO DA SIMULAÇÃO ====================
   function collectFormPayload() {
-    const preset = appState.presets.find((p) => p.id === presetSelect.value);
-    const mode = preset ? preset.mode : "bundle";
+    const mode = appState.caseMode || (appState.masterMode === "core" ? "core" : "bundle");
     const payload = {
-      preset: presetSelect.value,
+      mode,
+      case_name: $("case_name") ? $("case_name").value.trim() : "",
+      case_description: $("case_description") ? $("case_description").value : "",
+      ic_enabled: Boolean(appState.icEnabled && appState.icSource),
+      ic_source: appState.icSource || "",
+      ic_allow_axial_interpolation: $("ic_allow_axial_interpolation") ? $("ic_allow_axial_interpolation").checked : true,
+      ic_reset_time: $("ic_reset_time") ? $("ic_reset_time").checked : false,
       n_z: parseInt($("n_z").value, 10),
       pressure_mpa: parseFloat($("pressure_mpa").value),
       mass_flux: parseFloat($("mass_flux").value),
@@ -2251,9 +2277,16 @@
           } else {
             const hasWarn = appState.consoleWarnCount > 0;
             setConsoleStatus(hasWarn ? "warn" : "ok", hasWarn ? "Concluído (com avisos)" : "Convergido ✓");
+            const savedTag = data.meta && data.meta.result_dir ? ` · salvo em ${String(data.meta.result_dir).split(/[\\/]/).pop()}` : "";
             statusLine.textContent =
               `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
-              `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+              `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}${savedTag}`;
+          }
+          if (data.meta && data.meta.result_dir) {
+            appState.activeResultDir = data.meta.result_dir;
+            appState.resultStatus = "saved";
+            updateProjectBarUI();
+            refreshWorkdirResults();
           }
           finish();
           return;
@@ -2290,64 +2323,15 @@
 
   async function runSimulation() {
     if (appState.masterMode === "coupling") return;
-    stopAxialPlay();
-    closeSimStream();
-    showError("");
-    vtkLinks.classList.add("hidden");
-    vtkLinks.innerHTML = "";
-
-    let payload;
-    try {
-      payload = collectFormPayload();
-    } catch (err) {
-      showError(err.message);
-      appendConsoleLog("error", `Erro nos parâmetros de entrada: ${err.message}`);
-      setConsoleStatus("error", "Erro de entrada");
-      return;
+    if (!appState.yamlText || !appState.yamlText.trim()) {
+      const created = await createNewCase("bundle");
+      if (!created) return;
+    } else if (appState.patchTimer) {
+      clearTimeout(appState.patchTimer);
+      appState.patchTimer = null;
+      await patchYamlFromSidebarNow();
     }
-
-    const runMaster = appState.masterMode;
-    appState.consoleHistory = [];
-    appState.transientRecords = [];
-    appState.transientFramesCache = {};
-    appState.consoleWarnCount = 0;
-    appState.consoleErrCount = 0;
-    updateConsoleBadge();
-    if (consoleOutput && appState.consoleLogs.length === 0) {
-      consoleOutput.innerHTML = "";
-    }
-    appendConsoleLog("info", `━━━━━━━━ Nova execução (${runMaster === "core" ? "Reator Completo" : "Subcanal"}: ${payload.preset}) ━━━━━━━━`);
-    setSimRunningUI(true);
-    setConsoleStatus("running", "Executando...");
-    if (consoleIterMeta) consoleIterMeta.textContent = "Iterações: iniciando...";
-    statusLine.textContent = "Iniciando solver SIMPLE (Numba)...";
-
-    // Em Reator Completo (execução mais longa), abre o Console em tempo real para acompanhar convergência e botão Parar
-    if (runMaster === "core") {
-      setActiveView("console");
-    } else if (appState.activeView === "console") {
-      renderConsoleConvergenceChart();
-    }
-
-    try {
-      const resp = await fetch("/api/simulate/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const started = await resp.json();
-      if (!resp.ok) {
-        throw new Error(started.error || `Erro HTTP ${resp.status}`);
-      }
-      appState.simJobId = started.job_id;
-      await streamSimulationJob(started.job_id, { autoSwitchMaster: false });
-    } catch (err) {
-      appendConsoleLog("error", err.message);
-      showError(err.message);
-      setConsoleStatus("error", "Erro");
-      statusLine.textContent = "Falha na simulação.";
-      setSimRunningUI(false);
-    }
+    await runYamlSimulation();
   }
 
   async function exportVtk() {
@@ -2661,20 +2645,11 @@
     const steadyBtn = $("regime-steady-btn");
     const transBtn = $("regime-transient-btn");
     const panel = $("transient-panel");
-    const presetSel = $("tr_preset");
     const pkeChk = $("tr_pke_enabled");
     const dhChk = $("tr_dh_enabled");
     const addBtn = $("tr-add-row-btn");
     const targetSel = $("tr_curve_target");
-    if (!steadyBtn || !transBtn || !panel || !presetSel) return;
-
-    presetSel.innerHTML = "";
-    for (const p of appState.transientPresets) {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = p.label;
-      presetSel.appendChild(opt);
-    }
+    if (!steadyBtn || !transBtn || !panel) return;
 
     const setRegime = (enabled) => {
       appState.transientEnabled = Boolean(enabled);
@@ -2682,14 +2657,17 @@
       transBtn.classList.toggle("active", Boolean(enabled));
       panel.classList.toggle("hidden", !enabled);
     };
-    steadyBtn.addEventListener("click", () => setRegime(false));
+    steadyBtn.addEventListener("click", () => {
+      setRegime(false);
+      schedulePatchFromSidebar();
+    });
     transBtn.addEventListener("click", () => {
       setRegime(true);
-      if (!$("tr-curve-tbody").children.length && appState.transientPresets.length) {
-        applyTransientPreset(presetSel.value);
+      if ($("tr-curve-tbody") && !$("tr-curve-tbody").children.length) {
+        replaceTransientCurveRows([[0.0, 1.0], [2.5, 0.7], [5.0, 0.5]]);
       }
+      schedulePatchFromSidebar();
     });
-    presetSel.addEventListener("change", () => applyTransientPreset(presetSel.value));
     if (targetSel) {
       updateTransientCurveHeader(targetSel.value);
       targetSel.addEventListener("change", () => {
@@ -4346,7 +4324,8 @@
       weight: Math.max(0.01, parseFloat(row.querySelector(".opt-obj-weight").value) || 1.0),
     }));
     return {
-      name: `gui_${presetSelect.value}_study`,
+      name: `gui_${appState.activeStem || ($("case_name") && $("case_name").value.trim()) || "case"}_study`,
+      base_yaml: appState.yamlText || "",
       base_request: collectFormPayload(),
       method: optMethodSel.value,
       dakota_method: optDakotaMethodSel.value,
@@ -4953,7 +4932,7 @@
   async function loadYamlPreset(presetId) {
     if (!presetId) return;
     try {
-      const resp = await fetch(`/api/yaml/preset/${encodeURIComponent(presetId)}`);
+      const resp = await fetch(`/api/examples/read?id=${encodeURIComponent(presetId)}`);
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `Erro HTTP ${resp.status}`);
       if (yamlEditor) yamlEditor.value = data.yaml || "";
@@ -4971,40 +4950,6 @@
       setYamlDiagState("idle", "Carregado", "", loadHint);
     } catch (err) {
       setYamlDiagState("error", "Erro ao carregar", "diag-err", err.message);
-    }
-  }
-
-  async function exportGuiToYaml() {
-    let payload;
-    try {
-      payload = collectFormPayload();
-    } catch (err) {
-      setYamlDiagState("error", "Erro na config.", "diag-err", err.message);
-      return;
-    }
-    try {
-      const resp = await fetch("/api/yaml/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || `Erro HTTP ${resp.status}`);
-      if (yamlEditor) yamlEditor.value = data.yaml || "";
-      appState.yamlLoadedOnce = true;
-      appState.yamlCurrentFilename = data.filename || "pysubchannel_case.yaml";
-      if (yamlFilenameBadge) yamlFilenameBadge.textContent = `GUI → ${appState.yamlCurrentFilename}`;
-      updateYamlMetaBadge();
-      setYamlDiagState(
-        "ok",
-        "Gerado da GUI ✓",
-        "diag-ok",
-        `[OK] YAML gerado da configuração atual (${data.mode}: ${data.case_name}).\n` +
-          `Arquivo pronto para executar na GUI, baixar (.yaml) ou rodar na CLI via:\n` +
-          `  python -m pysubchannel run ${appState.yamlCurrentFilename}`
-      );
-    } catch (err) {
-      setYamlDiagState("error", "Falha ao gerar", "diag-err", err.message);
     }
   }
 
@@ -5040,10 +4985,10 @@
 
   async function validateYamlInEditor() {
     if (!yamlEditor) return null;
-    const yamlText = yamlEditor.value || "";
+    const yamlText = (yamlEditor && yamlEditor.value) || appState.yamlText || "";
     setYamlDiagState("running", "Validando...", "", "Executando validador declarativo (modo Banana)...");
     try {
-      const resp = await fetch("/api/yaml/validate", {
+      const resp = await fetch("/api/case/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ yaml: yamlText }),
@@ -5103,10 +5048,10 @@
     statusLine.textContent = "Validando e compilando arquivo YAML...";
 
     try {
-      const resp = await fetch("/api/yaml/start", {
+      const resp = await fetch("/api/case/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ yaml: yamlText }),
+        body: JSON.stringify({ yaml: yamlText, case_file: appState.activeFile }),
       });
       const started = await resp.json();
       if (!resp.ok) {
@@ -5505,6 +5450,1447 @@
     }
   }
 
+  // ------------------------------------------------------------------
+  // Estúdio de Acoplamento Multifísico (v0.5.0)
+  // ------------------------------------------------------------------
+  let couplingStudioReady = false;
+  let couplingStatusLoaded = false;
+
+  function showCpError(msg) {
+    const el = $("cp-error");
+    if (!el) return;
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "";
+    } else {
+      el.classList.remove("hidden");
+      el.textContent = msg;
+    }
+  }
+
+  function setCpTab(tabName) {
+    document.querySelectorAll("[data-cp-tab]").forEach((btn) => {
+      if (btn.classList.contains("seg-btn")) {
+        btn.classList.toggle("active", btn.dataset.cpTab === tabName);
+      }
+    });
+    ["openmc", "precice", "fmi"].forEach((id) => {
+      const pane = $(`cp-pane-${id}`);
+      if (pane) pane.classList.toggle("hidden", id !== tabName);
+    });
+  }
+
+  function renderCpKpis(containerId, items) {
+    const el = $(containerId);
+    if (!el) return;
+    el.innerHTML = items
+      .map(
+        (it) =>
+          `<div class="cp-kpi-card"><span>${it.label}</span><strong>${escapeHtmlText(String(it.value))}</strong></div>`
+      )
+      .join("");
+    el.classList.remove("hidden");
+  }
+
+  function buildCpSvgLine(xs, ys, opts) {
+    const w = 420;
+    const h = 190;
+    const padL = 52;
+    const padR = 16;
+    const padT = 16;
+    const padB = 30;
+    if (!xs || xs.length < 2) {
+      return `<svg class="ts-svg" viewBox="0 0 ${w} ${h}"><text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#64748b">Sem dados suficientes</text></svg>`;
+    }
+    const useLog = Boolean(opts && opts.logY);
+    const procY = ys.map((v) => (useLog ? Math.log10(Math.max(Number(v) || 1e-16, 1e-16)) : Number(v) || 0));
+    const xMin = Math.min(...xs);
+    const xMax = Math.max(...xs);
+    let yMin = Math.min(...procY);
+    let yMax = Math.max(...procY);
+    if (Math.abs(yMax - yMin) < 1e-12) {
+      yMin -= 0.5;
+      yMax += 0.5;
+    }
+    const dx = Math.max(xMax - xMin, 1e-12);
+    const dy = Math.max(yMax - yMin, 1e-12);
+    const sx = (x) => padL + ((x - xMin) / dx) * (w - padL - padR);
+    const sy = (y) => padT + (1 - (y - yMin) / dy) * (h - padT - padB);
+    const pts = xs.map((x, idx) => `${sx(x).toFixed(1)},${sy(procY[idx]).toFixed(1)}`).join(" ");
+    const color = (opts && opts.color) || "#2563eb";
+    const xLbl = (opts && opts.xLabel) || "x";
+    const yLbl = (opts && opts.yLabel) || "y";
+    const fmtY = (v) => (useLog ? `1e${v.toFixed(1)}` : v.toPrecision(4));
+    return `<svg class="ts-svg" viewBox="0 0 ${w} ${h}">
+      <rect x="${padL}" y="${padT}" width="${w - padL - padR}" height="${h - padT - padB}" fill="none" stroke="#cbd5e1" stroke-width="1"/>
+      <polyline fill="none" stroke="${color}" stroke-width="2" points="${pts}"/>
+      <text x="${padL - 6}" y="${padT + 9}" text-anchor="end" font-size="10" fill="#475569">${fmtY(yMax)}</text>
+      <text x="${padL - 6}" y="${h - padB}" text-anchor="end" font-size="10" fill="#475569">${fmtY(yMin)}</text>
+      <text x="${padL}" y="${h - 10}" font-size="10" fill="#475569">${xMin.toFixed(2)}</text>
+      <text x="${w - padR}" y="${h - 10}" text-anchor="end" font-size="10" fill="#475569">${xMax.toFixed(2)}</text>
+      <text x="${(padL + w - padR) / 2}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#334155">${xLbl}</text>
+      <text x="12" y="${(padT + h - padB) / 2}" transform="rotate(-90, 12, ${(padT + h - padB) / 2})" text-anchor="middle" font-size="10" fill="#334155">${yLbl}</text>
+    </svg>`;
+  }
+
+  async function loadCouplingStatus() {
+    if (couplingStatusLoaded) return;
+    try {
+      const resp = await fetch("/api/coupling/status");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const depEl = $("cp-dep-list");
+      if (depEl && data.dependencies) {
+        depEl.innerHTML = Object.entries(data.dependencies)
+          .map(([k, ok]) => {
+            const cls = ok ? "ok" : "missing";
+            const mark = ok ? "✓" : "○";
+            return `<span class="cp-dep-pill ${cls}">${mark} ${escapeHtmlText(k)}</span>`;
+          })
+          .join("");
+      }
+      couplingStatusLoaded = true;
+    } catch (_err) {
+      // Silencioso caso offline
+    }
+  }
+
+  async function runCpOpenmc() {
+    showCpError("");
+    const btn = $("cp-omc-run-btn");
+    if (btn) btn.disabled = true;
+    try {
+      const body = {
+        relaxation_scheme: $("cp-omc-scheme").value,
+        omega: parseFloat($("cp-omc-omega").value) || 0.5,
+        n_z: parseInt($("cp-omc-nz").value, 10) || 12,
+        mc_noise_rel: parseFloat($("cp-omc-noise").value) || 0.0,
+        q_rod_kw_m: parseFloat($("cp-omc-qrod").value) || 20.0,
+        run_gci: Boolean($("cp-omc-gci").checked),
+        gci_levels: [6, 12, 24],
+      };
+      const resp = await fetch("/api/coupling/openmc/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showCpError(data.error || "Falha no acoplamento OpenMC.");
+        return;
+      }
+      renderCpKpis("cp-omc-kpis", [
+        { label: "Status", value: data.converged ? "Convergido" : "Parcial" },
+        { label: "Iterações", value: data.iterations },
+        { label: "k_eff", value: Number(data.k_eff).toFixed(5) },
+        { label: "T_fuel máx [K]", value: Number(data.max_t_fuel_k).toFixed(1) },
+        { label: "Vazio máx", value: Number(data.max_void).toFixed(4) },
+        { label: "Erro potência", value: Number(data.power_conservation_err).toExponential(2) },
+        { label: "Erro massa", value: Number(data.mass_conservation_err).toExponential(2) },
+        { label: "Erro energia", value: Number(data.energy_conservation_err).toExponential(2) },
+      ]);
+      const charts = $("cp-omc-charts");
+      if (charts) charts.classList.remove("hidden");
+      const its = (data.history || []).map((r) => r.iteration);
+      const ress = (data.history || []).map((r) => Math.max(Number(r.residual) || 1e-12, 1e-12));
+      $("cp-omc-svg-res").innerHTML = buildCpSvgLine(its, ress, {
+        logY: true,
+        color: "#2563eb",
+        xLabel: "Iteração",
+        yLabel: "Resíduo rel.",
+      });
+      $("cp-omc-svg-ax").innerHTML = buildCpSvgLine(
+        data.profiles.z_m,
+        data.profiles.q_axial_kw_m,
+        { color: "#dc2626", xLabel: "Altura z [m]", yLabel: "q' [kW/m]" }
+      );
+      const gciWrap = $("cp-omc-gci-wrap");
+      const gciTbl = $("cp-omc-gci-table");
+      if (gciWrap && gciTbl && Array.isArray(data.gci) && data.gci.length > 0) {
+        const hdr = "<thead><tr><th>QoI</th><th>Grossa</th><th>Média</th><th>Fina</th><th>p</th><th>GCI<sub>fina</sub> [%]</th><th>U<sub>total</sub></th><th>Tipo</th></tr></thead>";
+        const rows = data.gci
+          .map(
+            (g) =>
+              `<tr><td>${escapeHtmlText(g.name)}</td><td>${Number(g.phi_coarse).toPrecision(5)}</td><td>${Number(g.phi_mid).toPrecision(5)}</td><td>${Number(g.phi_fine).toPrecision(5)}</td><td>${Number(g.p_order).toFixed(2)}</td><td>${Number(g.gci_fine_pct).toFixed(3)}%</td><td>${Number(g.u_total).toExponential(2)}</td><td>${escapeHtmlText(g.convergence_type)}</td></tr>`
+          )
+          .join("");
+        gciTbl.innerHTML = `${hdr}<tbody>${rows}</tbody>`;
+        gciWrap.classList.remove("hidden");
+      } else if (gciWrap) {
+        gciWrap.classList.add("hidden");
+      }
+    } catch (err) {
+      showCpError(`Erro de rede: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function generateCpPreciceCfg() {
+    showCpError("");
+    try {
+      const body = {
+        scenario: $("cp-prc-scenario").value,
+        time_window_size: parseFloat($("cp-prc-tw").value) || 0.1,
+        max_time: (parseFloat($("cp-prc-tw").value) || 0.1) * 10,
+      };
+      const resp = await fetch("/api/coupling/precice/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showCpError(data.error || "Falha ao gerar precice-config.xml.");
+        return;
+      }
+      $("cp-prc-xml").textContent = data.xml;
+      const dl = $("cp-prc-dl");
+      dl.href = data.download_url;
+      dl.setAttribute("download", data.filename);
+      $("cp-prc-xml-wrap").classList.remove("hidden");
+    } catch (err) {
+      showCpError(`Erro de rede: ${err.message}`);
+    }
+  }
+
+  async function runCpPreciceDemo() {
+    showCpError("");
+    const btn = $("cp-prc-run-btn");
+    if (btn) btn.disabled = true;
+    try {
+      const body = {
+        scenario: $("cp-prc-scenario").value,
+        cfd_inlet_mode: $("cp-prc-inlet").value,
+        structural_mode: $("cp-prc-struct").value,
+        time_window_size: parseFloat($("cp-prc-tw").value) || 0.1,
+        clad_creep_um: parseFloat($("cp-prc-creep").value) || 35.0,
+      };
+      const resp = await fetch("/api/coupling/precice/demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showCpError(data.error || "Falha na demo preCICE.");
+        return;
+      }
+      renderCpKpis("cp-prc-kpis", [
+        { label: "Status", value: data.converged ? "Convergido" : "Parcial" },
+        { label: "Passos / Iters", value: data.iterations },
+        { label: "ΔR_clad máx [μm]", value: Number(data.max_delta_r_um).toFixed(1) },
+        { label: "ΔP mín–máx [kPa]", value: `${(data.delta_p_min_pa * 1e-3).toFixed(1)}–${(data.delta_p_max_pa * 1e-3).toFixed(1)}` },
+        { label: "Erro massa", value: Number(data.mass_conservation_err).toExponential(2) },
+        { label: "Erro energia", value: Number(data.energy_conservation_err).toExponential(2) },
+      ]);
+      const fl = $("cp-prc-fields");
+      if (fl) {
+        const items = (data.exchanged_fields || []).map((f) => `<li>${escapeHtmlText(f)}</li>`).join("");
+        fl.innerHTML = `<h3>Campos trocados no cenário</h3><ul>${items}</ul>`;
+        fl.classList.remove("hidden");
+      }
+    } catch (err) {
+      showCpError(`Erro de rede: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function exportCpFmi() {
+    showCpError("");
+    try {
+      const body = {
+        inlet_bc_type: $("cp-fmi-bc").value,
+        model_name: $("cp-fmi-name").value || "PySubchannelFMU",
+      };
+      const resp = await fetch("/api/coupling/fmi/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showCpError(data.error || "Falha ao exportar .fmu.");
+        return;
+      }
+      $("cp-fmi-xml").textContent = data.model_description_xml;
+      const dl = $("cp-fmi-dl");
+      dl.href = data.download_url;
+      dl.setAttribute("download", data.filename);
+      $("cp-fmi-xml-wrap").classList.remove("hidden");
+    } catch (err) {
+      showCpError(`Erro de rede: ${err.message}`);
+    }
+  }
+
+  async function runCpFmiDemo() {
+    showCpError("");
+    const btn = $("cp-fmi-run-btn");
+    if (btn) btn.disabled = true;
+    try {
+      const body = {
+        inlet_bc_type: $("cp-fmi-bc").value,
+        t_end: parseFloat($("cp-fmi-tend").value) || 4.0,
+        dt: parseFloat($("cp-fmi-dt").value) || 0.5,
+        implicit: Boolean($("cp-fmi-implicit").checked),
+      };
+      const resp = await fetch("/api/coupling/fmi/demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showCpError(data.error || "Falha na co-simulação FMI.");
+        return;
+      }
+      renderCpKpis("cp-fmi-kpis", [
+        { label: "Status", value: data.converged ? "Convergido" : "Parcial" },
+        { label: "Modo", value: data.implicit ? `Implícito (${data.implicit_rollbacks} rb)` : "Explícito" },
+        { label: "Entrada", value: data.inlet_bc_type },
+        { label: "Erro massa máx", value: Number(data.max_mass_err).toExponential(2) },
+        { label: "Erro energia máx", value: Number(data.max_energy_err).toExponential(2) },
+        { label: "Tempo [s]", value: Number(data.elapsed_s).toFixed(2) },
+      ]);
+      const charts = $("cp-fmi-charts");
+      if (charts) charts.classList.remove("hidden");
+      $("cp-fmi-svg-t").innerHTML = buildCpSvgLine(data.times_s, data.series.t_out_k, {
+        color: "#dc2626",
+        xLabel: "t [s]",
+        yLabel: "T_out [K]",
+      });
+      $("cp-fmi-svg-dp").innerHTML = buildCpSvgLine(data.times_s, data.series.delta_p_kpa, {
+        color: "#0284c7",
+        xLabel: "t [s]",
+        yLabel: "ΔP [kPa]",
+      });
+    } catch (err) {
+      showCpError(`Erro de rede: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function initCouplingStudio() {
+    if (couplingStudioReady) return;
+    couplingStudioReady = true;
+    document.querySelectorAll("[data-cp-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => setCpTab(btn.dataset.cpTab));
+    });
+    const omcBtn = $("cp-omc-run-btn");
+    if (omcBtn) omcBtn.addEventListener("click", runCpOpenmc);
+    const prcCfgBtn = $("cp-prc-cfg-btn");
+    if (prcCfgBtn) prcCfgBtn.addEventListener("click", generateCpPreciceCfg);
+    const prcRunBtn = $("cp-prc-run-btn");
+    if (prcRunBtn) prcRunBtn.addEventListener("click", runCpPreciceDemo);
+    const fmiExpBtn = $("cp-fmi-exp-btn");
+    if (fmiExpBtn) fmiExpBtn.addEventListener("click", exportCpFmi);
+    const fmiRunBtn = $("cp-fmi-run-btn");
+    if (fmiRunBtn) fmiRunBtn.addEventListener("click", runCpFmiDemo);
+  }
+
   // Inicia o aplicativo
+
+  // ==================== CONTROLADOR DE PROJETO, ARQUIVOS, EXEMPLOS & IC (v0.5.3) ====================
+  function showToast(message, kind = "") {
+    const bar = $("toast-bar");
+    if (!bar) return;
+    bar.textContent = message;
+    bar.className = `toast-bar ${kind ? "toast-" + kind : ""}`.trim();
+    bar.classList.remove("hidden");
+    window.clearTimeout(bar._hideTimer);
+    bar._hideTimer = window.setTimeout(() => bar.classList.add("hidden"), 3800);
+  }
+
+  function applyWorkspaceState(ws) {
+    if (!ws) return;
+    appState.workdir = ws.workdir || appState.workdir;
+    appState.activeFile = ws.active_file || null;
+    appState.activeFilename = ws.active_filename || null;
+    appState.activeStem = ws.active_stem || null;
+    appState.activeIsExample = Boolean(ws.active_is_example);
+    appState.activeResultDir = ws.active_result_dir || null;
+    appState.recentFiles = ws.recent_files || [];
+    updateProjectBarUI();
+  }
+
+  function updateProjectBarUI() {
+    const wdLbl = $("workdir-label");
+    const wdBtn = $("workdir-btn");
+    if (wdLbl) {
+      const parts = String(appState.workdir || "—").split(/[\\/]/).filter(Boolean);
+      wdLbl.textContent = parts.slice(-2).join("/") || appState.workdir || "—";
+    }
+    if (wdBtn) wdBtn.title = `Pasta de trabalho: ${appState.workdir}`;
+    const welWd = $("welcome-workdir-path");
+    if (welWd) welWd.textContent = appState.workdir || "—";
+
+    const nameLbl = $("case-filename-label");
+    if (nameLbl) {
+      nameLbl.textContent = appState.activeFilename || ($("case_name") && $("case_name").value.trim()) || "Novo caso (não salvo)";
+      nameLbl.title = appState.activeFile || "Ainda não salvo no disco";
+    }
+    if (yamlFilenameBadge) {
+      yamlFilenameBadge.textContent = appState.activeFile || appState.activeFilename || "novo_caso.yaml";
+    }
+    const dirtyDot = $("case-dirty-dot");
+    if (dirtyDot) dirtyDot.classList.toggle("hidden", !appState.isDirty);
+
+    const exBadge = $("case-example-badge");
+    if (exBadge) exBadge.classList.toggle("hidden", !appState.activeIsExample);
+
+    const modeBadge = $("case-mode-badge");
+    if (modeBadge) {
+      if (appState.yamlText && appState.yamlText.trim()) {
+        const modeMap = { bundle: "Feixe", core: "Núcleo", psbt: "PSBT" };
+        modeBadge.textContent = (modeMap[appState.caseMode] || appState.caseMode) + (appState.transientEnabled ? " · Transiente" : "");
+        modeBadge.classList.remove("hidden");
+      } else {
+        modeBadge.classList.add("hidden");
+      }
+    }
+
+    const resBadge = $("result-status-badge");
+    if (resBadge) {
+      const rName = appState.activeResultDir ? String(appState.activeResultDir).split(/[\\/]/).pop() : "NOME_RES";
+      resBadge.className = "pb-badge";
+      if (appState.resultStatus === "loaded") {
+        resBadge.classList.add("pb-badge-res-loaded");
+        resBadge.textContent = `Carregado de ${rName}`;
+      } else if (appState.resultStatus === "saved") {
+        resBadge.classList.add("pb-badge-res-saved");
+        resBadge.textContent = `Salvo em ${rName}`;
+      } else if (appState.resultStatus === "stale") {
+        resBadge.classList.add("pb-badge-res-stale");
+        resBadge.textContent = "Input modificado";
+      } else {
+        resBadge.classList.add("pb-badge-res-none");
+        resBadge.textContent = "Sem resultado";
+      }
+    }
+  }
+
+  function updateICPanelUI(compatInfo = null) {
+    const lbl = $("ic-source-label");
+    const badge = $("ic-compat-badge");
+    const clearBtn = $("btn-ic-clear");
+    if (lbl) {
+      lbl.textContent = appState.icEnabled && appState.icSource ? appState.icSource : "Partida fria (padrão)";
+    }
+    if (clearBtn) clearBtn.disabled = !(appState.icEnabled && appState.icSource);
+    if (badge) {
+      badge.className = "mono-badge";
+      if (!appState.icEnabled || !appState.icSource) {
+        badge.classList.add("ic-badge-none");
+        badge.textContent = "Nenhuma";
+      } else if (compatInfo) {
+        if (compatInfo.status === "exact") {
+          badge.classList.add("ic-badge-exact");
+          badge.textContent = "Exato";
+        } else if (compatInfo.status === "axial_interpolation") {
+          badge.classList.add("ic-badge-interp");
+          badge.textContent = `Interp. ${compatInfo.src_n_z}→${$("n_z") ? $("n_z").value : "?"}`;
+        } else {
+          badge.classList.add("ic-badge-err");
+          badge.textContent = "Incompatível";
+        }
+        badge.title = compatInfo.message || "";
+      } else {
+        badge.classList.add("ic-badge-interp");
+        badge.textContent = "Ativa";
+      }
+    }
+  }
+
+  function applyFormStateFromParsed(parsed) {
+    if (!parsed || !parsed.ok || !parsed.form_state) {
+      appState.unmappedBlocks = [];
+      const ub = $("unmapped-blocks-banner");
+      if (ub) ub.classList.add("hidden");
+      return;
+    }
+    appState.suppressPatch = true;
+    try {
+      const d = parsed.form_state;
+      appState.caseMode = d.mode || "bundle";
+      appState.unmappedBlocks = parsed.unmapped_blocks || [];
+      const ub = $("unmapped-blocks-banner");
+      const ut = $("unmapped-blocks-text");
+      if (ub && ut) {
+        if (appState.unmappedBlocks.length) {
+          ut.textContent = `Blocos avançados preservados: ${appState.unmappedBlocks.join(", ")}`;
+          ub.classList.remove("hidden");
+        } else {
+          ub.classList.add("hidden");
+        }
+      }
+
+      const textIds = [
+        "case_name", "case_description",
+        "core_symmetry", "core_fidelity", "core_boundary_mode", "core_inlet_bc_mode",
+        "core_linear_solver", "core_radial_profile", "core_zoom_assemblies",
+        "inlet_blockage_spec", "outlet_blockage_spec", "spider_insertion_spec",
+        "materials_db_path", "grids_db_path",
+      ];
+      for (const id of textIds) {
+        const el = $(id);
+        if (el && d[id] !== undefined && d[id] !== null) el.value = String(d[id]);
+      }
+
+      const numIds = [
+        "n_rods", "n_z", "pitch_mm", "rod_diameter_mm", "wall_distance_mm", "height_m",
+        "k_grid_mid", "pressure_mpa", "mass_flux", "t_inlet_c", "q_rod_kw_m",
+        "hot_rod_factor", "radial_peaking_factor", "total_power_kw", "beta_mixing", "max_outer_iter",
+        "relax_axial_flow", "relax_crossflow", "relax_pressure", "h_gap",
+        "n_fuel_rings", "n_clad_rings", "beus_theta_m", "void_drift_km",
+        "core_total_power_mw", "core_total_flow_kg_s", "core_bypass_flow_fraction",
+        "lower_nozzle_k", "upper_nozzle_k", "spider_k_seated", "spider_blockage_seated",
+      ];
+      for (const id of numIds) {
+        const el = $(id);
+        if (el && d[id] !== undefined && d[id] !== null) el.value = String(d[id]);
+      }
+
+      if ($("fuel_porosity")) $("fuel_porosity").value = d.fuel_porosity != null ? String(d.fuel_porosity) : "";
+      if ($("guide_tube_diameter_mm")) gtDiameterInput.value = d.guide_tube_diameter_mm != null ? String(d.guide_tube_diameter_mm) : "";
+
+      const selectIds = [
+        "boundary_condition", "radial_profile", "axial_profile", "spacer_grid_preset",
+        "grid_loss_model", "vane_pattern", "vane_crossflow_mode", "decay_superposition",
+        "fluid_source", "void_model", "subcooled_boiling_model", "two_phase_mixing_model",
+        "void_drift_model", "chf_model", "fuel_material", "clad_material", "guide_tube_arrangement",
+      ];
+      for (const id of selectIds) {
+        const el = $(id);
+        if (el && d[id] !== undefined && d[id] !== null) el.value = String(d[id]);
+      }
+      if ($("fluid_source") && !appState.coolpropAvailable) $("fluid_source").value = "analytic";
+      if ($("two_phase")) $("two_phase").value = d.two_phase ? "true" : "false";
+      if ($("subcooled_boiling")) $("subcooled_boiling").checked = Boolean(d.subcooled_boiling);
+      if ($("solve_fuel")) $("solve_fuel").checked = Boolean(d.solve_fuel);
+      if ($("core_bypass_enabled")) $("core_bypass_enabled").checked = Boolean(d.core_bypass_enabled);
+      if (coreHeteroEnabledChk) coreHeteroEnabledChk.checked = Boolean(d.core_heterogeneous_enabled);
+      if (coreHeteroTypesArea) coreHeteroTypesArea.value = d.core_assembly_types_yaml || "";
+      if (coreHeteroMapArea) coreHeteroMapArea.value = d.core_assembly_type_map_spec || "";
+
+      setGuideTubeSetFromList(d.guide_tube_positions || [], parseInt($("n_rods").value, 10) || 3);
+
+      // Condição Inicial (IC)
+      appState.icEnabled = Boolean(d.ic_enabled && d.ic_source);
+      appState.icSource = d.ic_source || "";
+      appState.icAllowAxialInterpolation = d.ic_allow_axial_interpolation !== false;
+      appState.icResetTime = Boolean(d.ic_reset_time);
+      if ($("ic_allow_axial_interpolation")) $("ic_allow_axial_interpolation").checked = appState.icAllowAxialInterpolation;
+      if ($("ic_reset_time")) $("ic_reset_time").checked = appState.icResetTime;
+      updateICPanelUI(null);
+
+      // Transiente
+      appState.transientEnabled = Boolean(d.transient_enabled);
+      if ($("regime-steady-btn")) $("regime-steady-btn").classList.toggle("active", !appState.transientEnabled);
+      if ($("regime-transient-btn")) $("regime-transient-btn").classList.toggle("active", appState.transientEnabled);
+      if ($("transient-panel")) $("transient-panel").classList.toggle("hidden", !appState.transientEnabled);
+
+      updateFormVisibility(d.mode === "core" ? "core" : (d.mode === "psbt" ? "psbt_b5" : "bundle"));
+      updateHeterogeneousControls();
+      updateBoundaryConditionControls();
+      updateRadialProfileControls(true);
+      updatePyamgWarning();
+      renderMaterialAuditCard();
+      renderGridAuditCard();
+      renderPinMapEditor();
+      updateProjectBarUI();
+    } finally {
+      appState.suppressPatch = false;
+    }
+  }
+
+  function schedulePatchFromSidebar() {
+    if (appState.suppressPatch || !appState.yamlText || !appState.yamlText.trim()) return;
+    appState.isDirty = true;
+    if (appState.resultStatus === "loaded" || appState.resultStatus === "saved") {
+      appState.resultStatus = "stale";
+    }
+    updateProjectBarUI();
+    if (appState.patchTimer) clearTimeout(appState.patchTimer);
+    appState.patchTimer = window.setTimeout(patchYamlFromSidebarNow, 260);
+  }
+
+  async function patchYamlFromSidebarNow() {
+    if (!appState.yamlText || !appState.yamlText.trim()) return;
+    let fs;
+    try {
+      fs = collectFormPayload();
+    } catch {
+      return;
+    }
+    try {
+      const resp = await fetch("/api/case/patch-form", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml: appState.yamlText, form_state: fs }),
+      });
+      const data = await resp.json();
+      if (data.yaml) {
+        appState.yamlText = data.yaml;
+        if (yamlEditor && document.activeElement !== yamlEditor) {
+          yamlEditor.value = data.yaml;
+          updateYamlMetaBadge();
+        }
+      }
+      if (!data.ok && data.error) {
+        setYamlDiagState(data.has_banana ? "warn" : "error", "Revisar YAML", data.has_banana ? "diag-banana" : "diag-err", data.error);
+      }
+    } catch {
+      // ignora erro transitório de rede durante digitação
+    }
+  }
+
+  async function syncSidebarFromYamlEditor() {
+    const ytxt = yamlEditor ? yamlEditor.value : appState.yamlText;
+    appState.yamlText = ytxt;
+    const resp = await fetch("/api/case/parse-yaml", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml: ytxt }),
+    });
+    const parsed = await resp.json();
+    if (parsed.ok) {
+      applyFormStateFromParsed(parsed);
+      showToast("Sidebar sincronizada com o editor YAML.", "ok");
+      setYamlDiagState("ok", `Sincronizado (${parsed.mode}) ✓`, "diag-ok", `[OK] Campos da sidebar atualizados a partir do YAML.`);
+    } else {
+      setYamlDiagState(parsed.has_banana ? "warn" : "error", "YAML inválido", parsed.has_banana ? "diag-banana" : "diag-err", parsed.error || "Erro ao interpretar YAML.");
+    }
+    return parsed;
+  }
+
+  async function refreshWorkdirResults() {
+    try {
+      const resp = await fetch("/api/results/list");
+      const data = await resp.json();
+      appState.resultsInWorkdir = data.results || [];
+      renderWelcomePanel();
+      if (!$("results-modal").classList.contains("hidden")) {
+        renderResultsModalList();
+      }
+    } catch {
+      // silencia
+    }
+  }
+
+  function renderWelcomePanel() {
+    const rList = $("welcome-results-list");
+    if (rList) {
+      rList.innerHTML = "";
+      if (!appState.resultsInWorkdir.length) {
+        rList.innerHTML = '<div class="hint-text">Nenhum resultado <code>*_RES</code> encontrado nesta pasta de trabalho ainda.</div>';
+      } else {
+        for (const r of appState.resultsInWorkdir.slice(0, 12)) {
+          const row = document.createElement("div");
+          row.className = "welcome-item";
+          const kp = r.kpis_preview || {};
+          row.innerHTML = `
+            <div class="welcome-item-main">
+              <div class="welcome-item-title">${escapeHtmlText(r.dir_name || r.case_stem)}</div>
+              <div class="welcome-item-sub">${escapeHtmlText(r.mode)} · ${r.n_z}×${r.n_ch} · T<sub>out</sub>=${kp.t_out_max_k ?? "—"} K</div>
+            </div>
+            <div class="welcome-item-btns">
+              <button type="button" class="btn-mini" data-act="load">Abrir</button>
+              <button type="button" class="btn-mini" data-act="ic">Usar IC</button>
+            </div>`;
+          row.querySelector('[data-act="load"]').addEventListener("click", () => loadResultFolderIntoGui(r.result_dir));
+          row.querySelector('[data-act="ic"]').addEventListener("click", () => applyResultAsIC(r.result_dir));
+          rList.appendChild(row);
+        }
+      }
+    }
+    const fList = $("welcome-recent-list");
+    if (fList) {
+      fList.innerHTML = "";
+      if (!appState.recentFiles.length) {
+        fList.innerHTML = '<div class="hint-text">Nenhum arquivo aberto recentemente.</div>';
+      } else {
+        for (const fp of appState.recentFiles.slice(0, 12)) {
+          const row = document.createElement("div");
+          row.className = "welcome-item";
+          const fname = String(fp).split(/[\\/]/).pop();
+          row.innerHTML = `
+            <div class="welcome-item-main">
+              <div class="welcome-item-title" title="${escapeHtmlText(fp)}">${escapeHtmlText(fname)}</div>
+              <div class="welcome-item-sub">${escapeHtmlText(fp)}</div>
+            </div>
+            <div class="welcome-item-btns">
+              <button type="button" class="btn-mini">Abrir</button>
+            </div>`;
+          row.querySelector("button").addEventListener("click", () => openCaseFile(fp));
+          fList.appendChild(row);
+        }
+      }
+    }
+  }
+
+  async function createNewCase(kind = "bundle") {
+    if (appState.isDirty && !window.confirm("Há alterações não salvas no caso atual. Deseja descartá-las e criar um novo caso?")) {
+      return false;
+    }
+    const resp = await fetch("/api/case/new", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      showError(data.error || "Falha ao criar novo caso.");
+      return false;
+    }
+    appState.yamlText = data.yaml;
+    if (yamlEditor) yamlEditor.value = data.yaml;
+    updateYamlMetaBadge();
+    appState.isDirty = false;
+    appState.resultStatus = "none";
+    appState.result = null;
+    applyWorkspaceState(data.workspace);
+    applyFormStateFromParsed(data.parsed);
+    setMasterMode(data.parsed && data.parsed.mode === "core" ? "core" : "subchannel");
+    resetKpiDisplay();
+    emptyState.classList.remove("hidden");
+    showToast(`Novo caso criado (${kind}). Salve antes ou clique em Executar.`, "ok");
+    return true;
+  }
+
+  function applyOpenedCasePayload(data) {
+    appState.yamlText = data.yaml || "";
+    if (yamlEditor) yamlEditor.value = appState.yamlText;
+    updateYamlMetaBadge();
+    appState.isDirty = false;
+    appState.resultStatus = data.result_status || "none";
+    appState.resultsInWorkdir = data.results_in_workdir || appState.resultsInWorkdir;
+    applyWorkspaceState(data.workspace);
+    if (data.imported_from_browser) {
+      appState.activeFilename = data.filename || "caso_importado.yaml";
+      appState.activeStem = data.stem || null;
+      appState.activeIsExample = Boolean(data.is_example);
+    }
+    appState.activeResultDir = data.result_dir || appState.activeResultDir;
+
+    if (data.parsed && data.parsed.ok && data.parsed.kind === "simulation") {
+      applyFormStateFromParsed(data.parsed);
+      const targetMaster = data.parsed.mode === "core" ? "core" : "subchannel";
+      setMasterMode(targetMaster);
+      if (data.result) {
+        appState.result = data.result;
+        appState.resultByMaster[targetMaster] = data.result;
+        appState.transientFramesCache = {};
+        appState.transientRecords = (data.result.transient && data.result.transient.records) || [];
+        onSimulationComplete(data.result, { keepConsoleIfActive: false, keepYamlIfActive: false });
+        showToast(
+          data.result_status === "stale"
+            ? `Resultado carregado de ${data.stem}_RES (atenção: input modificado!).`
+            : `Resultado carregado automaticamente de ${data.stem}_RES.`,
+          data.result_status === "stale" ? "warn" : "ok"
+        );
+      } else {
+        appState.result = null;
+        resetKpiDisplay();
+        emptyState.classList.remove("hidden");
+        const suffix = data.imported_from_browser ? " (importado do navegador — use 'Salvar Como' para gravar no disco)" : "";
+        showToast(`Caso aberto: ${data.filename}${data.is_example ? " (EXEMPLO PROTEGIDO)" : ""}${suffix}`, "ok");
+      }
+      if (appState.icEnabled && appState.icSource) {
+        checkInitialConditionNow(appState.icSource);
+      }
+    } else if (data.parsed && data.parsed.kind !== "simulation") {
+      setActiveView("yaml");
+      setYamlDiagState("ok", `Banco (${data.parsed.kind})`, "diag-ok", `Arquivo de banco YAML carregado: ${data.filename}.`);
+    } else {
+      setActiveView("yaml");
+      setYamlDiagState("warn", "Revisar YAML", "diag-banana", (data.parsed && data.parsed.error) || "YAML com avisos.");
+    }
+    updateProjectBarUI();
+    renderWelcomePanel();
+  }
+
+  async function openCaseFile(filePath) {
+    if (!filePath) return;
+    const resp = await fetch("/api/case/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: filePath }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      showError(data.error || "Falha ao abrir arquivo.");
+      return;
+    }
+    applyOpenedCasePayload(data);
+  }
+
+  async function openCaseFromBrowserFile(file) {
+    if (!file) return;
+    const text = await file.text();
+    const resp = await fetch("/api/case/open-content", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, yaml: text }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      showError(data.error || "Falha ao importar arquivo pelo navegador.");
+      return;
+    }
+    applyOpenedCasePayload(data);
+  }
+
+  async function saveActiveCase() {
+    if (appState.patchTimer) {
+      clearTimeout(appState.patchTimer);
+      appState.patchTimer = null;
+      await patchYamlFromSidebarNow();
+    }
+    const ytxt = yamlEditor && appState.activeView === "yaml" ? yamlEditor.value : appState.yamlText;
+    appState.yamlText = ytxt;
+    if (!ytxt.trim()) {
+      showToast("Nenhum caso aberto para salvar.", "warn");
+      return;
+    }
+    const resp = await fetch("/api/case/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml: ytxt }),
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      appState.isDirty = false;
+      appState.resultStatus = data.result_status || appState.resultStatus;
+      applyWorkspaceState(data.workspace);
+      showToast(`Salvo em ${data.filename}.`, "ok");
+      return;
+    }
+    if (data.requires_save_as) {
+      showToast(data.reason || "Use 'Salvar Como' para gravar uma cópia editável.", "warn");
+      await saveActiveCaseAs();
+    } else {
+      showError(data.error || data.reason || "Falha ao salvar.");
+    }
+  }
+
+  async function saveActiveCaseAs() {
+    if (appState.patchTimer) {
+      clearTimeout(appState.patchTimer);
+      appState.patchTimer = null;
+      await patchYamlFromSidebarNow();
+    }
+    const ytxt = yamlEditor && appState.activeView === "yaml" ? yamlEditor.value : appState.yamlText;
+    appState.yamlText = ytxt;
+    const defName = appState.activeStem
+      ? `${appState.activeStem}_copia.yaml`
+      : `${($("case_name") && $("case_name").value.trim()) || "novo_caso"}.yaml`;
+    const picked = await pickPathWithDialogOrFallback({
+      kind: "save_file",
+      filter: "yaml",
+      initial_dir: appState.workdir,
+      initial_file: defName,
+      title: "Salvar Caso PySubchannel Como...",
+      allowKeepExample: true,
+    });
+    if (!picked || !picked.path) return;
+    const resp = await fetch("/api/case/save-as", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        yaml: ytxt,
+        path: picked.path,
+        keep_as_example: Boolean(picked.keep_as_example),
+      }),
+    });
+    const data = await resp.json();
+    if (!data.ok) {
+      showToast(data.reason || data.error || "Não foi possível salvar neste destino.", "err");
+      return;
+    }
+    appState.yamlText = data.yaml;
+    if (yamlEditor) yamlEditor.value = data.yaml;
+    updateYamlMetaBadge();
+    appState.isDirty = false;
+    appState.resultStatus = data.result_status || "none";
+    appState.resultsInWorkdir = data.results_in_workdir || appState.resultsInWorkdir;
+    applyWorkspaceState(data.workspace);
+    if (data.result) {
+      appState.result = data.result;
+      onSimulationComplete(data.result, { keepConsoleIfActive: false, keepYamlIfActive: true });
+    }
+    showToast(`Nova versão salva: ${data.filename}.`, "ok");
+    renderWelcomePanel();
+  }
+
+  async function chooseWorkdir() {
+    const picked = await pickPathWithDialogOrFallback({
+      kind: "select_dir",
+      filter: "dirs",
+      initial_dir: appState.workdir,
+      title: "Escolher Pasta de Trabalho (NOME_RES)",
+    });
+    if (!picked || !picked.path) return;
+    const resp = await fetch("/api/workspace/workdir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: picked.path }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      showError(data.error || "Falha ao alterar pasta de trabalho.");
+      return;
+    }
+    applyWorkspaceState(data.workspace);
+    appState.resultsInWorkdir = data.results_in_workdir || [];
+    renderWelcomePanel();
+    showToast(`Pasta de trabalho ativa: ${appState.workdir}`, "ok");
+  }
+
+  async function loadResultFolderIntoGui(resDir) {
+    const resp = await fetch("/api/results/load", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ result_dir: resDir }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      showError(data.error || "Falha ao carregar resultado.");
+      return;
+    }
+    if (data.yaml) {
+      appState.yamlText = data.yaml;
+      if (yamlEditor) yamlEditor.value = data.yaml;
+      updateYamlMetaBadge();
+    }
+    if (data.parsed && data.parsed.ok) {
+      applyFormStateFromParsed(data.parsed);
+      setMasterMode(data.parsed.mode === "core" ? "core" : "subchannel");
+    }
+    appState.activeResultDir = data.result_dir;
+    appState.resultStatus = "loaded";
+    appState.isDirty = false;
+    if (data.result) {
+      appState.result = data.result;
+      appState.transientFramesCache = {};
+      appState.transientRecords = (data.result.transient && data.result.transient.records) || [];
+      onSimulationComplete(data.result, { keepConsoleIfActive: false, keepYamlIfActive: false });
+    }
+    $("results-modal").classList.add("hidden");
+    updateProjectBarUI();
+    showToast(`Resultado carregado de ${String(resDir).split(/[\\/]/).pop()}.`, "ok");
+  }
+
+  async function applyResultAsIC(sourcePath) {
+    appState.icEnabled = true;
+    appState.icSource = sourcePath;
+    $("results-modal").classList.add("hidden");
+    updateICPanelUI(null);
+    schedulePatchFromSidebar();
+    await patchYamlFromSidebarNow();
+    await checkInitialConditionNow(sourcePath);
+    showToast(`Condição inicial definida: ${String(sourcePath).split(/[\\/]/).pop()}`, "ok");
+  }
+
+  async function checkInitialConditionNow(sourcePath) {
+    if (!sourcePath || !appState.yamlText) return;
+    try {
+      const resp = await fetch("/api/results/check-ic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: sourcePath, yaml: appState.yamlText }),
+      });
+      const info = await resp.json();
+      updateICPanelUI(info);
+    } catch {
+      updateICPanelUI(null);
+    }
+  }
+
+  // ---- Modal de Exemplos por Tema ----
+  function openExamplesModal() {
+    renderExamplesModal();
+    $("examples-modal").classList.remove("hidden");
+  }
+
+  function renderExamplesModal() {
+    const tabs = $("examples-theme-tabs");
+    const list = $("examples-cards-list");
+    const q = ($("examples-search-input") ? $("examples-search-input").value : "").trim().toLowerCase();
+    if (!tabs || !list) return;
+
+    tabs.innerHTML = "";
+    const mkTab = (key, label) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `ex-theme-btn ${appState.selectedExampleTheme === key ? "active" : ""}`.trim();
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        appState.selectedExampleTheme = key;
+        renderExamplesModal();
+      });
+      tabs.appendChild(b);
+    };
+    mkTab("all", "Todos os temas");
+    for (const grp of appState.examplesByTheme) {
+      mkTab(grp.theme, `${grp.label} (${grp.items.length})`);
+    }
+
+    list.innerHTML = "";
+    for (const grp of appState.examplesByTheme) {
+      if (appState.selectedExampleTheme !== "all" && grp.theme !== appState.selectedExampleTheme) continue;
+      for (const item of grp.items) {
+        const hay = `${item.name} ${item.id} ${item.description} ${grp.label}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        const card = document.createElement("div");
+        card.className = "ex-card";
+        card.innerHTML = `
+          <div>
+            <div class="ex-card-title">${escapeHtmlText(item.name)}</div>
+            <div class="ex-card-path">${escapeHtmlText(item.rel_path)}</div>
+          </div>
+          <div class="ex-card-desc">${escapeHtmlText(item.description)}</div>
+          <div class="ex-card-foot">
+            <span class="mono-badge">${escapeHtmlText(item.mode)}${item.is_transient ? " · transiente" : ""}</span>
+            <button type="button" class="btn-mini">Abrir</button>
+          </div>`;
+        card.querySelector("button").addEventListener("click", async () => {
+          $("examples-modal").classList.add("hidden");
+          await openCaseFile(item.path);
+        });
+        list.appendChild(card);
+      }
+    }
+    if (!list.children.length) {
+      list.innerHTML = '<div class="hint-text">Nenhum exemplo encontrado para o filtro atual.</div>';
+    }
+  }
+
+  // ---- Modal de Resultados & IC ----
+  function openResultsModal() {
+    if ($("results-modal-workdir")) $("results-modal-workdir").textContent = appState.workdir;
+    renderResultsModalList();
+    $("results-modal").classList.remove("hidden");
+  }
+
+  function renderResultsModalList() {
+    const list = $("results-modal-list");
+    if (!list) return;
+    list.innerHTML = "";
+    if (!appState.resultsInWorkdir.length) {
+      list.innerHTML = '<div class="hint-text">Nenhuma pasta <code>*_RES</code> encontrada na pasta de trabalho ativa.</div>';
+      return;
+    }
+    for (const r of appState.resultsInWorkdir) {
+      const kp = r.kpis_preview || {};
+      const row = document.createElement("div");
+      row.className = "res-row-card";
+      row.innerHTML = `
+        <div>
+          <div class="res-row-title">${escapeHtmlText(r.dir_name)}</div>
+          <div class="res-row-meta">
+            Modo: <strong>${escapeHtmlText(r.mode)}</strong>${r.is_transient ? " (transiente)" : ""} ·
+            Malha: ${r.n_z}×${r.n_ch} (gaps=${r.n_gap}) ·
+            T<sub>out</sub>=${kp.t_out_max_k ?? "—"} K · α=${kp.alpha_max ?? "—"} ·
+            DNBR=${kp.min_dnbr ?? "—"} · ${r.converged ? "Convergido" : "Não convergido"}
+          </div>
+        </div>
+        <div class="res-row-actions">
+          <button type="button" class="btn-secondary" data-act="load">Carregar Resultado</button>
+          <button type="button" class="btn-mini" data-act="ic">Usar como IC</button>
+        </div>`;
+      row.querySelector('[data-act="load"]').addEventListener("click", () => loadResultFolderIntoGui(r.result_dir));
+      row.querySelector('[data-act="ic"]').addEventListener("click", () => applyResultAsIC(r.result_dir));
+      list.appendChild(row);
+    }
+  }
+
+  // ---- Navegador Web Leve (/api/fs/list) + Upload Nativo do Navegador ----
+  async function pickPathWithDialogOrFallback(opts) {
+    return openWebFsModal(opts);
+  }
+
+  function openWebFsModal({ kind, filter = "yaml", initial_dir = null, initial_file = null, title = null, allowKeepExample = false }) {
+    const modal = $("fs-browser-modal");
+    $("fs-modal-title").textContent = title || "Selecionar";
+    $("fs-save-row").classList.toggle("hidden", kind !== "save_file");
+    $("fs-keep-example-wrap").classList.toggle("hidden", !allowKeepExample);
+    $("fs-keep-example-chk").checked = false;
+    $("fs-filename-input").value = initial_file || "novo_caso.yaml";
+    if ($("fs-browser-upload-btn")) $("fs-browser-upload-btn").classList.toggle("hidden", kind !== "open_file");
+    if ($("fs-mkdir-btn")) $("fs-mkdir-btn").classList.toggle("hidden", !(kind === "select_dir" || kind === "save_file"));
+    if ($("fs-filter-input")) $("fs-filter-input").value = "";
+
+    appState.fsModalState = {
+      currentDir: initial_dir || appState.workdir,
+      parentDir: null,
+      filter: kind === "select_dir" ? "dirs" : filter,
+      mode: kind,
+      selectedPath: null,
+      dirs: [],
+      files: [],
+      error: null,
+    };
+    modal.classList.remove("hidden");
+    loadWebFsDirectory(appState.fsModalState.currentDir);
+    if (kind === "save_file" && $("fs-filename-input")) {
+      $("fs-filename-input").focus();
+    } else if ($("fs-filter-input")) {
+      $("fs-filter-input").focus();
+    }
+
+    return new Promise((resolve) => {
+      appState.fsModalResolve = resolve;
+    });
+  }
+
+  function renderWebFsItems() {
+    const st = appState.fsModalState;
+    const box = $("fs-list");
+    if (!box) return;
+    box.innerHTML = "";
+    const term = ($("fs-filter-input") ? $("fs-filter-input").value : "").trim().toLowerCase();
+
+    if (st.error) {
+      const errEl = document.createElement("div");
+      errEl.className = "fs-empty-msg";
+      errEl.textContent = st.error;
+      box.appendChild(errEl);
+      return;
+    }
+
+    const dirs = (st.dirs || []).filter((d) => !term || d.name.toLowerCase().includes(term));
+    const files = (st.files || []).filter((f) => !term || f.name.toLowerCase().includes(term));
+
+    if (!dirs.length && !files.length) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "fs-empty-msg";
+      emptyEl.textContent = term ? "Nenhum item corresponde ao filtro." : "Pasta vazia.";
+      box.appendChild(emptyEl);
+      return;
+    }
+
+    for (const d of dirs) {
+      const el = document.createElement("div");
+      el.className = "fs-item";
+      if (st.selectedPath === d.path) el.classList.add("selected");
+      el.innerHTML = `<span>${d.is_result_dir ? "📊" : "📁"} ${escapeHtmlText(d.name)}</span>${d.is_result_dir ? '<span class="mono-badge">RES</span>' : ""}`;
+      el.addEventListener("click", () => {
+        box.querySelectorAll(".fs-item.selected").forEach((x) => x.classList.remove("selected"));
+        el.classList.add("selected");
+        st.selectedPath = d.path;
+      });
+      el.addEventListener("dblclick", () => loadWebFsDirectory(d.path));
+      box.appendChild(el);
+    }
+    for (const f of files) {
+      const el = document.createElement("div");
+      el.className = "fs-item";
+      if (st.selectedPath === f.path) el.classList.add("selected");
+      el.innerHTML = `<span>📄 ${escapeHtmlText(f.name)}</span><span class="hint-text">${Math.max(1, Math.round(f.size_bytes / 1024))} KB</span>`;
+      el.addEventListener("click", () => {
+        box.querySelectorAll(".fs-item.selected").forEach((x) => x.classList.remove("selected"));
+        el.classList.add("selected");
+        st.selectedPath = f.path;
+        if (st.mode === "save_file") $("fs-filename-input").value = f.name;
+      });
+      el.addEventListener("dblclick", () => {
+        if (st.mode === "open_file") {
+          finishWebFsModal({ path: f.path, keep_as_example: false });
+        }
+      });
+      box.appendChild(el);
+    }
+  }
+
+  async function loadWebFsDirectory(dirPath) {
+    const st = appState.fsModalState;
+    const resp = await fetch(`/api/fs/list?path=${encodeURIComponent(dirPath || "")}&filter=${encodeURIComponent(st.filter)}`);
+    const data = await resp.json();
+    st.currentDir = data.current_dir || dirPath;
+    st.parentDir = data.parent_dir || null;
+    st.selectedPath = null;
+    st.dirs = data.dirs || [];
+    st.files = data.files || [];
+    st.error = data.error || null;
+    $("fs-path-input").value = st.currentDir;
+
+    const scBox = $("fs-shortcuts");
+    if (scBox) {
+      scBox.innerHTML = "";
+      for (const sc of data.shortcuts || []) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "fs-shortcut-btn";
+        b.textContent = sc.label;
+        b.title = sc.path;
+        b.addEventListener("click", () => loadWebFsDirectory(sc.path));
+        scBox.appendChild(b);
+      }
+    }
+
+    const drvSel = $("fs-drives-sel");
+    if (data.drives && data.drives.length) {
+      drvSel.classList.remove("hidden");
+      drvSel.innerHTML = "";
+      for (const drv of data.drives) {
+        const opt = document.createElement("option");
+        opt.value = drv;
+        opt.textContent = drv;
+        if (st.currentDir && st.currentDir.toUpperCase().startsWith(drv.toUpperCase())) opt.selected = true;
+        drvSel.appendChild(opt);
+      }
+    } else {
+      drvSel.classList.add("hidden");
+    }
+
+    renderWebFsItems();
+  }
+
+  function finishWebFsModal(result) {
+    $("fs-browser-modal").classList.add("hidden");
+    const fn = appState.fsModalResolve;
+    appState.fsModalResolve = null;
+    if (fn) fn(result);
+  }
+
+  function bindProjectEventsV053() {
+    // Fechar modais
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.closeModal;
+        if (id && $(id)) $(id).classList.add("hidden");
+      });
+    });
+
+    // Menu Novo ▾
+    const newBtn = $("btn-new-case");
+    const newMenu = $("new-case-menu");
+    if (newBtn && newMenu) {
+      newBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        newMenu.classList.toggle("hidden");
+      });
+      newMenu.querySelectorAll("[data-new-kind]").forEach((item) => {
+        item.addEventListener("click", () => {
+          newMenu.classList.add("hidden");
+          createNewCase(item.dataset.newKind);
+        });
+      });
+      document.addEventListener("click", () => newMenu.classList.add("hidden"));
+    }
+
+    // Botões barra superior & tela inicial
+    if ($("workdir-btn")) $("workdir-btn").addEventListener("click", chooseWorkdir);
+    if ($("welcome-workdir-btn")) $("welcome-workdir-btn").addEventListener("click", chooseWorkdir);
+    const doOpen = async () => {
+      const picked = await pickPathWithDialogOrFallback({ kind: "open_file", filter: "yaml", initial_dir: appState.workdir, title: "Abrir Caso YAML" });
+      if (picked && picked.path) await openCaseFile(picked.path);
+    };
+    if ($("btn-open-case")) $("btn-open-case").addEventListener("click", doOpen);
+    if ($("welcome-open-btn")) $("welcome-open-btn").addEventListener("click", doOpen);
+    if ($("yaml-open-btn")) $("yaml-open-btn").addEventListener("click", doOpen);
+    if ($("btn-browse-examples")) $("btn-browse-examples").addEventListener("click", openExamplesModal);
+    if ($("welcome-examples-btn")) $("welcome-examples-btn").addEventListener("click", openExamplesModal);
+    if ($("yaml-examples-btn")) $("yaml-examples-btn").addEventListener("click", openExamplesModal);
+    if ($("welcome-new-btn")) $("welcome-new-btn").addEventListener("click", () => createNewCase("bundle"));
+    if ($("btn-save-case")) $("btn-save-case").addEventListener("click", saveActiveCase);
+    if ($("yaml-save-btn")) $("yaml-save-btn").addEventListener("click", saveActiveCase);
+    if ($("btn-save-as-case")) $("btn-save-as-case").addEventListener("click", saveActiveCaseAs);
+    if ($("yaml-save-as-btn")) $("yaml-save-as-btn").addEventListener("click", saveActiveCaseAs);
+    if ($("yaml-sync-btn")) $("yaml-sync-btn").addEventListener("click", syncSidebarFromYamlEditor);
+    if ($("btn-results-drawer")) $("btn-results-drawer").addEventListener("click", openResultsModal);
+    if ($("results-refresh-btn")) $("results-refresh-btn").addEventListener("click", refreshWorkdirResults);
+    if ($("results-pick-external-btn")) {
+      $("results-pick-external-btn").addEventListener("click", async () => {
+        const picked = await pickPathWithDialogOrFallback({ kind: "select_dir", filter: "dirs", initial_dir: appState.workdir, title: "Selecionar Pasta *_RES" });
+        if (picked && picked.path) await applyResultAsIC(picked.path);
+      });
+    }
+    if ($("btn-ic-pick")) {
+      $("btn-ic-pick").addEventListener("click", openResultsModal);
+    }
+    if ($("btn-ic-clear")) {
+      $("btn-ic-clear").addEventListener("click", () => {
+        appState.icEnabled = false;
+        appState.icSource = "";
+        updateICPanelUI(null);
+        schedulePatchFromSidebar();
+      });
+    }
+    if ($("ic_allow_axial_interpolation")) {
+      $("ic_allow_axial_interpolation").addEventListener("change", () => {
+        appState.icAllowAxialInterpolation = $("ic_allow_axial_interpolation").checked;
+        schedulePatchFromSidebar();
+      });
+    }
+    if ($("ic_reset_time")) {
+      $("ic_reset_time").addEventListener("change", () => {
+        appState.icResetTime = $("ic_reset_time").checked;
+        schedulePatchFromSidebar();
+      });
+    }
+    if ($("unmapped-open-yaml-btn")) {
+      $("unmapped-open-yaml-btn").addEventListener("click", () => setActiveView("yaml"));
+    }
+    if ($("examples-search-input")) {
+      $("examples-search-input").addEventListener("input", renderExamplesModal);
+    }
+
+    // Navegador de arquivos web leve (/api/fs/list, /api/fs/mkdir) + Upload nativo do navegador
+    if ($("fs-cancel-x")) $("fs-cancel-x").addEventListener("click", () => finishWebFsModal(null));
+    if ($("fs-cancel-btn")) $("fs-cancel-btn").addEventListener("click", () => finishWebFsModal(null));
+    if ($("fs-up-btn")) $("fs-up-btn").addEventListener("click", () => {
+      if (appState.fsModalState.parentDir) loadWebFsDirectory(appState.fsModalState.parentDir);
+    });
+    if ($("fs-go-btn")) $("fs-go-btn").addEventListener("click", () => loadWebFsDirectory($("fs-path-input").value));
+    if ($("fs-path-input")) {
+      $("fs-path-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          loadWebFsDirectory($("fs-path-input").value);
+        }
+      });
+    }
+    if ($("fs-filename-input")) {
+      $("fs-filename-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          if ($("fs-confirm-btn")) $("fs-confirm-btn").click();
+        }
+      });
+    }
+    if ($("fs-filter-input")) {
+      $("fs-filter-input").addEventListener("input", renderWebFsItems);
+    }
+    if ($("fs-mkdir-btn")) {
+      $("fs-mkdir-btn").addEventListener("click", async () => {
+        const st = appState.fsModalState;
+        const name = window.prompt("Nome da nova pasta:");
+        if (!name || !name.trim()) return;
+        const resp = await fetch("/api/fs/mkdir", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ parent: st.currentDir, name: name.trim(), filter: st.filter }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          showToast(data.error || "Não foi possível criar a pasta.", "err");
+          return;
+        }
+        await loadWebFsDirectory(data.path);
+        showToast(`Pasta criada: ${name.trim()}`, "ok");
+      });
+    }
+    if ($("fs-browser-upload-btn") && $("browser-case-file-input")) {
+      $("fs-browser-upload-btn").addEventListener("click", () => {
+        $("browser-case-file-input").value = "";
+        $("browser-case-file-input").click();
+      });
+      $("browser-case-file-input").addEventListener("change", async (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        finishWebFsModal(null);
+        await openCaseFromBrowserFile(file);
+      });
+    }
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && $("fs-browser-modal") && !$("fs-browser-modal").classList.contains("hidden")) {
+        finishWebFsModal(null);
+      }
+    });
+    if ($("fs-drives-sel")) $("fs-drives-sel").addEventListener("change", () => loadWebFsDirectory($("fs-drives-sel").value));
+    if ($("fs-confirm-btn")) $("fs-confirm-btn").addEventListener("click", () => {
+      const st = appState.fsModalState;
+      if (st.mode === "save_file") {
+        const fname = ($("fs-filename-input").value || "novo_caso.yaml").trim();
+        const sep = st.currentDir.includes("\\") ? "\\" : "/";
+        const full = st.currentDir.endsWith(sep) ? `${st.currentDir}${fname}` : `${st.currentDir}${sep}${fname}`;
+        finishWebFsModal({ path: full, keep_as_example: Boolean($("fs-keep-example-chk").checked) });
+      } else if (st.mode === "select_dir") {
+        finishWebFsModal({ path: st.selectedPath || st.currentDir, keep_as_example: false });
+      } else {
+        finishWebFsModal(st.selectedPath ? { path: st.selectedPath, keep_as_example: false } : null);
+      }
+    });
+
+    // Drag-and-drop global de arquivos .yaml/.yml/.json
+    let dragDepth = 0;
+    const dropOverlay = $("drop-overlay");
+    const isFileDrag = (ev) => Boolean(ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files"));
+    window.addEventListener("dragenter", (ev) => {
+      if (!isFileDrag(ev)) return;
+      ev.preventDefault();
+      dragDepth += 1;
+      if (dropOverlay) dropOverlay.classList.remove("hidden");
+    });
+    window.addEventListener("dragover", (ev) => {
+      if (!isFileDrag(ev)) return;
+      ev.preventDefault();
+    });
+    window.addEventListener("dragleave", (ev) => {
+      if (!isFileDrag(ev)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && dropOverlay) dropOverlay.classList.add("hidden");
+    });
+    window.addEventListener("drop", async (ev) => {
+      if (!isFileDrag(ev)) return;
+      ev.preventDefault();
+      dragDepth = 0;
+      if (dropOverlay) dropOverlay.classList.add("hidden");
+      const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (!file) return;
+      const lower = file.name.toLowerCase();
+      if (!lower.endsWith(".yaml") && !lower.endsWith(".yml") && !lower.endsWith(".json")) {
+        showToast("Solte um arquivo .yaml, .yml ou .json.", "warn");
+        return;
+      }
+      await openCaseFromBrowserFile(file);
+    });
+
+    // Sincronização automática sidebar -> YAML
+    if (form) {
+      form.addEventListener("change", (ev) => {
+        if (ev.target && ev.target.closest("#ic-panel")) return;
+        schedulePatchFromSidebar();
+      });
+    }
+    if (yamlEditor) {
+      yamlEditor.addEventListener("input", () => {
+        appState.yamlText = yamlEditor.value;
+        appState.isDirty = true;
+        if (appState.resultStatus === "loaded" || appState.resultStatus === "saved") {
+          appState.resultStatus = "stale";
+        }
+        updateProjectBarUI();
+      });
+    }
+
+    // Atalhos clássicos de teclado (Ctrl+O, Ctrl+S, Ctrl+Shift+S)
+    window.addEventListener("keydown", (ev) => {
+      if (!(ev.ctrlKey || ev.metaKey)) return;
+      const k = ev.key.toLowerCase();
+      if (k === "o") {
+        ev.preventDefault();
+        doOpen();
+      } else if (k === "s" && ev.shiftKey) {
+        ev.preventDefault();
+        saveActiveCaseAs();
+      } else if (k === "s") {
+        ev.preventDefault();
+        saveActiveCase();
+      }
+    });
+
+    // Alerta antes de fechar com alterações não salvas
+    window.addEventListener("beforeunload", (ev) => {
+      if (appState.isDirty) {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
+    });
+  }
+
   init();
 })();

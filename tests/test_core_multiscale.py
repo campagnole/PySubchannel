@@ -26,7 +26,8 @@ from pysubchannel.core.core_map import (
 from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.properties import build_analytic_pwr_table
 from pysubchannel.gui.server import create_server
-from pysubchannel.gui.service import SimulationRequest, SimulationService
+from pysubchannel.gui.service import SimulationService
+from pysubchannel.io.examples_catalog import resolve_example_path
 from pysubchannel.io.vtk_export import export_core_vtu
 from pysubchannel.session import SubchannelSession
 
@@ -643,22 +644,32 @@ def test_core_linear_solver_pyamg_and_direct_guard() -> None:
 
 
 def test_gui_core_presets_nozzles_drilldown_and_vtk(tmp_path: Path) -> None:
-    """Valida presets de núcleo, bocais/bloqueios/aranha, drill-down HTTP e VTK binário na GUI."""
+    """Valida exemplos de núcleo, bocais/bloqueios/aranha, drill-down HTTP e VTK binário na GUI."""
     svc = SimulationService(output_dir=tmp_path)
-    req = SimulationRequest.from_dict(
-        {
-            "preset": "core_minicore_3x3_zooming",
-            "n_z": 8,
-            "fluid_source": "analytic",
-            "solve_fuel": True,
-            "lower_nozzle_k": 1.8,
-            "upper_nozzle_k": 1.4,
-            "inlet_blockage_spec": "1,1,1,1=1.0; 1,1,1,2=0.5",
-            "outlet_blockage_spec": "0,0=0.4",
-            "spider_insertion_spec": "1,1=0.8",
-        }
+    mini_yaml = resolve_example_path("full_core/core_minicore_3x3_zooming").read_text(
+        encoding="utf-8"
     )
-    res = svc.run_simulation(req)
+    mini_yaml = (
+        mini_yaml.replace("n_z: 12", "n_z: 8")
+        .replace("source: auto", "source: analytic")
+        .replace(
+            "  nozzles:\n    lower:\n      k_base: 1.8\n    upper:\n      k_base: 1.4",
+            '  nozzles:\n'
+            '    lower:\n'
+            '      k_base: 1.8\n'
+            '      subchannel_blockage:\n'
+            '        "1,1,1,1": 1.0\n'
+            '        "1,1,1,2": 0.5\n'
+            '    upper:\n'
+            '      k_base: 1.4\n'
+            '      assembly_blockage:\n'
+            '        "0,0": 0.4\n'
+            '      spider:\n'
+            '        insertions:\n'
+            '          "1,1": 0.8',
+        )
+    )
+    res = svc.run_yaml_text(mini_yaml, save_results=False)
     assert res["meta"]["mode"] == "core"
     assert res["summary"]["mass_conservation_rel_err"] < 1e-12
     assert res["summary"]["energy_conservation_rel_err"] < 1e-11
@@ -673,31 +684,33 @@ def test_gui_core_presets_nozzles_drilldown_and_vtk(tmp_path: Path) -> None:
     assert len(exported["files"]) == 1
     assert Path(exported["files"][0]["path"]).is_file()
 
-    # Servidor HTTP: presets + simulate + /api/core/assembly drill-down
-    httpd = create_server(host="127.0.0.1", port=0, output_dir=tmp_path)
+    # Servidor HTTP: bootstrap/examples + /api/case/run + /api/core/assembly drill-down
+    httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path)
     port = int(httpd.server_address[1])
     base = f"http://127.0.0.1:{port}"
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
-        with urlopen(f"{base}/api/presets") as resp:
+        with urlopen(f"{base}/api/bootstrap") as resp:
             payload = json.loads(resp.read().decode("utf-8"))
             assert "pyamg_available" in payload
-            ids = [p["id"] for p in payload["presets"]]
-            assert "core_beavrs_quarter_zooming" in ids
-            assert "core_minicore_3x3_zooming" in ids
+        with urlopen(f"{base}/api/examples") as resp:
+            ex_payload = json.loads(resp.read().decode("utf-8"))
+            ex_ids = [item["id"] for th in ex_payload["themes"] for item in th["items"]]
+            assert "full_core/core_beavrs_quarter_zooming" in ex_ids
+            assert "full_core/core_minicore_3x3_zooming" in ex_ids
 
+        beavrs_yaml = resolve_example_path("full_core/core_beavrs_quarter_zooming").read_text(
+            encoding="utf-8"
+        )
+        beavrs_yaml = (
+            beavrs_yaml.replace("source: auto", "source: analytic")
+            .replace("n_z: 12", "n_z: 10")
+            .replace("enabled: true", "enabled: false")
+        )
         sim_req = Request(
-            f"{base}/api/simulate",
-            data=json.dumps(
-                {
-                    "preset": "core_beavrs_quarter_zooming",
-                    "n_z": 10,
-                    "fluid_source": "analytic",
-                    "solve_fuel": False,
-                    "core_zoom_assemblies": "7,8",
-                }
-            ).encode("utf-8"),
+            f"{base}/api/case/run",
+            data=json.dumps({"yaml": beavrs_yaml, "save_results": False}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )

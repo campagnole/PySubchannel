@@ -9,29 +9,32 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from pysubchannel import __version__
 from pysubchannel.gui.service import (
-    DEFAULT_HETEROGENEOUS_MAP_SPEC,
-    DEFAULT_HETEROGENEOUS_TYPES_YAML,
-    SimulationRequest,
     SimulationService,
     get_databases_catalog,
-    get_guide_tube_arrangements_catalog,
-    get_optimization_variables_catalog,
-    get_presets_catalog,
-    get_spacer_grid_presets_catalog,
-    get_transient_presets_catalog,
-    get_yaml_presets_catalog,
-    is_coolprop_available,
-    is_pyamg_available,
-    read_yaml_preset_text,
+    read_example_payload,
 )
+from pysubchannel.io.examples_catalog import list_examples_by_theme
 from pysubchannel.io.schema import InputValidationError
-from pysubchannel.optimization.study_runner import is_dakota_available
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _rewrite_artifact_urls(payload: dict[str, Any]) -> dict[str, Any]:
+    """Garante URL encoding seguro nos links `/api/download-artifact?path=...`."""
+    files = payload.get("files")
+    if isinstance(files, list):
+        for item in files:
+            if isinstance(item, dict) and item.get("path"):
+                p = str(item["path"]).replace("\\", "/")
+                item["download_url"] = f"/api/download-artifact?path={quote(p, safe='')}"
+    if isinstance(payload.get("download_url"), str) and payload["download_url"].startswith("/api/download-artifact?path="):
+        raw_p = payload["download_url"].removeprefix("/api/download-artifact?path=")
+        payload["download_url"] = f"/api/download-artifact?path={quote(unquote(raw_p), safe='')}"
+    return payload
 
 
 class _PySubchannelHTTPServer(ThreadingHTTPServer):
@@ -50,7 +53,6 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
     server: _PySubchannelHTTPServer  # type: ignore[assignment]
 
     def log_message(self, format: str, *args: Any) -> None:
-        # Mantém o terminal limpo durante uso normal
         return
 
     def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
@@ -95,109 +97,136 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
             mime = "application/octet-stream"
         self._send_bytes(HTTPStatus.OK, target.read_bytes(), mime)
 
+    def _serve_download_file(self, fpath: Path) -> None:
+        resolved = fpath.resolve()
+        wd_root = self.server.service.workspace.workdir.resolve()
+        if not resolved.is_file() or (resolved != wd_root and wd_root not in resolved.parents):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "Acesso negado: arquivo fora da pasta de trabalho ativa."},
+            )
+            return
+        ext = resolved.suffix.lower()
+        if ext in (".vtu", ".pvd", ".xml"):
+            ctype = "application/xml; charset=utf-8"
+        elif ext == ".csv":
+            ctype = "text/csv; charset=utf-8"
+        elif ext in (".zip", ".fmu"):
+            ctype = "application/zip"
+        elif ext == ".json":
+            ctype = "application/json; charset=utf-8"
+        else:
+            ctype = "text/plain; charset=utf-8"
+        self._send_bytes(
+            HTTPStatus.OK,
+            resolved.read_bytes(),
+            ctype,
+            extra_headers={"Content-Disposition": f'attachment; filename="{resolved.name}"'},
+        )
+
+    def _stream_sse(self, event_iter: Any) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        try:
+            for ev in event_iter:
+                chunk = f"data: {json.dumps(ev, allow_nan=False)}\n\n".encode()
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        qs = parse_qs(parsed.query)
 
         if path in ("/", "/index.html"):
             self._serve_static("index.html")
             return
 
         if path.startswith("/static/"):
-            rel = path.removeprefix("/static/").lstrip("/")
-            self._serve_static(rel)
+            self._serve_static(path.removeprefix("/static/").lstrip("/"))
             return
 
-        if path == "/api/presets":
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "version": __version__,
-                    "coolprop_available": is_coolprop_available(),
-                    "pyamg_available": is_pyamg_available(),
-                    "dakota_available": is_dakota_available(),
-                    "presets": get_presets_catalog(),
-                    "yaml_presets": get_yaml_presets_catalog(),
-                    "databases": get_databases_catalog(),
-                    "default_heterogeneous_types_yaml": DEFAULT_HETEROGENEOUS_TYPES_YAML,
-                    "default_heterogeneous_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
-                    "guide_tube_arrangements": get_guide_tube_arrangements_catalog(),
-                    "spacer_grid_presets": get_spacer_grid_presets_catalog(),
-                    "transient_presets": get_transient_presets_catalog(),
-                    "optimization_variables": get_optimization_variables_catalog(),
-                },
-            )
+        if path == "/api/bootstrap":
+            self._send_json(HTTPStatus.OK, self.server.service.get_bootstrap_payload())
             return
 
-        if path == "/api/databases":
-            self._send_json(HTTPStatus.OK, get_databases_catalog())
+        if path == "/api/examples":
+            self._send_json(HTTPStatus.OK, {"themes": list_examples_by_theme()})
             return
 
-        if path == "/api/transient/presets":
-            self._send_json(HTTPStatus.OK, {"presets": get_transient_presets_catalog()})
-            return
-
-        if path.startswith("/api/transient/frame/"):
-            raw_idx = unquote(path.removeprefix("/api/transient/frame/")).strip()
+        if path == "/api/examples/read":
+            ex_id = (qs.get("id", [""])[0] or "").strip()
             try:
-                idx = int(raw_idx)
-                frame = self.server.service.get_transient_frame(idx)
-                self._send_json(HTTPStatus.OK, frame)
-            except (ValueError, RuntimeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            return
-
-        if path.startswith("/api/download-transient/"):
-            raw_name = unquote(path.removeprefix("/api/download-transient/"))
-            allowed_ext = (".csv", ".zip", ".pvd", ".vtu")
-            if (
-                not raw_name
-                or "/" in raw_name
-                or "\\" in raw_name
-                or ".." in raw_name
-                or not raw_name.lower().endswith(allowed_ext)
-            ):
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST, {"error": "Nome de arquivo transiente inválido."}
-                )
-                return
-            out_root = self.server.service.output_dir.resolve()
-            fpath = (out_root / raw_name).resolve()
-            if not fpath.is_file() or fpath.parent != out_root:
-                self._send_json(
-                    HTTPStatus.NOT_FOUND, {"error": "Arquivo transiente não encontrado."}
-                )
-                return
-            ctype = (
-                "text/csv; charset=utf-8"
-                if raw_name.lower().endswith(".csv")
-                else ("application/zip" if raw_name.lower().endswith(".zip") else "application/xml; charset=utf-8")
-            )
-            self._send_bytes(
-                HTTPStatus.OK,
-                fpath.read_bytes(),
-                ctype,
-                extra_headers={"Content-Disposition": f'attachment; filename="{raw_name}"'},
-            )
-            return
-
-        if path == "/api/yaml/presets":
-            self._send_json(HTTPStatus.OK, {"presets": get_yaml_presets_catalog()})
-            return
-
-        if path.startswith("/api/yaml/preset/"):
-            preset_id = unquote(path.removeprefix("/api/yaml/preset/")).strip()
-            try:
-                data = read_yaml_preset_text(preset_id)
-                self._send_json(HTTPStatus.OK, data)
+                self._send_json(HTTPStatus.OK, read_example_payload(ex_id))
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
+        if path == "/api/workspace":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "workspace": self.server.service.workspace.get_state_dict(),
+                    "results_in_workdir": self.server.service.workspace.list_results(),
+                },
+            )
+            return
+
+        if path == "/api/fs/list":
+            req_path = (qs.get("path", [""])[0] or "").strip() or None
+            file_filter = (qs.get("filter", ["yaml"])[0] or "yaml").strip().lower()
+            self._send_json(
+                HTTPStatus.OK,
+                self.server.service.workspace.list_directory(req_path, file_filter=file_filter),
+            )
+            return
+
+        if path == "/api/results/list":
+            self._send_json(
+                HTTPStatus.OK,
+                {"results": self.server.service.workspace.list_results()},
+            )
+            return
+
+        if path == "/api/download-artifact":
+            raw_p = (qs.get("path", [""])[0] or "").strip()
+            if not raw_p:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parâmetro 'path' ausente."})
+                return
+            self._serve_download_file(Path(unquote(raw_p)))
+            return
+
+        if path == "/api/databases":
+            self._send_json(HTTPStatus.OK, get_databases_catalog())
+            return
+
+        if path == "/api/coupling/status":
+            try:
+                self._send_json(HTTPStatus.OK, self.server.service.get_coupling_status())
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao obter status de acoplamento: {exc}"},
+                )
+            return
+
+        if path.startswith("/api/transient/frame/"):
+            raw_idx = unquote(path.removeprefix("/api/transient/frame/")).strip()
+            try:
+                idx = int(raw_idx)
+                self._send_json(HTTPStatus.OK, self.server.service.get_transient_frame(idx))
+            except (ValueError, RuntimeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         if path == "/api/core/assembly":
-            qs = parse_qs(parsed.query)
             try:
                 ay = int(qs.get("ay", [""])[0])
                 ax = int(qs.get("ax", [""])[0])
@@ -207,59 +236,10 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
-        if path.startswith("/api/download-vtk/"):
-            raw_name = unquote(path.removeprefix("/api/download-vtk/"))
-            # Apenas arquivos .vtu diretos dentro de output_dir (sem path traversal)
-            if (
-                not raw_name
-                or "/" in raw_name
-                or "\\" in raw_name
-                or not raw_name.endswith(".vtu")
-            ):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Nome de arquivo VTK inválido."})
-                return
-            out_root = self.server.service.output_dir.resolve()
-            fpath = (out_root / raw_name).resolve()
-            if not fpath.is_file() or fpath.parent != out_root:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Arquivo .vtu não encontrado."})
-                return
-            self._send_bytes(
-                HTTPStatus.OK,
-                fpath.read_bytes(),
-                "application/xml; charset=utf-8",
-                extra_headers={"Content-Disposition": f'attachment; filename="{raw_name}"'},
-            )
-            return
-
-        if path.startswith("/api/download-study/"):
-            raw_name = unquote(path.removeprefix("/api/download-study/"))
-            allowed_ext = (".yaml", ".in", ".csv", ".jsonl")
-            if (
-                not raw_name
-                or "/" in raw_name
-                or "\\" in raw_name
-                or not raw_name.endswith(allowed_ext)
-            ):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Nome de arquivo inválido."})
-                return
-            out_root = self.server.service.output_dir.resolve()
-            fpath = (out_root / raw_name).resolve()
-            if not fpath.is_file() or fpath.parent != out_root:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Arquivo de estudo não encontrado."})
-                return
-            self._send_bytes(
-                HTTPStatus.OK,
-                fpath.read_bytes(),
-                "text/plain; charset=utf-8",
-                extra_headers={"Content-Disposition": f'attachment; filename="{raw_name}"'},
-            )
-            return
-
         if path.startswith("/api/simulate/status/"):
             job_id = unquote(path.removeprefix("/api/simulate/status/")).strip()
             try:
-                snap = self.server.service.get_simulation_job_status(job_id)
-                self._send_json(HTTPStatus.OK, snap)
+                self._send_json(HTTPStatus.OK, self.server.service.get_simulation_job_status(job_id))
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             return
@@ -271,26 +251,13 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 return
-
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
-            self.end_headers()
-            try:
-                for ev in event_iter:
-                    chunk = f"data: {json.dumps(ev, allow_nan=False)}\n\n".encode()
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return
+            self._stream_sse(event_iter)
             return
 
         if path.startswith("/api/study/status/"):
             job_id = unquote(path.removeprefix("/api/study/status/")).strip()
             try:
-                snap = self.server.service.get_study_status(job_id)
-                self._send_json(HTTPStatus.OK, snap)
+                self._send_json(HTTPStatus.OK, self.server.service.get_study_status(job_id))
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             return
@@ -302,19 +269,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 return
-
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
-            self.end_headers()
-            try:
-                for ev in event_iter:
-                    chunk = f"data: {json.dumps(ev, allow_nan=False)}\n\n".encode()
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return
+            self._stream_sse(event_iter)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Rota não encontrada: {path}"})
@@ -324,7 +279,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         content_len = int(self.headers.get("Content-Length", "0") or "0")
-        if content_len > 2_000_000:
+        if content_len > 4_000_000:
             self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload muito grande."})
             return
 
@@ -337,26 +292,162 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"JSON inválido: {exc}"})
             return
 
-        if path == "/api/simulate":
+        svc = self.server.service
+
+        if path == "/api/workspace/workdir":
+            raw_p = str(body_dict.get("path", "")).strip()
+            if not raw_p:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'path' da pasta de trabalho."})
+                return
             try:
-                req = SimulationRequest.from_dict(body_dict)
-                result = self.server.service.run_simulation(req)
-                self._send_json(HTTPStatus.OK, result)
-            except (InputValidationError, ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.OK, svc.set_workdir(raw_p))
+            except (ValueError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/fs/mkdir":
+            raw_parent = str(body_dict.get("parent") or svc.workspace.workdir).strip()
+            raw_name = str(body_dict.get("name", "")).strip()
+            file_filter = str(body_dict.get("filter", "yaml")).strip().lower()
+            try:
+                created = svc.workspace.create_directory(raw_parent, raw_name)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "path": str(created),
+                        "listing": svc.workspace.list_directory(created, file_filter=file_filter),
+                    },
+                )
+            except (ValueError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/case/new":
+            kind = str(body_dict.get("kind", "bundle")).strip()
+            self._send_json(HTTPStatus.OK, svc.new_case(kind))
+            return
+
+        if path == "/api/case/open":
+            raw_p = str(body_dict.get("path", "")).strip()
+            if not raw_p:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'path' do arquivo YAML."})
+                return
+            try:
+                self._send_json(HTTPStatus.OK, svc.open_case(raw_p))
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Falha ao abrir caso: {exc}"})
+            return
+
+        if path == "/api/case/open-content":
+            yaml_text = body_dict.get("yaml", "")
+            filename = str(body_dict.get("filename", "caso_importado.yaml") or "caso_importado.yaml").strip()
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            try:
+                self._send_json(HTTPStatus.OK, svc.open_case_content(filename, yaml_text))
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Falha ao importar caso: {exc}"})
+            return
+
+        if path == "/api/case/save":
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            try:
+                self._send_json(HTTPStatus.OK, svc.save_case(yaml_text))
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Falha ao salvar: {exc}"})
+            return
+
+        if path == "/api/case/save-as":
+            yaml_text = body_dict.get("yaml", "")
+            target_path = str(body_dict.get("path", "")).strip()
+            keep_ex = bool(body_dict.get("keep_as_example", False))
+            if not isinstance(yaml_text, str) or not target_path:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'yaml' e 'path' de destino."})
+                return
+            try:
+                self._send_json(
+                    HTTPStatus.OK,
+                    svc.save_case_as(yaml_text, target_path, keep_as_example=keep_ex),
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Falha ao salvar como: {exc}"})
+            return
+
+        if path == "/api/case/parse-yaml":
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            self._send_json(HTTPStatus.OK, svc.parse_yaml_case(yaml_text))
+            return
+
+        if path == "/api/case/patch-form":
+            base_yaml = body_dict.get("yaml", "")
+            form_state = body_dict.get("form_state")
+            if not isinstance(base_yaml, str) or not isinstance(form_state, dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'yaml' (texto) e 'form_state' (objeto)."})
+                return
+            self._send_json(HTTPStatus.OK, svc.patch_yaml_case(base_yaml, form_state))
+            return
+
+        if path in ("/api/case/validate", "/api/yaml/validate"):
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            self._send_json(HTTPStatus.OK, svc.validate_yaml_text(yaml_text))
+            return
+
+        if path in ("/api/case/run", "/api/yaml/run"):
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
+            try:
+                res = svc.run_yaml_text(
+                    yaml_text,
+                    case_file=body_dict.get("case_file"),
+                    save_results=bool(body_dict.get("save_results", True)),
+                )
+                self._send_json(HTTPStatus.OK, res)
+            except InputValidationError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": str(exc), "banana": True, "n_issues": len(exc.issues)},
+                )
+            except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Falha durante a simulação: {exc}"},
+                    {"error": f"Falha durante a execução do caso: {exc}"},
                 )
             return
 
-        if path == "/api/simulate/start":
+        if path in ("/api/case/start", "/api/yaml/start"):
+            yaml_text = body_dict.get("yaml", "")
+            if not isinstance(yaml_text, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+                return
             try:
-                req = SimulationRequest.from_dict(body_dict)
-                started = self.server.service.start_simulation(req)
+                started = svc.start_yaml_simulation(
+                    yaml_text,
+                    case_file=body_dict.get("case_file"),
+                )
                 self._send_json(HTTPStatus.OK, started)
-            except (InputValidationError, ValueError, TypeError) as exc:
+            except InputValidationError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": str(exc), "banana": True, "n_issues": len(exc.issues)},
+                )
+            except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
                 self._send_json(
@@ -365,71 +456,26 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 )
             return
 
-        if path == "/api/yaml/validate":
-            yaml_text = body_dict.get("yaml", "")
-            if not isinstance(yaml_text, str):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
-                return
-            report = self.server.service.validate_yaml_text(yaml_text)
-            self._send_json(HTTPStatus.OK, report)
-            return
-
-        if path == "/api/yaml/export":
-            try:
-                req = SimulationRequest.from_dict(body_dict)
-                exported = self.server.service.export_request_to_yaml(req)
-                self._send_json(HTTPStatus.OK, exported)
-            except (InputValidationError, ValueError, TypeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            except Exception as exc:  # noqa: BLE001
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Falha ao gerar YAML: {exc}"},
-                )
-            return
-
-        if path == "/api/yaml/run":
-            yaml_text = body_dict.get("yaml", "")
-            if not isinstance(yaml_text, str):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+        if path == "/api/results/load":
+            raw_dir = str(body_dict.get("result_dir", "")).strip()
+            if not raw_dir:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'result_dir' da pasta *_RES."})
                 return
             try:
-                result = self.server.service.run_yaml_text(yaml_text)
-                self._send_json(HTTPStatus.OK, result)
-            except InputValidationError as exc:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": str(exc), "banana": True, "n_issues": len(exc.issues)},
-                )
-            except (ValueError, TypeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                self._send_json(HTTPStatus.OK, svc.load_result_dir(raw_dir))
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Falha durante a execução do YAML: {exc}"},
-                )
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Falha ao carregar resultado: {exc}"})
             return
 
-        if path == "/api/yaml/start":
-            yaml_text = body_dict.get("yaml", "")
-            if not isinstance(yaml_text, str):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
+        if path == "/api/results/check-ic":
+            source = str(body_dict.get("source", "")).strip()
+            yaml_text = str(body_dict.get("yaml", ""))
+            if not source:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'source' (*_RES ou .npz)."})
                 return
-            try:
-                started = self.server.service.start_yaml_simulation(yaml_text)
-                self._send_json(HTTPStatus.OK, started)
-            except InputValidationError as exc:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": str(exc), "banana": True, "n_issues": len(exc.issues)},
-                )
-            except (ValueError, TypeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            except Exception as exc:  # noqa: BLE001
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Falha ao iniciar simulação YAML: {exc}"},
-                )
+            self._send_json(HTTPStatus.OK, svc.check_initial_condition(source, yaml_text))
             return
 
         if path == "/api/simulate/cancel" or path.startswith("/api/simulate/cancel/"):
@@ -438,28 +484,25 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 if path.startswith("/api/simulate/cancel/")
                 else body_dict.get("job_id")
             )
-            res = self.server.service.cancel_simulation(str(job_id) if job_id else None)
-            self._send_json(HTTPStatus.OK, res)
+            self._send_json(HTTPStatus.OK, svc.cancel_simulation(str(job_id) if job_id else None))
             return
 
         if path == "/api/export-vtk":
             try:
-                exported = self.server.service.export_last_vtk()
-                self._send_json(HTTPStatus.OK, exported)
+                self._send_json(HTTPStatus.OK, _rewrite_artifact_urls(svc.export_last_vtk()))
             except (ValueError, RuntimeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Falha ao exportar VTK: {exc}"},
-                )
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Falha ao exportar VTK: {exc}"})
             return
 
         if path == "/api/export-transient":
             try:
                 inc_pvd = bool(body_dict.get("include_pvd", True))
-                exported = self.server.service.export_transient_artifacts(include_pvd=inc_pvd)
-                self._send_json(HTTPStatus.OK, exported)
+                self._send_json(
+                    HTTPStatus.OK,
+                    _rewrite_artifact_urls(svc.export_transient_artifacts(include_pvd=inc_pvd)),
+                )
             except (ValueError, RuntimeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -471,33 +514,28 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
 
         if path == "/api/study/start":
             try:
-                started = self.server.service.start_study(body_dict)
-                self._send_json(HTTPStatus.OK, started)
+                self._send_json(HTTPStatus.OK, svc.start_study(body_dict))
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": f"Falha ao iniciar estudo: {exc}"},
-                )
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Falha ao iniciar estudo: {exc}"})
             return
 
         if path.startswith("/api/study/cancel/"):
             job_id = unquote(path.removeprefix("/api/study/cancel/")).strip()
             try:
-                res = self.server.service.cancel_study(job_id)
-                self._send_json(HTTPStatus.OK, res)
+                self._send_json(HTTPStatus.OK, svc.cancel_study(job_id))
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             return
 
         if path == "/api/study/export":
             try:
-                exported = self.server.service.export_study_artifacts(
+                exported = svc.export_study_artifacts(
                     job_id=body_dict.get("job_id"),
                     payload=body_dict.get("payload"),
                 )
-                self._send_json(HTTPStatus.OK, exported)
+                self._send_json(HTTPStatus.OK, _rewrite_artifact_urls(exported))
             except (ValueError, KeyError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -507,16 +545,90 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 )
             return
 
+        if path == "/api/coupling/openmc/run":
+            try:
+                self._send_json(HTTPStatus.OK, svc.run_coupling_openmc_demo(body_dict))
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha no acoplamento OpenMC: {exc}"},
+                )
+            return
+
+        if path == "/api/coupling/precice/config":
+            try:
+                self._send_json(
+                    HTTPStatus.OK,
+                    _rewrite_artifact_urls(svc.generate_coupling_precice_config(body_dict)),
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao gerar precice-config.xml: {exc}"},
+                )
+            return
+
+        if path == "/api/coupling/precice/demo":
+            try:
+                self._send_json(HTTPStatus.OK, svc.run_coupling_precice_demo(body_dict))
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha na demo preCICE: {exc}"},
+                )
+            return
+
+        if path == "/api/coupling/fmi/export":
+            try:
+                self._send_json(
+                    HTTPStatus.OK,
+                    _rewrite_artifact_urls(svc.export_coupling_fmi_package(body_dict)),
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao exportar pacote .fmu: {exc}"},
+                )
+            return
+
+        if path == "/api/coupling/fmi/demo":
+            try:
+                self._send_json(HTTPStatus.OK, svc.run_coupling_fmi_demo(body_dict))
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha na co-simulação FMI: {exc}"},
+                )
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Rota não encontrada: {path}"})
 
 
 def create_server(
     host: str = "127.0.0.1",
     port: int = 8765,
-    output_dir: str | Path = "output_vtk",
+    output_dir: str | Path | None = None,
+    *,
+    workdir: str | Path | None = None,
+    state_file: Path | None = None,
+    persist_state: bool | None = None,
 ) -> _PySubchannelHTTPServer:
     """Cria a instância do servidor HTTP local do PySubchannel (útil também em testes)."""
-    service = SimulationService(output_dir=output_dir)
+    service = SimulationService(
+        workdir=workdir if workdir is not None else output_dir,
+        state_file=state_file,
+        persist_state=persist_state,
+    )
     return _PySubchannelHTTPServer((host, port), service)
 
 
@@ -524,13 +636,16 @@ def launch_gui(
     host: str = "127.0.0.1",
     port: int = 8765,
     open_browser: bool = True,
-    output_dir: str | Path = "output_vtk",
+    output_dir: str | Path | None = None,
+    *,
+    workdir: str | Path | None = None,
 ) -> None:
     """Inicia a interface web local do PySubchannel e abre o navegador."""
-    httpd = create_server(host=host, port=port, output_dir=output_dir)
+    httpd = create_server(host=host, port=port, workdir=workdir if workdir is not None else output_dir)
     actual_port = int(httpd.server_address[1])
     url = f"http://{host}:{actual_port}/"
     print(f"PySubchannel GUI v{__version__} rodando em {url}")
+    print(f"Pasta de trabalho: {httpd.service.workspace.workdir}")
     print("Pressione Ctrl+C para encerrar.")
 
     if open_browser:
@@ -557,16 +672,21 @@ def main(argv: list[str] | None = None) -> None:
         help="Não abrir automaticamente o navegador padrão",
     )
     parser.add_argument(
+        "--workdir",
+        default=None,
+        help="Pasta de trabalho onde serão criadas/carregadas subpastas <NOME>_RES/",
+    )
+    parser.add_argument(
         "--output-dir",
-        default="output_vtk",
-        help="Diretório de saída para arquivos .vtu exportados",
+        default=None,
+        help="Alias legado de --workdir",
     )
     args = parser.parse_args(argv)
     launch_gui(
         host=args.host,
         port=args.port,
         open_browser=not args.no_browser,
-        output_dir=args.output_dir,
+        workdir=args.workdir or args.output_dir,
     )
 
 

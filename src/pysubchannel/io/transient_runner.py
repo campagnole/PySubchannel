@@ -35,6 +35,8 @@ class TransientScheduleBundle:
     t_end: float = 10.0
     dt: float = 0.25
     init_checkpoint: str | Path | None = None
+    allow_axial_interpolation: bool = True
+    reset_time: bool = False
     power_schedule: TimeSchedule | None = None
     power_factor_schedule: TimeSchedule | None = None
     power_3d_schedule: PowerField3DSchedule | None = None
@@ -454,10 +456,28 @@ class TransientRunner:
                     else:
                         session.set_linear_power(pf * q_ch_base)
 
-        # Inicialização explícita em t_start
+        # Inicialização explícita em t_start (ou continuação de checkpoint / pasta *_RES)
         if schedule.init_checkpoint is not None:
-            cp_init = SessionCheckpoint.load_npz(schedule.init_checkpoint)
-            session.restore_checkpoint(cp_init)
+            from pysubchannel.io.result_store import resolve_checkpoint_path
+
+            ckpt_file = resolve_checkpoint_path(schedule.init_checkpoint)
+            cp_init = SessionCheckpoint.load_npz(ckpt_file)
+            if q_rod_base is not None:
+                if core_model is not None:
+                    session.set_core_power(q_ch_base, q_rod_base)
+                else:
+                    session.set_linear_power(q_rod_base)
+            else:
+                session.set_linear_power(q_ch_base)
+            _apply_bcs(schedule.t_start, apply_power_direct=False)
+            session.apply_initial_condition(
+                cp_init,
+                allow_axial_interpolation=schedule.allow_axial_interpolation,
+                reset_time=schedule.reset_time,
+                for_transient=True,
+            )
+            if schedule.reset_time:
+                session.time = float(schedule.t_start)
             t_cur = float(session.time)
             m0 = dict(session.last_metrics)
         else:

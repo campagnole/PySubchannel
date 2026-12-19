@@ -17,7 +17,7 @@ from pysubchannel.core.builders import (
 from pysubchannel.core.grids import uniform_mv_grids
 from pysubchannel.core.properties import build_analytic_pwr_table
 from pysubchannel.core.state import SubchannelState
-from pysubchannel.gui.service import SimulationRequest, SimulationService
+from pysubchannel.gui.service import SimulationService
 
 
 def test_symmetry_boundary_condition_equal_velocity_and_zero_crossflow() -> None:
@@ -176,19 +176,31 @@ def test_gui_service_symmetry_bc_and_radial_profiles(tmp_path: Path) -> None:
     svc = SimulationService(output_dir=tmp_path)
 
     # 1. Simetria com potência uniforme: velocidade de saída idêntica em todos os subcanais
-    res_sym = svc.run_simulation(
-        SimulationRequest.from_dict(
-            {
-                "preset": "pwr_3x3",
-                "n_z": 10,
-                "boundary_condition": "symmetry",
-                "spacer_grid_preset": "none",
-                "radial_profile": "uniform",
-                "hot_rod_factor": 1.0,
-                "fluid_source": "analytic",
-                "solve_fuel": False,
-            }
-        )
+    res_sym = svc.run_yaml_text(
+        """
+case:
+  name: sym_uniform
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 10
+  boundary_condition: symmetry
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3500.0
+  t_inlet: 296 C
+  q_rod_avg: 18 kW/m
+  hot_rod_factor: 1.0
+  radial_profile: uniform
+fluid:
+  source: analytic
+fuel:
+  enabled: false
+""",
+        save_results=False,
     )
     assert res_sym["meta"]["boundary_condition"] == "symmetry"
     v_outs = [row["v_out_m_s"] for row in res_sym["outlet_table"]]
@@ -197,20 +209,31 @@ def test_gui_service_symmetry_bc_and_radial_profiles(tmp_path: Path) -> None:
     assert res_sym["summary"]["energy_conservation_rel_err"] < 1e-11
 
     # 2. Cossenoidal 2D com contorno simétrico (feixe 5x5 para perfil radial bem resolvido)
-    res_cos = svc.run_simulation(
-        SimulationRequest.from_dict(
-            {
-                "preset": "pwr_custom",
-                "n_rods": 5,
-                "guide_tube_arrangement": "none",
-                "n_z": 10,
-                "boundary_condition": "symmetry",
-                "radial_profile": "cosine",
-                "radial_peaking_factor": 1.35,
-                "fluid_source": "analytic",
-                "solve_fuel": True,
-            }
-        )
+    res_cos = svc.run_yaml_text(
+        """
+case:
+  name: sym_cosine_5x5
+geometry:
+  type: bundle
+  n_rods: 5
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 10
+  boundary_condition: symmetry
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3500.0
+  t_inlet: 296 C
+  q_rod_avg: 18 kW/m
+  radial_profile: cosine
+  radial_peaking_factor: 1.35
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+""",
+        save_results=False,
     )
     assert res_cos["meta"]["radial_profile"] == "cosine"
     assert res_cos["summary"]["f_radial_max"] > 1.20
@@ -219,23 +242,34 @@ def test_gui_service_symmetry_bc_and_radial_profiles(tmp_path: Path) -> None:
     assert res_cos["summary"]["energy_conservation_rel_err"] < 1e-11
 
     # 3. Personalizado por vareta com canto (0, 0) muito quente
-    custom_map = [
-        [1.80, 1.00, 0.80],
-        [1.00, 0.90, 0.80],
-        [0.80, 0.80, 0.70],
-    ]
-    res_cust = svc.run_simulation(
-        SimulationRequest.from_dict(
-            {
-                "preset": "pwr_3x3",
-                "n_z": 10,
-                "boundary_condition": "symmetry",
-                "radial_profile": "custom",
-                "radial_power_map": custom_map,
-                "fluid_source": "analytic",
-                "solve_fuel": True,
-            }
-        )
+    res_cust = svc.run_yaml_text(
+        """
+case:
+  name: sym_custom_3x3
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 10
+  boundary_condition: symmetry
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3500.0
+  t_inlet: 296 C
+  q_rod_avg: 18 kW/m
+  radial_profile: custom
+  radial_power_map:
+    - [1.80, 1.00, 0.80]
+    - [1.00, 0.90, 0.80]
+    - [0.80, 0.80, 0.70]
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+""",
+        save_results=False,
     )
     assert res_cust["meta"]["radial_profile"] == "custom"
     # Subcanal de canto #0 (adjacente exclusivamente à vareta (0,0) = 1.80) é o mais quente

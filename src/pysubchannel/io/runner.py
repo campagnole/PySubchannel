@@ -63,6 +63,12 @@ from pysubchannel.io.input_file import (
     TransientInput,
     resolve_core_mask_array,
 )
+from pysubchannel.io.result_store import (
+    resolve_checkpoint_path,
+    resolve_result_dir,
+    sanitize_case_stem,
+    save_result_bundle,
+)
 from pysubchannel.io.schedules import PowerField3DSchedule, TimeSchedule
 from pysubchannel.io.schema import (
     FLUID_FIELDS,
@@ -114,6 +120,9 @@ class BuiltSimulation:
     q_rod_base: np.ndarray | None = None
     kinetics_spec: KineticsSpec | None = None
     schedule_bundle: TransientScheduleBundle | None = None
+    initial_condition_checkpoint: Path | None = None
+    initial_condition_allow_axial_interp: bool = True
+    initial_condition_reset_time: bool = False
 
 
 def _sanitize_json_value(val: Any) -> Any:
@@ -464,9 +473,53 @@ def _pairs_to_schedule(
     return TimeSchedule(times=ts, values=vs, interpolation=interp)
 
 
+def _resolve_ic_checkpoint(sim: SimulationInput) -> tuple[Path | None, bool, bool]:
+    """Resolve `initial_condition` (ou `transient.init_checkpoint`) para um `checkpoint.npz`."""
+    ic = sim.initial_condition
+    if ic is not None and ic.enabled and ic.source:
+        try:
+            ckpt = resolve_checkpoint_path(ic.source, base_dir=sim.base_dir)
+        except FileNotFoundError as exc:
+            issue = InputIssue(
+                path="initial_condition.source",
+                received=ic.source,
+                reason=str(exc),
+                summary="Pasta de resultados `*_RES/` ou arquivo `checkpoint.npz` para condição inicial.",
+                expected_lines=(
+                    "  • Informe um diretório `*_RES/` contendo `checkpoint.npz` ou um caminho `.npz` válido.",
+                ),
+                example="source: ./caso_base_RES",
+            )
+            raise InputValidationError([issue], source_name=sim.source_path) from exc
+        return ckpt, bool(ic.allow_axial_interpolation), bool(ic.reset_time)
+
+    if sim.transient is not None and sim.transient.enabled and sim.transient.init_checkpoint:
+        try:
+            ckpt = resolve_checkpoint_path(sim.transient.init_checkpoint, base_dir=sim.base_dir)
+        except FileNotFoundError as exc:
+            issue = InputIssue(
+                path="transient.init_checkpoint",
+                received=sim.transient.init_checkpoint,
+                reason=str(exc),
+                summary="Pasta de resultados `*_RES/` ou arquivo `checkpoint.npz` para restart transiente.",
+                expected_lines=(
+                    "  • Informe um diretório `*_RES/` contendo `checkpoint.npz` ou um caminho `.npz` válido.",
+                ),
+                example="init_checkpoint: ./caso_estacionario_RES",
+            )
+            raise InputValidationError([issue], source_name=sim.source_path) from exc
+        return ckpt, True, False
+
+    return None, True, False
+
+
 def _build_kinetics_and_schedules(
     tr: TransientInput | None,
     sim: SimulationInput,
+    *,
+    ic_checkpoint: Path | None = None,
+    ic_allow_interp: bool = True,
+    ic_reset_time: bool = False,
 ) -> tuple[KineticsSpec | None, TransientScheduleBundle | None]:
     if tr is None or not tr.enabled:
         return None, None
@@ -492,12 +545,13 @@ def _build_kinetics_and_schedules(
     if tr.power_3d_file is not None:
         p3d_path = _resolve_path(tr.power_3d_file, sim.base_dir)
         p3d = PowerField3DSchedule(p3d_path, interpolation=tr.power_3d_interpolation)
-    ckpt_init = _resolve_path(tr.init_checkpoint, sim.base_dir) if tr.init_checkpoint else None
     bundle = TransientScheduleBundle(
         t_start=tr.t_start,
         t_end=tr.t_end,
         dt=tr.dt,
-        init_checkpoint=ckpt_init,
+        init_checkpoint=ic_checkpoint,
+        allow_axial_interpolation=ic_allow_interp,
+        reset_time=ic_reset_time,
         power_schedule=_pairs_to_schedule(tr.power, tr.power_interpolation),
         power_factor_schedule=_pairs_to_schedule(tr.power_factor, tr.power_factor_interpolation),
         power_3d_schedule=p3d,
@@ -653,7 +707,14 @@ def build_simulation(
             transient_relax_rho=tr.relax_rho,
             transient_compressibility_stab=tr.compressibility_stab,
         )
-    kin_spec, sched_bundle = _build_kinetics_and_schedules(sim.transient, sim)
+    ic_ckpt, ic_interp, ic_reset = _resolve_ic_checkpoint(sim)
+    kin_spec, sched_bundle = _build_kinetics_and_schedules(
+        sim.transient,
+        sim,
+        ic_checkpoint=ic_ckpt,
+        ic_allow_interp=ic_interp,
+        ic_reset_time=ic_reset,
+    )
 
     if sim.mode == "bundle":
         assert sim.bundle is not None
@@ -737,6 +798,9 @@ def build_simulation(
             q_rod_base=q_rod.copy(),
             kinetics_spec=kin_spec,
             schedule_bundle=sched_bundle,
+            initial_condition_checkpoint=ic_ckpt,
+            initial_condition_allow_axial_interp=ic_interp,
+            initial_condition_reset_time=ic_reset,
         )
 
     if sim.mode == "core":
@@ -912,6 +976,9 @@ def build_simulation(
             q_rod_base=q_rod.copy(),
             kinetics_spec=kin_spec,
             schedule_bundle=sched_bundle,
+            initial_condition_checkpoint=ic_ckpt,
+            initial_condition_allow_axial_interp=ic_interp,
+            initial_condition_reset_time=ic_reset,
         )
 
     # mode == "psbt"
@@ -974,6 +1041,9 @@ def build_simulation(
             q_rod_base=q_rod.copy(),
             kinetics_spec=kin_spec,
             schedule_bundle=sched_bundle,
+            initial_condition_checkpoint=ic_ckpt,
+            initial_condition_allow_axial_interp=ic_interp,
+            initial_condition_reset_time=ic_reset,
         )
 
     # Subcanal individual S1–S4
@@ -1018,6 +1088,9 @@ def build_simulation(
         q_ch_base=q_ch.copy(),
         kinetics_spec=kin_spec,
         schedule_bundle=sched_bundle,
+        initial_condition_checkpoint=ic_ckpt,
+        initial_condition_allow_axial_interp=ic_interp,
+        initial_condition_reset_time=ic_reset,
     )
 
 
@@ -1237,25 +1310,40 @@ def _export_outputs(
     return exported
 
 
+def _resolve_effective_output_dir(
+    sim: SimulationInput,
+    output_dir: str | Path | None,
+    workdir: str | Path | None,
+) -> Path:
+    if output_dir is not None:
+        return Path(output_dir).resolve()
+    if workdir is not None:
+        return resolve_result_dir(sim.source_path or sim.case.name, workdir)
+    o_dir = (sim.outputs.directory or "results").strip()
+    if o_dir and o_dir != "results":
+        return _resolve_path(o_dir, sim.base_dir)
+    return resolve_result_dir(sim.source_path or sim.case.name, Path.cwd())
+
+
 def run_simulation_input(
     sim: SimulationInput,
     *,
     output_dir: str | Path | None = None,
+    workdir: str | Path | None = None,
+    save_bundle: bool | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> SimulationRunResult:
-    """Compila, executa e exporta resultados de um ``SimulationInput`` validado."""
+    """Compila, executa e exporta resultados (`<workdir>/<NOME>_RES/`) de um ``SimulationInput``."""
+    from pysubchannel.session import SessionCheckpoint
+
     t0 = time.perf_counter()
     built = build_simulation(sim)
+    out_dir_eff = _resolve_effective_output_dir(sim, output_dir, workdir)
     trans_res: TransientRunResult | None = None
     extra_exported: dict[str, Path] = {}
-    if sim.transient is not None and sim.transient.enabled and built.schedule_bundle is not None:
-        out_dir_eff: Path | None = None
-        if output_dir is not None:
-            out_dir_eff = Path(output_dir)
-        elif sim.outputs.timeseries_csv or sim.outputs.vtk_pvd or sim.outputs.checkpoint_interval:
-            raw_d = Path(sim.outputs.directory)
-            out_dir_eff = raw_d if raw_d.is_absolute() or sim.base_dir is None else (sim.base_dir / raw_d)
+    is_trans = bool(sim.transient is not None and sim.transient.enabled and built.schedule_bundle is not None)
+    if is_trans and built.schedule_bundle is not None:
         prefix = _sanitize_prefix(sim.outputs.prefix or sim.case.name)
         assert built.m_in_base is not None and built.h_in_base is not None and built.q_ch_base is not None
         try:
@@ -1284,10 +1372,44 @@ def run_simulation_input(
             )
             extra_exported.update(trans_res.exported_files)
             metrics = dict(built.session.last_metrics)
+        except ValueError as exc:
+            if built.initial_condition_checkpoint is not None and "incompat" in str(exc).lower():
+                issue = InputIssue(
+                    path="initial_condition.source",
+                    received=str(built.initial_condition_checkpoint),
+                    reason=str(exc),
+                    summary="Compatibilidade topológica do checkpoint de condição inicial.",
+                    expected_lines=(
+                        "  • Use um checkpoint com o mesmo número de subcanais (`n_ch`) e gaps (`n_gap`).",
+                    ),
+                )
+                raise InputValidationError([issue], source_name=sim.source_path) from exc
+            raise
         finally:
             if built.schedule_bundle.power_3d_schedule is not None:
                 built.schedule_bundle.power_3d_schedule.close()
     else:
+        if built.initial_condition_checkpoint is not None:
+            cp_ic = SessionCheckpoint.load_npz(built.initial_condition_checkpoint)
+            try:
+                built.session.apply_initial_condition(
+                    cp_ic,
+                    allow_axial_interpolation=built.initial_condition_allow_axial_interp,
+                    reset_time=True,
+                    for_transient=False,
+                )
+            except ValueError as exc:
+                issue = InputIssue(
+                    path="initial_condition.source",
+                    received=str(built.initial_condition_checkpoint),
+                    reason=str(exc),
+                    summary="Compatibilidade do checkpoint de condição inicial para warm-start estacionário.",
+                    expected_lines=(
+                        "  • Use um checkpoint com o mesmo número de subcanais (`n_ch`) e gaps (`n_gap`).",
+                        "  • Se `n_z` diferir, habilite `allow_axial_interpolation: true`.",
+                    ),
+                )
+                raise InputValidationError([issue], source_name=sim.source_path) from exc
         metrics = built.session.solve_monitored(
             progress_callback=progress_callback,
             cancel_event=cancel_event,
@@ -1325,7 +1447,48 @@ def run_simulation_input(
         transient=trans_res,
     )
     exported = dict(extra_exported)
-    exported.update(_export_outputs(prelim, built, output_dir))
+    exported.update(_export_outputs(prelim, built, out_dir_eff))
+
+    o = sim.outputs
+    has_explicit_outputs = bool(
+        o.summary_json or o.outlet_csv or o.axial_csv or o.vtk or o.vtk_pvd or (is_trans and o.timeseries_csv)
+    )
+    should_save_bundle = (
+        bool(save_bundle)
+        if save_bundle is not None
+        else bool(
+            output_dir is not None
+            or workdir is not None
+            or sim.source_path is not None
+            or has_explicit_outputs
+        )
+    )
+    if should_save_bundle:
+        # Salva pacote canônico <NOME>_RES/ (manifest.json, input_snapshot.yaml, checkpoint.npz)
+        yaml_snap = (
+            sim.source_path.read_text(encoding="utf-8")
+            if (sim.source_path is not None and sim.source_path.is_file())
+            else sim.to_yaml()
+        )
+        stem = sanitize_case_stem(sim.source_path or sim.case.name)
+        bundle_files = save_result_bundle(
+            out_dir_eff,
+            case_stem=stem,
+            case_name=sim.case.name,
+            case_file=sim.source_path,
+            yaml_text=yaml_snap,
+            session=built.session,
+            mode=sim.mode,
+            is_transient=is_trans,
+            converged=bool(
+                report.converged and (trans_res.converged_all if trans_res is not None else True)
+            ),
+            t_final_s=float(built.session.time),
+            extra_files=exported,
+        )
+        for k, p in bundle_files.items():
+            exported.setdefault(k, p)
+
     return SimulationRunResult(
         input=sim,
         session=built.session,
@@ -1345,6 +1508,8 @@ def run_input_file(
     path: str | Path,
     *,
     output_dir: str | Path | None = None,
+    workdir: str | Path | None = None,
+    save_bundle: bool | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> SimulationRunResult:
@@ -1353,6 +1518,8 @@ def run_input_file(
     return run_simulation_input(
         sim,
         output_dir=output_dir,
+        workdir=workdir,
+        save_bundle=save_bundle,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )

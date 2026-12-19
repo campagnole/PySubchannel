@@ -18,13 +18,14 @@ from pysubchannel.core.builders import (
 )
 from pysubchannel.core.core_map import build_beavrs_core_mask
 from pysubchannel.io import (
-    PRESETS_DIR,
     InputValidationError,
     SimulationInput,
     describe_schema,
     generate_template,
+    get_examples_root,
     get_preset_path,
-    list_presets,
+    is_example_file,
+    list_examples,
     list_templates,
     load_input,
     run_input_file,
@@ -476,13 +477,16 @@ outputs:
     assert res.session.fuel_state is not None
     assert res.report.max_t_fuel_centerline_k > res.report.max_t_clad_outer_k > 600.0
 
-    # Verifica todos os arquivos exportados
+    # Verifica todos os arquivos exportados (incluindo bundle v0.5.3: manifest/input_snapshot/checkpoint)
     assert set(res.exported_files.keys()) == {
         "summary_json",
         "outlet_csv",
         "axial_csv",
         "vtk_subchannels",
         "vtk_fuel_rods",
+        "manifest",
+        "input_snapshot",
+        "checkpoint",
     }
     for p in res.exported_files.values():
         assert p.is_file()
@@ -708,30 +712,37 @@ solver:
 
 
 def test_openmc_style_yaml_round_trip_and_all_file_backed_presets(tmp_path: Path) -> None:
-    """Todos os presets são arquivos YAML legíveis consistentes com o núcleo e fazem round-trip exato."""
-    presets = list_presets()
-    expected_presets = {
-        "pwr_3x3",
-        "westinghouse_17x17",
-        "kwu_16x16",
-        "westinghouse_16x16",
-        "core_beavrs_17x17",
-        "core_minicore_3x3",
-        "core_custom_reactor",
-        "psbt_b5_51121",
-        "psbt_s1_12223",
-    }
-    assert expected_presets <= set(presets.keys())
-    assert PRESETS_DIR.is_dir()
+    """Todos os exemplos são arquivos YAML temáticos legíveis, com io/presets/ removido e round-trip exato."""
+    assert not (REPO_ROOT / "src" / "pysubchannel" / "io" / "presets").exists()
+    assert not (REPO_ROOT / "src" / "pysubchannel" / "io" / "presets.py").exists()
+    assert get_examples_root().is_dir()
 
-    # Cada arquivo YAML de preset existe no disco, é executável diretamente e faz round-trip limpo
-    for pname, info in presets.items():
-        assert info.path.is_file(), f"Arquivo de preset ausente: {info.path}"
+    examples = {e.id: e for e in list_examples() if e.kind == "simulation"}
+    expected_examples = {
+        "bundles/pwr_3x3",
+        "bundles/westinghouse_17x17",
+        "bundles/kwu_16x16_angra2",
+        "bundles/westinghouse_16x16_angra1_16std",
+        "full_core/core_beavrs_quarter_zooming",
+        "full_core/core_minicore_3x3_zooming",
+        "full_core/core_custom_reactor_7x7",
+        "benchmarks_psbt/psbt_b5_51121",
+        "benchmarks_psbt/psbt_s1_12223",
+    }
+    assert expected_examples <= set(examples.keys())
+
+    # Cada arquivo YAML de exemplo existe no disco, é executável diretamente e faz round-trip limpo
+    for eid, info in examples.items():
+        assert info.path.is_file(), f"Arquivo de exemplo ausente: {info.path}"
+        assert is_example_file(info.path.read_text(encoding="utf-8"), None) is True
         sim = load_input(info.path)
         assert sim.mode == info.mode
-        yaml_out = sim.to_yaml(tmp_path / f"{pname}_roundtrip.yaml")
-        sim2 = load_input(tmp_path / f"{pname}_roundtrip.yaml")
+        assert sim.case.is_example is True
+        safe_name = eid.replace("/", "__")
+        yaml_out = sim.to_yaml(tmp_path / f"{safe_name}_roundtrip.yaml")
+        sim2 = load_input(tmp_path / f"{safe_name}_roundtrip.yaml")
         assert sim2.mode == sim.mode
+        assert sim2.case.is_example is True
         assert sim2.operating.pressure_out == pytest.approx(sim.operating.pressure_out)
         assert sim2.operating.t_inlet == pytest.approx(sim.operating.t_inlet)
         assert yaml_out.strip()
@@ -901,14 +912,14 @@ operating:
     assert sim_child.operating.q_rod_avg == pytest.approx(22000.0)
     assert sim_child.operating.pressure_out == pytest.approx(15.5e6)
 
-    # 3. `preset: banana` no topo lista todos os presets legíveis em `io/presets/`
+    # 3. `preset: banana` no topo lista os exemplos legíveis em `examples/`
     with pytest.raises(InputValidationError) as exc_b:
         SimulationInput.from_yaml("preset: banana\n")
     bmsg = str(exc_b.value)
     assert "Ops! Isso não está certo em `preset`" in bmsg
     assert "westinghouse_17x17" in bmsg
     assert "core_custom_reactor" in bmsg
-    assert "io/presets/" in bmsg
+    assert "examples/" in bmsg
 
     # 4. Referência circular entre arquivos de preset é bloqueada com diagnóstico claro
     cyc_a = tmp_path / "cyc_a.yaml"
@@ -926,19 +937,23 @@ def test_cli_init_validate_run_schema_and_banana_exit_codes(
     """Testa todos os subcomandos da CLI `pysubchannel` (incluindo presets, atalho direto e banana)."""
     out_yaml = tmp_path / "caso_cli.yaml"
 
-    # 0. presets (listar todos, inspecionar um e banana)
+    # 0. examples (listar todos, inspecionar um, alias presets e banana)
+    assert cli_main(["examples"]) == 0
+    e_list = capsys.readouterr().out
+    assert "westinghouse_17x17" in e_list and "core_custom_reactor_7x7" in e_list
     assert cli_main(["presets"]) == 0
     p_list = capsys.readouterr().out
-    assert "westinghouse_17x17" in p_list and "core_custom_reactor" in p_list
-    assert cli_main(["presets", "westinghouse_17x17"]) == 0
+    assert "westinghouse_17x17" in p_list
+    assert cli_main(["examples", "bundles/westinghouse_17x17"]) == 0
     p_show = capsys.readouterr().out
     assert "guide_tube_positions:" in p_show and "12.60 mm" in p_show
-    assert cli_main(["presets", "banana"]) == 2
+    assert cli_main(["examples", "banana"]) == 2
     assert "Ops! Isso não está certo" in capsys.readouterr().err
 
-    # 1. init
+    # 1. init (remove flag is_example automaticamente ao salvar em -o)
     assert cli_main(["init", "bundle", "-o", str(out_yaml)]) == 0
     assert out_yaml.is_file()
+    assert not is_example_file(out_yaml.read_text(encoding="utf-8"), out_yaml)
 
     # Ajusta para analytic + n_z pequeno para execução instantânea na CLI
     text = out_yaml.read_text(encoding="utf-8")
@@ -976,17 +991,18 @@ def test_cli_init_validate_run_schema_and_banana_exit_codes(
 
 
 def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) -> None:
-    """Todos os exemplos em `examples/inputs/*.yaml` validam, e o reator 100% customizado + PSBT executam."""
-    examples_dir = REPO_ROOT / "examples" / "inputs"
-    yaml_files = sorted(examples_dir.glob("*.yaml"))
-    assert len(yaml_files) >= 6
+    """Todos os exemplos em `examples/<tema>/*.yaml` validam, e NuScale/customizado/PSBT executam."""
+    examples_dir = REPO_ROOT / "examples"
+    sim_entries = [e for e in list_examples() if e.kind == "simulation"]
+    assert len(sim_entries) >= 20
 
-    for yf in yaml_files:
-        sim = validate_input(yf)
+    for entry in sim_entries:
+        assert is_example_file(entry.path.read_text(encoding="utf-8"), None) is True
+        sim = validate_input(entry.path)
         assert sim.mode in ("bundle", "core", "psbt")
 
     # 1. Executa integralmente o reator SMR NuScale NPM-160 (37 elementos, 360° multi-escala)
-    nuscale_path = examples_dir / "nuscale_smr.yaml"
+    nuscale_path = examples_dir / "full_core" / "core_nuscale_smr.yaml"
     res_ns = run_input_file(nuscale_path, output_dir=tmp_path / "nuscale_out")
     assert res_ns.core_model is not None
     assert res_ns.core_model.n_assemblies == 37
@@ -1008,7 +1024,7 @@ def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) 
     assert res_ns.exported_files["axial_csv"].is_file()
 
     # 2. Executa integralmente o reator 100% criado pelo usuário (sem presets ocultos)
-    custom_path = examples_dir / "reator_customizado_completo.yaml"
+    custom_path = examples_dir / "full_core" / "core_custom_reactor_7x7.yaml"
     res_custom = run_input_file(custom_path, output_dir=tmp_path / "custom_reactor_out")
     assert res_custom.core_model is not None
     assert res_custom.core_model.n_assemblies == 21
@@ -1033,8 +1049,11 @@ def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) 
     assert res_custom.exported_files["assemblies_csv"].is_file()
     assert res_custom.exported_files["axial_csv"].is_file()
 
-    # 2. Executa o exemplo PSBT B5 offline
-    res_psbt = run_input_file(examples_dir / "psbt_b5_51121.yaml", output_dir=tmp_path / "psbt_out")
+    # 3. Executa o exemplo PSBT B5 offline
+    res_psbt = run_input_file(
+        examples_dir / "benchmarks_psbt" / "psbt_b5_51121.yaml",
+        output_dir=tmp_path / "psbt_out",
+    )
     assert res_psbt.report.converged
     assert res_psbt.report.mass_balance_error < 1e-12
     assert res_psbt.report.energy_balance_error < 1e-11
@@ -1048,7 +1067,7 @@ def test_grade_detalhada_materiais_preset_and_db_templates_cli(
     from pysubchannel.core.database import MaterialDatabase, SpacerGridDatabase
 
     # 1. Exemplo executável com Anexo A (Santos 2012) + decaimento Yang-Chung + ATF (U3Si2/FeCrAl)
-    atf_example = REPO_ROOT / "examples" / "inputs" / "grade_anexo_a_e_materiais_atf.yaml"
+    atf_example = REPO_ROOT / "examples" / "grids_and_materials" / "grade_anexo_a_materiais_atf.yaml"
     assert atf_example.is_file()
     res_atf = run_input_file(atf_example, output_dir=tmp_path / "atf_out")
     assert res_atf.report.converged
@@ -1129,3 +1148,74 @@ solver:
     assert res_cust.report.mass_balance_error < 1e-12
     assert res_cust.report.energy_balance_error < 1e-11
     assert res_cust.session.fuel_state is not None
+
+
+def test_coupling_yaml_demo_roundtrip_and_banana(tmp_path: Path) -> None:
+    """Valida YAML de acoplamento multifísico, round-trip, diagnóstico banana e CLI coupling."""
+    from pysubchannel.io.cli import main as cli_main
+
+    demo_path = (
+        Path(__file__).resolve().parent.parent
+        / "examples"
+        / "multiphysics_coupling"
+        / "multiphysics_coupling_demo.yaml"
+    )
+    sim = SimulationInput.from_file(demo_path)
+    assert sim.coupling.mode != "none"
+
+    rt_path = tmp_path / "coupling_rt.yaml"
+    sim.to_yaml(rt_path)
+    sim2 = SimulationInput.from_file(rt_path)
+    assert sim2.coupling == sim.coupling
+
+    # Diagnóstico "banana" em campos de coupling:
+    bad_yaml = """
+case:
+  name: bad_coupling
+geometry:
+  type: bundle
+  n_rods: 2
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 1.0 m
+  n_z: 4
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3000.0
+  t_inlet: 295 C
+  q_rod_avg: 18 kW/m
+coupling:
+  mode: banana
+  relaxation:
+    scheme: banana
+  precice:
+    scenario: banana
+"""
+    with pytest.raises(InputValidationError) as exc_info:
+        SimulationInput.from_yaml(bad_yaml)
+    msg = str(exc_info.value)
+    assert "coupling.mode" in msg
+    assert "coupling.relaxation.scheme" in msg
+    assert "coupling.precice.scenario" in msg
+
+    # CLI coupling subcomandos
+    cli_main(["coupling", "status"])
+    xml_out = tmp_path / "precice-config.xml"
+    cli_main(
+        [
+            "coupling",
+            "precice-config",
+            "three_way_openfoam_subchannel_offbeat",
+            "-o",
+            str(xml_out),
+        ]
+    )
+    assert xml_out.is_file()
+    assert "precice-configuration" in xml_out.read_text(encoding="utf-8")
+
+    fmu_out = tmp_path / "demo.fmu"
+    cli_main(["coupling", "export-fmu", str(demo_path), "-o", str(fmu_out)])
+    assert fmu_out.is_file()
+
+    cli_main(["coupling", "fmi-manifest", "--inlet-bc", "temperature"])
+    cli_main(["coupling", "gci-demo"])

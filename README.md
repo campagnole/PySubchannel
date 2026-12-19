@@ -17,6 +17,18 @@ Código aberto e modular de análise termo-hidráulica por subcanal para reatore
 >
 > Além de produzir um código para estudos e ensino de engenharia nuclear, o projeto pretende **testar os limites das ferramentas atuais de IA no desenvolvimento de códigos complexos na área nuclear**, adotando uma filosofia estruturada de arquivos e pastas para orientar o desenvolvimento.
 
+## Destaques da Versão 0.5.3 (Paradigma de Arquivos, Exemplos Protegidos, `NOME_RES` & Condição Inicial)
+- **Paradigma Clássico Baseado em Arquivos (Zero Presets Hardcoded):** a interface gráfica (`pysubchannel-gui`) removeu os seletores de presets embutidos e passou a operar com barra fixa de projeto (**Novo / Abrir / Exemplos / Salvar / Salvar como / Resultados & CI**), pasta de trabalho (`workdir`) persistente, navegador de arquivos web leve embutido (`/api/fs/list`, `/api/fs/mkdir` com atalhos, filtro e criação de pasta — sem subprocesso `tkinter`), importação nativa pelo navegador (`<input type="file">` e *Drag-and-Drop* via `/api/case/open-content`) e sincronização cirúrgica entre o formulário lateral e o arquivo `.yaml` (preservando blocos avançados não mapeados).
+- **Exemplos Temáticos & Proteção contra Sobrescrita (`is_example`):** a pasta `examples/` foi reorganizada em subpastas temáticas (`bundles/`, `grids_and_materials/`, `full_core/`, `transients/`, `benchmarks_psbt/`, `optimization_dakota/`, `multiphysics_coupling/` e `scripts/`), e `src/pysubchannel/io/presets/` foi removido. Arquivos dentro de `examples/` ou que carreguem `case.is_example: true` (ou `# pysubchannel-example: true` nas primeiras 15 linhas) são protegidos contra sobrescrita — permitindo que usuários definam seus próprios arquivos-exemplo em qualquer pasta (`Save` redireciona para `Save As`, removendo a flag por padrão).
+- **Pasta Automática de Resultados `<workdir>/<NOME>_RES/`:** CLI e GUI gravam um pacote completo (`manifest.json`, `input_snapshot.yaml`, `checkpoint.npz`, `gui_result.json`, `transient_frames.json`, `core_drilldowns.json`, `summary.json`, CSVs e subpastas sob demanda `vtk/`, `dakota/`, `coupling/`). Ao abrir um `.yaml`, o resultado existente é recarregado automaticamente com badge de status (`loaded` ou `stale` via hash SHA-256 do snapshot).
+- **Condição Inicial (Estacionário *Warm-Start* & Transiente *Restart*):** resultados salvos (`*_RES/` ou `.npz`) podem ser usados como condição inicial em novas simulações estacionárias ou transientes (incluindo continuação e partida a partir de estado estacionário com auto-inicialização de `fuel_state`/`kinetics_state`), com **interpolação axial automática** em coordenada normalizada $\xi \in [0, 1]$ quando `n_z`/`z_nodes` diferem (exigindo mesma topologia `(n_ch, n_gap)`).
+
+## Destaques da Versão 0.5.0 (Onda 5 — Acoplamento Multifísico & Incerteza GCI)
+- **Isolamento 1D + Deformação Axial 2D & `pressure_out` Vetorial:** os kernels 1D originais (`numba_cpu.py` e `core/fuel.py`) permanecem 100% intocados; geometrias axialmente deformadas despacham automaticamente para `backends/numba_cpu_deformed.py` (estacionário e transiente) com suporte a `apply_rod_radius_deformation`, `pressure_out` vetorial por subcanal e contorno estrutural Robin–Neumann (`q_wall`, `delta_r_clad`, `t_fuel_doppler`) ou Dirichlet.
+- **OpenMC / Serpent 2 + Incerteza GCI (Vieira et al., 2020):** `MeshMapper` conservativo (1:1, axial, 2D CSR, 3D, não estruturado), relaxação Picard / Robbins-Monro / Aitken $\Delta^2$, critério estatístico MC opcional ($\sigma(k_{\text{eff}})$ / $\sigma(P)$), drivers `openmc.lib`, *subprocess* XML/H5, **Serpent 2 IFC** (tipos 2 e 7) e módulo `coupling/uncertainty.py` com **GCI / extrapolação de Richardson** (Celik et al., 2008).
+- **preCICE v3 (2/3/4-Way) & FMI 2.0 Co-Simulation:** acoplamento *out-of-process* com **OpenFOAM** (`mass_flow_enthalpy` ou `velocity_temperature` + `pressure_out` vetorial) e **OFFBEAT**, `Multiphysics4WayOrchestrator`, exportação `.fmu` portátil (ou `pythonfmu` lazy), `FMICoSimMaster` (explícito/implícito com rollback via `FMUstate`) e Estúdio de Acoplamento ativo na GUI Web (`pysubchannel-gui`).
+- **CLI & Exemplos de Acoplamento:** `pysubchannel coupling status`, `precice-config`, `export-fmu`, `fmi-manifest` e `gci-demo`, além dos scripts em `examples/multiphysics_coupling/` e do YAML `examples/multiphysics_coupling/multiphysics_coupling_demo.yaml`.
+
 ## Destaques da Versão 0.4.0 (Onda 4 — Solver Transiente Implícito, Cinética 0D & Calor de Decaimento)
 - **Solver Transiente Implícito pré-CHF (`dt > 0`, `m_dot >= 0`, `h <= h_g`):** formulação Backward Euler acoplada (`SubchannelSession.solve(dt=...)`) com estabilização de compressibilidade em modo transitório, sub-stepping automático (`dt/2`), *rollback* limpo via `SessionCheckpoint` (memória e `.npz` atômico), acoplamento Picard *tight* `cinética/decaimento ↔ vareta ↔ fluido`, `DNBR` baseado em fluxo de parede real `q''_wall` e inserção dinâmica da aranha RCCA (`CoreModel.with_spider_insertion`).
 - **Condução Radial 1D Transiente & Tubo Aquecedor Elétrico PSBT:** `cp(T)` tabulado / energia interna exata `u(T)` para `pwr_pellet` e novo `rod_type="heater_tube"` (`Inconel-600` + isolante `boron_nitride`/`alumina` e espessura axial variável `r_clad_inner_z`), mantendo regressão zero bit-a-bit no estacionário.
@@ -72,29 +84,38 @@ pip install -e ".[dev,thermo,fullcore]"
 ## Execução por Arquivo Único (CLI), Testes, Exemplos e Interface Gráfica
 
 ```bash
-# Listar/inspecionar presets YAML legíveis, gerar um caso, validar ("banana") e executar:
-pysubchannel presets
-pysubchannel presets westinghouse_17x17
-pysubchannel init custom_reactor -o meu_reator.yaml
+# Listar/inspecionar exemplos YAML temáticos, gerar um caso (sem flag is_example), validar ("banana") e executar:
+pysubchannel examples
+pysubchannel examples bundles/westinghouse_17x17
+pysubchannel init full_core/core_custom_reactor_7x7 -o meu_reator.yaml
 pysubchannel validate meu_reator.yaml
-pysubchannel run meu_reator.yaml        # ou diretamente: pysubchannel meu_reator.yaml
-pysubchannel schema solver.void_model   # consulta opções de qualquer campo no terminal
+pysubchannel run meu_reator.yaml --workdir ./trabalho   # grava em ./trabalho/meu_reator_RES/
+pysubchannel schema solver.void_model                  # consulta opções de qualquer campo no terminal
 
 # Rodar os exemplos prontos de arquivo único (incluindo o reator 100% customizado):
-pysubchannel run examples/inputs/reator_customizado_completo.yaml
-pysubchannel run examples/inputs/pwr_3x3.yaml
-pysubchannel run examples/inputs/beavrs_quarter_zooming.yaml
-pysubchannel run examples/inputs/psbt_b5_51121.yaml
-pysubchannel run examples/inputs/transiente_lofa_pwr3x3.yaml
-pysubchannel run examples/inputs/transiente_scram_decaimento.yaml
-pysubchannel run examples/inputs/transiente_ria_cinetica.yaml
+pysubchannel run examples/full_core/core_custom_reactor_7x7.yaml
+pysubchannel run examples/bundles/pwr_3x3.yaml
+pysubchannel run examples/full_core/core_beavrs_quarter_zooming.yaml
+pysubchannel run examples/benchmarks_psbt/psbt_b5_51121.yaml
+pysubchannel run examples/transients/transient_lofa_pwr3x3.yaml
+pysubchannel run examples/transients/transient_scram_decay.yaml
+pysubchannel run examples/transients/transient_ria_kinetics.yaml
 pysubchannel db kinetics
+
+# Acoplamento multifísico (v0.5.0+):
+pysubchannel coupling status
+pysubchannel coupling precice-config --scenario three_way_openfoam_subchannel_offbeat -o precice-config.xml
+pysubchannel coupling export-fmu examples/multiphysics_coupling/multiphysics_coupling_demo.yaml -o pysubchannel.fmu
+pysubchannel coupling gci-demo
+python examples/multiphysics_coupling/run_openmc_coupling_demo.py
+python examples/multiphysics_coupling/run_precice_3way_demo.py
+python examples/multiphysics_coupling/run_fmi_cosim_demo.py
 
 # Suíte de testes e scripts Python didáticos:
 pytest -v
-python examples/run_pwr_3x3.py
-python examples/run_core_multiscale.py
-python examples/validate_psbt.py
+python examples/scripts/run_pwr_3x3.py
+python examples/scripts/run_core_multiscale.py
+python examples/scripts/validate_psbt.py
 ```
 
 Para abrir a **interface gráfica web local** (painel de configurações à esquerda e visualizações 2D/1D/radial/VTK à direita, sem dependências Qt):
@@ -145,7 +166,7 @@ py-subchannel/
 │   └── io/                     # Arquivo único YAML (estilo OpenMC), diagnóstico "banana", CLI e VTK 3D (.vtu)
 ├── tests/                      # Suíte de verificação física (monofásico, vareta, bifásico, PSBT, núcleo multi-escala, GUI)
 ├── validation/psbt/            # Suíte reprodutível PSBT, lançadores .bat/.sh e baselines v0.2.0 / v0.2.5 / v0.3.0
-├── examples/                   # Scripts didáticos (feixe 3x3, núcleo BEAVRS multi-escala, PSBT, Dakota e GUI)
+├── examples/                   # Exemplos YAML temáticos (protegidos por is_example) e scripts didáticos
 └── CHANGELOG.md                # Histórico de versões e fronteiras v0.2.0 / v0.2.5 / v0.3.0
 ```
 

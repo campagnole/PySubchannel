@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numpy.typing import NDArray
@@ -90,6 +90,14 @@ class SubchannelGeometry:
     outlet_blocked: NDArray[np.int8] = field(default_factory=_empty_1d_i8)
     # Índice de grupo grosso por subcanal para pré-condicionador de 2 níveis (vazio = agregação automática): (n_ch,)
     coarse_group: NDArray[np.int32] = field(default_factory=_empty_1d_i32)
+
+    # Campos opcionais de deformação geométrica axial 2D (Onda 5, v0.5.0)
+    # shape (0, 0) quando inativo ou (n_z, n_ch) / (n_z, n_gap) quando ativo
+    area_z: NDArray[np.float64] = field(default_factory=_empty_2d)
+    wetted_perim_z: NDArray[np.float64] = field(default_factory=_empty_2d)
+    heated_perim_z: NDArray[np.float64] = field(default_factory=_empty_2d)
+    dh_z: NDArray[np.float64] = field(default_factory=_empty_2d)
+    gap_width_z: NDArray[np.float64] = field(default_factory=_empty_2d)
 
     def __post_init__(self) -> None:
         n_z = int(self.dz.shape[0])
@@ -204,6 +212,133 @@ class SubchannelGeometry:
             object.__setattr__(
                 self, "coarse_group", np.ascontiguousarray(self.coarse_group, dtype=np.int32)
             )
+
+        # Validação dos campos opcionais de deformação axial 2D (v0.5.0)
+        ch_2d_pos = ("area_z", "wetted_perim_z", "dh_z")
+        ch_2d_nonneg = ("heated_perim_z",)
+        for name in (*ch_2d_pos, *ch_2d_nonneg):
+            arr = getattr(self, name)
+            if arr.shape == (0, 0):
+                object.__setattr__(self, name, np.empty((0, 0), dtype=np.float64))
+            else:
+                if arr.shape != (n_z, n_ch):
+                    raise ValueError(
+                        f"Campo '{name}' deve ter shape ({n_z}, {n_ch}) ou (0, 0), recebido {arr.shape}."
+                    )
+                arr_c = np.ascontiguousarray(arr, dtype=np.float64)
+                if not np.all(np.isfinite(arr_c)):
+                    raise ValueError(f"Campo '{name}' contém valores não finitos (NaN/Inf).")
+                if name in ch_2d_pos and np.any(arr_c <= 0.0):
+                    raise ValueError(f"Campo '{name}' deve ser estritamente positivo (> 0).")
+                if name in ch_2d_nonneg and np.any(arr_c < 0.0):
+                    raise ValueError(f"Campo '{name}' deve ser não negativo (>= 0).")
+                object.__setattr__(self, name, arr_c)
+
+        if self.gap_width_z.shape == (0, 0):
+            object.__setattr__(self, "gap_width_z", np.empty((0, 0), dtype=np.float64))
+        else:
+            if self.gap_width_z.shape != (n_z, n_gap):
+                raise ValueError(
+                    f"Campo 'gap_width_z' deve ter shape ({n_z}, {n_gap}) ou (0, 0), "
+                    f"recebido {self.gap_width_z.shape}."
+                )
+            gw_c = np.ascontiguousarray(self.gap_width_z, dtype=np.float64)
+            if not np.all(np.isfinite(gw_c)) or np.any(gw_c <= 0.0):
+                raise ValueError("Campo 'gap_width_z' deve ser finito e estritamente positivo (> 0).")
+            object.__setattr__(self, "gap_width_z", gw_c)
+
+    @property
+    def has_axial_deformation(self) -> bool:
+        """Indica se há geometria axialmente deformada 2D ativa."""
+        return (
+            self.area_z.shape == (self.n_z, self.n_ch)
+            or self.wetted_perim_z.shape == (self.n_z, self.n_ch)
+            or self.heated_perim_z.shape == (self.n_z, self.n_ch)
+            or self.dh_z.shape == (self.n_z, self.n_ch)
+            or self.gap_width_z.shape == (self.n_z, self.n_gap)
+        )
+
+    def effective_area_2d(self) -> NDArray[np.float64]:
+        """Retorna área de escoamento 2D `(n_z, n_ch)` C-contígua em SI [m²]."""
+        if self.area_z.shape == (self.n_z, self.n_ch):
+            return np.ascontiguousarray(self.area_z, dtype=np.float64)
+        return np.ascontiguousarray(
+            np.broadcast_to(self.area[None, :], (self.n_z, self.n_ch)), dtype=np.float64
+        )
+
+    def effective_wetted_perim_2d(self) -> NDArray[np.float64]:
+        """Retorna perímetro molhado 2D `(n_z, n_ch)` C-contíguo em SI [m]."""
+        if self.wetted_perim_z.shape == (self.n_z, self.n_ch):
+            return np.ascontiguousarray(self.wetted_perim_z, dtype=np.float64)
+        return np.ascontiguousarray(
+            np.broadcast_to(self.wetted_perim[None, :], (self.n_z, self.n_ch)), dtype=np.float64
+        )
+
+    def effective_heated_perim_2d(self) -> NDArray[np.float64]:
+        """Retorna perímetro aquecido 2D `(n_z, n_ch)` C-contíguo em SI [m]."""
+        if self.heated_perim_z.shape == (self.n_z, self.n_ch):
+            return np.ascontiguousarray(self.heated_perim_z, dtype=np.float64)
+        return np.ascontiguousarray(
+            np.broadcast_to(self.heated_perim[None, :], (self.n_z, self.n_ch)), dtype=np.float64
+        )
+
+    def effective_dh_2d(self) -> NDArray[np.float64]:
+        """Retorna diâmetro hidráulico 2D `(n_z, n_ch)` C-contíguo em SI [m]."""
+        if self.dh_z.shape == (self.n_z, self.n_ch):
+            return np.ascontiguousarray(self.dh_z, dtype=np.float64)
+        return np.ascontiguousarray(
+            np.broadcast_to(self.dh[None, :], (self.n_z, self.n_ch)), dtype=np.float64
+        )
+
+    def effective_gap_width_2d(self) -> NDArray[np.float64]:
+        """Retorna largura de gap 2D `(n_z, n_gap)` C-contígua em SI [m]."""
+        if self.gap_width_z.shape == (self.n_z, self.n_gap):
+            return np.ascontiguousarray(self.gap_width_z, dtype=np.float64)
+        return np.ascontiguousarray(
+            np.broadcast_to(self.gap_width[None, :], (self.n_z, self.n_gap)), dtype=np.float64
+        )
+
+    def with_axial_deformation(
+        self,
+        area_z: NDArray[np.float64],
+        wetted_perim_z: NDArray[np.float64] | None = None,
+        heated_perim_z: NDArray[np.float64] | None = None,
+        dh_z: NDArray[np.float64] | None = None,
+        gap_width_z: NDArray[np.float64] | None = None,
+    ) -> SubchannelGeometry:
+        """Retorna nova `SubchannelGeometry` com campos axiais 2D validados (SI)."""
+        a2 = np.ascontiguousarray(area_z, dtype=np.float64)
+        pw2 = (
+            np.ascontiguousarray(wetted_perim_z, dtype=np.float64)
+            if wetted_perim_z is not None
+            else self.effective_wetted_perim_2d().copy()
+        )
+        ph2 = (
+            np.ascontiguousarray(heated_perim_z, dtype=np.float64)
+            if heated_perim_z is not None
+            else self.effective_heated_perim_2d().copy()
+        )
+        if dh_z is not None:
+            dh2 = np.ascontiguousarray(dh_z, dtype=np.float64)
+        else:
+            if pw2.shape != (self.n_z, self.n_ch) or np.any(pw2 <= 0.0):
+                raise ValueError(
+                    "wetted_perim_z deve ter shape (n_z, n_ch) e ser > 0 para calcular dh_z."
+                )
+            dh2 = np.ascontiguousarray(4.0 * a2 / pw2, dtype=np.float64)
+        gw2 = (
+            np.ascontiguousarray(gap_width_z, dtype=np.float64)
+            if gap_width_z is not None
+            else self.effective_gap_width_2d().copy()
+        )
+        return replace(
+            self,
+            area_z=a2,
+            wetted_perim_z=pw2,
+            heated_perim_z=ph2,
+            dh_z=dh2,
+            gap_width_z=gw2,
+        )
 
     @property
     def n_z(self) -> int:

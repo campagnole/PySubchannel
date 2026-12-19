@@ -1,4 +1,4 @@
-# Especificação da Interface por Arquivo Único de Entrada — PySubchannel (`v0.4.0`)
+# Especificação da Interface por Arquivo Único de Entrada — PySubchannel (`v0.5.3`)
 
 Este documento define o contrato normativo da camada de entrada declarativa por arquivo único (**Anel 3 — `src/pysubchannel/io/`**), inspirada na ergonomia declarativa do **OpenMC** e no recurso de diagnóstico **"banana"** do **OpenFOAM**.
 
@@ -26,12 +26,19 @@ Este documento define o contrato normativo da camada de entrada declarativa por 
 ## 2. Estrutura Canônica do Arquivo Único
 
 ```yaml
-preset: westinghouse_17x17  # Opcional: herda qualquer arquivo YAML em io/presets/ ou caminho .yaml do usuário
+preset: ./meu_caso_base.yaml  # Opcional: herda qualquer arquivo YAML do usuário ou exemplo (ex.: bundles/pwr_3x3)
 
 case:                    # Opcional: metadados de identificação
   name: meu_caso
   description: "Descrição breve da análise"
   schema_version: 1
+  is_example: false      # Se true, protege o arquivo contra sobrescrita direta na GUI (Save -> Save As)
+
+initial_condition:       # Opcional (v0.5.3): reutiliza pasta NOME_RES ou checkpoint .npz como IC
+  enabled: true
+  source: ./caso_base_RES   # ou caminho para checkpoint.npz (aceita pasta *_RES)
+  allow_axial_interpolation: true  # interpola axialmente se n_z/z_nodes diferir (exige mesmo n_ch, n_gap)
+  reset_time: false      # true: reinicia t=0/t_start ao continuar um transiente
 
 geometry:                # Obrigatório: tipo 'bundle', 'core' ou 'psbt'
   type: bundle           # "bundle" | "core" | "psbt"
@@ -104,6 +111,51 @@ transient:               # Opcional: solver transiente implícito pré-CHF (v0.4
     operating_time_s: 365 d
     safety_factor: 1.0
     include_actinides: true
+
+coupling:                # Opcional: acoplamento multifísico (v0.5.0)
+  mode: none             # "none" | "openmc" | "serpent" | "precice" | "fmi" | "four_way"
+  relaxation:
+    scheme: picard       # "picard" | "robbins_monro" | "aitken"
+    omega: 0.5
+    omega_min: 0.05
+    omega_max: 1.0
+    robbins_monro_offset: 1.0
+  mapping:
+    mode: one_to_one     # "one_to_one" | "conservative_mesh" | "unstructured"
+    power_tol: 1.0e-12
+  uncertainty_gci:
+    enabled: false       # GCI / Richardson (Vieira et al., 2020; Celik et al., 2008)
+    mesh_levels: [6, 12, 24]
+    safety_factor: 1.25
+    mc_coverage_k: 2.0
+  openmc:
+    driver: surrogate    # "surrogate" | "lib" | "subprocess"
+    max_iterations: 20
+    tol_power: 1.0e-4
+    tol_t_fuel_k: 0.5
+    tol_rho_kg_m3: 0.5
+    tol_keff_pcm: 10.0
+    use_mc_sigma: false
+    mc_noise_rel: 0.0
+    working_dir: null
+  serpent:
+    ifc_file: null
+    power_file: null
+    res_file: null
+    material_name: water
+  precice:
+    scenario: three_way_openfoam_subchannel_offbeat
+    config_file: precice-config.xml
+    participant_name: PySubchannel
+    cfd_inlet_mode: mass_flow_enthalpy  # ou "velocity_temperature"
+    structural_mode: robin_neumann      # ou "dirichlet_deformation"
+    time_window_size: 0.1 s
+    max_time: 1.0 s
+  fmi:
+    inlet_bc_type: enthalpy             # "enthalpy" | "temperature"
+    model_name: PySubchannelFMU
+    step_size: 0.1 s
+    implicit_coupling: false
 ```
 
 ---
@@ -132,26 +184,45 @@ transient:               # Opcional: solver transiente implícito pré-CHF (v0.4
 ## 4. Interfaces de Execução (CLI e API Python estilo OpenMC)
 
 ### 4.1 Linha de Comando (`pysubchannel` / `python -m pysubchannel`)
-- `pysubchannel run caso.yaml` (ou atalho direto `pysubchannel caso.yaml`)
+- `pysubchannel run caso.yaml [--workdir PASTA] [-o PASTA_SAIDA]` (ou atalho direto `pysubchannel caso.yaml`) — por padrão grava o pacote completo de resultados em `<workdir>/<NOME>_RES/`, onde `NOME` é o *stem* do arquivo `.yaml` (ex.: `caso.yaml` → `./caso_RES/`)
 - `pysubchannel validate caso.yaml [--check-build]`
-- `pysubchannel presets [nome]` — lista todos os arquivos `.yaml` de presets oficiais em `src/pysubchannel/io/presets/` (ou imprime o conteúdo legível de um preset)
-- `pysubchannel init [preset|materials_db|grids_db] [-o arquivo.yaml]` — copia um arquivo de preset legível (ex.: `grade_detalhada_materiais`) ou um template editável de banco de dados customizado (`materials_db` / `grids_db`)
+- `pysubchannel examples [tema_ou_nome]` (alias retrocompatível: `presets`) — lista todos os exemplos YAML autocontidos em `examples/` organizados por subpasta temática (ou imprime o conteúdo legível de um exemplo)
+- `pysubchannel init [exemplo|materials_db|grids_db] [-o arquivo.yaml]` — copia um arquivo de exemplo de `examples/` (removendo automaticamente `is_example: true` para edição livre) ou um template editável de banco de dados customizado (`materials_db` / `grids_db`)
 - `pysubchannel schema [caminho]` (aliases: `banana`, `help-input`)
 - `pysubchannel db [materials|grids|assemblies|kinetics|benchmarks] [nome] [--db-file arquivo.yaml]` — inspeciona e audita os bancos de dados YAML modulares (materiais de pastilha/revestimento/isolante, coeficientes de arrasto Tabela A.1, templates e bancos de grades espaçadoras, cinética pontual 0D / calor de decaimento ANSI/ANS-5.1 e elementos padrão)
+- `pysubchannel coupling status` — exibe disponibilidade real de dependências opcionais (`openmc`, `precice`, `fmpy`, `pythonfmu`, `h5py`)
+- `pysubchannel coupling precice-config <scenario> [-o precice-config.xml]` — gera arquivo XML preCICE v3 para 2/3/4 participantes
+- `pysubchannel coupling export-fmu <caso.yaml> -o <saida.fmu> [--inlet-bc enthalpy|temperature] [--pythonfmu]` — exporta pacote FMU FMI 2.0 CS
+- `pysubchannel coupling fmi-manifest [--xml] [--inlet-bc enthalpy|temperature]` — imprime manifesto de variáveis SI ou `modelDescription.xml`
+- `pysubchannel coupling gci-demo [--n-z 6,12,24]` — executa demonstração de incerteza de discretização GCI (Vieira et al., 2020)
 - `pysubchannel --version`
 
-### 4.2 Presets Legíveis e Templates de Bancos YAML (`src/pysubchannel/io/presets/` e `data/templates/`)
-Todos os 13 presets oficiais (`pwr_3x3.yaml`, `grade_detalhada_materiais.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `westinghouse_16x16_ngf.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_heterogeneous_mixed.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são **arquivos YAML reais, autocontidos, comentados e imediatamente executáveis** com todos os diâmetros, passos, posições de tubos guias, grades espaçadoras, materiais modulares (`fuel_material`/`clad_material`), mapas de núcleo e condições operacionais declarados à vista (incluindo as dimensões oficiais de Angra 1 16STD/16NGF e Angra 2 de Boone et al., 2004 e Faria & Sadde, 2011).
-- **Templates para definir grades e propriedades customizadas fora do código:**
-  - `pysubchannel init grade_detalhada_materiais -o meu_caso.yaml` — caso executável completo demonstrando perda de carga mecanística Anexo A (`loss_model: chun_oh_in`, espessura da tira, formas Tabela A.1, áreas projetadas, decaimento pós-grade `yang_chung_1996` em 2 escalas) e materiais modulares (`fuel_material`, `clad_material`, `fuel_porosity`).
-  - `pysubchannel init materials_db -o meus_materiais.yaml` (espelho em [`examples/databases/materials_custom_template.yaml`](../examples/databases/materials_custom_template.yaml)) — template completo para declarar novos combustíveis, revestimentos e presets de vareta nas 4 leis (`fink_maxwell_eucken`, `polynomial`, `tabulated`, `constant`), referenciado via `fuel.materials_db`.
-  - `pysubchannel init grids_db -o minhas_grades.yaml` (espelho em [`examples/databases/spacer_grids_custom_template.yaml`](../examples/databases/spacer_grids_custom_template.yaml)) — template completo para customizar coeficientes de arrasto Tabela A.1 (`drag_coefficients`), templates de grades (`grid_templates`) e bancos axiais (`grid_banks`), referenciado via `spacer_grids.grids_db`.
-- Referências `preset: <nome>` (no topo do arquivo ou em `geometry.preset`) ou `preset: ./meu_base.yaml` carregam diretamente os dados desses arquivos YAML e mesclam os overrides do usuário.
-- Consulte [`examples/inputs/grade_anexo_a_e_materiais_atf.yaml`](../examples/inputs/grade_anexo_a_e_materiais_atf.yaml) (feixe 5×5 com grades Anexo A de Santos 2012 + mistura Yang-Chung + vareta ATF `u3si2`/`fecral`), [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](../examples/inputs/nucleo_heterogeneo_anomalo.yaml), [`examples/inputs/nuscale_smr.yaml`](../examples/inputs/nuscale_smr.yaml) e [`examples/inputs/reator_customizado_completo.yaml`](../examples/inputs/reator_customizado_completo.yaml).
+### 4.2 Estrutura Temática de `examples/` e Proteção `is_example` (`v0.5.3`)
+Na versão **`v0.5.3`**, o diretório `src/pysubchannel/io/presets/` foi removido e todos os presets passaram a existir como arquivos `.yaml` autocontidos em **`examples/`**, organizados em subpastas temáticas (fonte única para GUI e CLI):
+- `examples/bundles/` — feixes e elementos PWR (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16_angra2.yaml`, `westinghouse_16x16_angra1_16std.yaml`, `westinghouse_16x16_angra1_16ngf.yaml`, `pwr_custom_bundle.yaml`).
+- `examples/grids_and_materials/` — grades espaçadoras detalhadas Anexo A Santos (2012), materiais ATF e templates customizáveis (`santos_2012_cdtn_5x5.yaml`, `grade_anexo_a_materiais_atf.yaml`, `materials_custom_template.yaml`, `spacer_grids_custom_template.yaml`).
+- `examples/full_core/` — núcleos multi-escala, heterogêneos e SMR (`core_beavrs_quarter_zooming.yaml`, `core_beavrs_quarter_lumped.yaml`, `core_beavrs_quarter_pin_by_pin.yaml`, `core_beavrs_full_lumped.yaml`, `core_minicore_3x3_zooming.yaml`, `core_heterogeneous_mixed.yaml`, `core_nuscale_smr.yaml`, `core_custom_reactor_7x7.yaml`).
+- `examples/transients/` — transientes pré-CHF (`transient_lofa_pwr3x3.yaml`, `transient_scram_decay.yaml`, `transient_ria_kinetics.yaml`, `transient_power_ramp.yaml`, `transient_depressurization.yaml`, `transient_psbt_7t_dp.yaml`).
+- `examples/benchmarks_psbt/` — benchmarks OECD/NEA PSBT (`psbt_b5_51121.yaml`, `psbt_s1_12223.yaml`).
+- `examples/optimization_dakota/` — estudos Dakota (`spacer_grid_study.yaml`, `dakota_spacer_opt.in`, `run_spacer_study.py`).
+- `examples/multiphysics_coupling/` — acoplamento multifísico (`multiphysics_coupling_demo.yaml` e demos Python OpenMC/preCICE/FMI).
+- `examples/scripts/` — scripts didáticos (`run_pwr_3x3.py`, `run_core_multiscale.py`, `run_gui.py`, `validate_psbt.py`).
 
-### 4.3 API Python (`pysubchannel.io`)
+**Proteção de Arquivos de Exemplo:** qualquer arquivo YAML localizado dentro de `examples/`, ou que contenha `case.is_example: true` (ou a diretiva de comentário `# pysubchannel-example: true` nas primeiras 15 linhas, útil para templates de bancos sem seção `case:`), é tratado como **exemplo protegido**. Na GUI, **Salvar** redireciona automaticamente para **Salvar Como**, limpando o flag na nova cópia por padrão (o usuário pode marcar opcionalmente para criar seu próprio arquivo de exemplo protegido em qualquer pasta).
+
+### 4.3 Pasta de Trabalho e Pacote de Resultados `<workdir>/<NOME>_RES/` (`v0.5.3`)
+Ao executar um caso (`caso1.yaml`), todos os resultados são gravados em `<workdir>/caso1_RES/`:
+- `manifest.json` — metadados (`manifest_version`, `input_sha256`, `mode`, `is_transient`, `n_z`, `n_ch`, `n_gap`, `converged`, `kpis_preview`, `files`).
+- `input_snapshot.yaml` — cópia exata do YAML executado (usada para detectar *Input modificado* ao reabrir).
+- `checkpoint.npz` — `SessionCheckpoint` completo (incluindo `geom_z_nodes`) reutilizável em `initial_condition.source` ou `transient.init_checkpoint`.
+- `gui_result.json` — payload serializado para recarregamento instantâneo na GUI (mais `transient_frames.json` em casos transientes e `core_drilldowns.json` em núcleos).
+- `summary.json`, CSVs (`outlet.csv` / `assemblies.csv`, `axial_hot.csv`, `timeseries.csv`).
+- Subpastas sob demanda: `vtk/`, `dakota/`, `coupling/`.
+
+### 4.4 API Python (`pysubchannel.io`)
 - `sim = SimulationInput.from_file("caso.yaml")` / `load_input("caso.yaml")`
 - `sim.to_yaml("copia.yaml")` / `sim.to_dict()`
 - `built = sim.build()` — constrói `SubchannelSession`, `FluidTable2D`, `CoreModel`/`PWRAssembly`
-- `res = sim.run()` / `run_input_file("caso.yaml")` — executa solver, avalia `PerformanceReport`, exporta saídas e retorna `SimulationRunResult`
-- `list_presets()` / `get_preset_path(name)` / `generate_template(name)` / `describe_schema(path)`
+- `res = sim.run()` / `run_input_file("caso.yaml", workdir="...")` — executa solver, avalia `PerformanceReport`, salva `<workdir>/<NOME>_RES/` e retorna `SimulationRunResult`
+- `list_examples()` / `resolve_example_path(name)` / `is_example_file(text, path)` / `generate_template(name)` / `describe_schema(path)`
+- `resolve_result_dir(case, workdir)` / `save_result_bundle(...)` / `load_result_bundle(res_dir)` / `inspect_checkpoint_compatibility(...)`

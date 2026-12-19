@@ -316,12 +316,18 @@ def compute_secondary_flow_profile(
     n_gap = geom.n_gap
     z_mid = np.ascontiguousarray(0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:]), dtype=np.float64)
 
+    area_2d = geom.effective_area_2d()
+    gap_w_2d = geom.effective_gap_width_2d()
+
     if u_ref is not None and u_ref > 0.0:
         u0 = float(u_ref)
     else:
-        area_tot = max(float(np.sum(geom.area)), 1.0e-12)
-        u_axial_planes = state.mass_flow / np.maximum(state.density * geom.area[None, :], 1.0e-12)
-        u_bulk_z = np.sum(u_axial_planes * geom.area[None, :], axis=1) / area_tot
+        area_planes = np.empty((n_z + 1, geom.n_ch), dtype=np.float64)
+        area_planes[0, :] = area_2d[0, :]
+        area_planes[1:, :] = area_2d
+        area_tot_z = np.maximum(np.sum(area_planes, axis=1), 1.0e-12)
+        u_axial_planes = state.mass_flow / np.maximum(state.density * area_planes, 1.0e-12)
+        u_bulk_z = np.sum(u_axial_planes * area_planes, axis=1) / area_tot_z
         u0 = max(float(np.mean(np.abs(u_bulk_z))), 1.0e-12)
 
     if n_gap == 0:
@@ -338,14 +344,14 @@ def compute_secondary_flow_profile(
         if mask.shape != (n_gap,):
             raise ValueError(f"gap_mask deve ter shape ({n_gap},), recebido {mask.shape}.")
     else:
-        mask = geom.gap_width > 0.0
+        mask = np.all(gap_w_2d > 0.0, axis=0)
 
     # `state.cross_flow[n + 1, g]` armazena a vazão cruzada w [kg/(m.s)] do volume axial n
     w_vol = state.cross_flow[1:, :]
     rho_bar = 0.5 * (
         state.density[1:, geom.gap_from] + state.density[1:, geom.gap_to]
     )
-    v_lat = w_vol / np.maximum(rho_bar * geom.gap_width[None, :], 1.0e-12)
+    v_lat = w_vol / np.maximum(rho_bar * gap_w_2d, 1.0e-12)
 
     if not np.any(mask):
         return SecondaryFlowProfile(
@@ -356,11 +362,11 @@ def compute_secondary_flow_profile(
             v_lat_gap=np.ascontiguousarray(v_lat, dtype=np.float64),
         )
 
-    weights = geom.gap_width[mask]
-    w_sum = max(float(np.sum(weights)), 1.0e-12)
+    weights_2d = gap_w_2d[:, mask]
+    w_sum_z = np.maximum(np.sum(weights_2d, axis=1), 1.0e-12)
     v_sel = np.abs(v_lat[:, mask])
-    sf_gap = (v_sel @ weights) / (w_sum * u0)
-    sf_rms = np.sqrt(((v_sel * v_sel) @ weights) / w_sum) / u0
+    sf_gap = np.sum(v_sel * weights_2d, axis=1) / (w_sum_z * u0)
+    sf_rms = np.sqrt(np.sum(v_sel * v_sel * weights_2d, axis=1) / w_sum_z) / u0
 
     return SecondaryFlowProfile(
         z_mid=z_mid,

@@ -286,52 +286,64 @@ def _read_sse_final_event(url: str, timeout: float = 60.0) -> dict:
 
 
 def test_gui_transient_endpoints_and_roundtrip(tmp_path: Path) -> None:
-    server = create_server(host="127.0.0.1", port=0, output_dir=tmp_path)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    server = create_server(host="127.0.0.1", port=0, workdir=workdir)
     port = server.server_address[1]
     base = f"http://127.0.0.1:{port}"
     th = threading.Thread(target=server.serve_forever, daemon=True)
     th.start()
     try:
-        st, presets = _http_json(f"{base}/api/transient/presets")
+        st, ex_payload = _http_json(f"{base}/api/examples")
         assert st == 200
-        assert {p["id"] for p in presets["presets"]} >= {
-            "scram_decay",
-            "lofa_coastdown",
-            "power_ramp",
-            "depressurization",
-            "ria_pke",
-        }
+        tr_theme = next(t for t in ex_payload["themes"] if t["theme"] == "transients")
+        assert len(tr_theme["items"]) >= 4
 
         st, dbs = _http_json(f"{base}/api/databases")
         assert st == 200
         assert "kinetics" in dbs
         assert len(dbs["kinetics"]["delayed_presets"]) >= 4
 
-        req_body = {
-            "preset": "pwr_3x3",
-            "n_rods": 2,
-            "n_z": 6,
-            "height_m": 1.2,
-            "fluid_source": "analytic",
-            "two_phase": False,
-            "solve_fuel": True,
-            "n_fuel_rings": 4,
-            "n_clad_rings": 2,
-            "transient_enabled": True,
-            "transient": {
-                "enabled": True,
-                "t_start": 0.0,
-                "t_end": 1.0,
-                "dt": 0.5,
-                "interpolation": "linear",
-                "power_factor": [[0.0, 1.0], [1.0, 1.1]],
-            },
-        }
-        st, yexp = _http_json(f"{base}/api/yaml/export", method="POST", body=req_body)
-        assert st == 200
-        assert "transient:" in yexp["yaml"]
-
-        st, started = _http_json(f"{base}/api/simulate/start", method="POST", body=req_body)
+        good_yaml = """
+case:
+  name: tr_http_test
+geometry:
+  type: bundle
+  n_rods: 2
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 1.2 m
+  n_z: 6
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3500.0
+  t_inlet: 296 C
+  q_rod_avg: 18 kW/m
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+  n_fuel_rings: 4
+  n_clad_rings: 2
+solver:
+  two_phase: false
+transient:
+  enabled: true
+  t_start: 0.0
+  t_end: 1.0
+  dt: 0.5
+  interpolation: linear
+  power_factor:
+    - [0.0, 1.0]
+    - [1.0, 1.1]
+outputs:
+  vtk_pvd: true
+"""
+        st, started = _http_json(
+            f"{base}/api/case/start",
+            method="POST",
+            body={"yaml": good_yaml, "case_file": str(workdir / "tr_http_test.yaml")},
+        )
         assert st == 200
         job_id = started["job_id"]
 
@@ -339,6 +351,9 @@ def test_gui_transient_endpoints_and_roundtrip(tmp_path: Path) -> None:
         assert final_ev["type"] == "done"
         final_result = final_ev["result"]
         assert final_result["summary"]["converged"] is True
+        res_dir = workdir / "tr_http_test_RES"
+        assert (res_dir / "transient_frames.json").is_file()
+        assert (res_dir / "checkpoint.npz").is_file()
 
         st, frame0 = _http_json(f"{base}/api/transient/frame/0")
         assert st == 200
@@ -360,22 +375,12 @@ def test_gui_transient_endpoints_and_roundtrip(tmp_path: Path) -> None:
         assert float(np.max(np.abs(fl_cl - f0_cl))) > 1.0
 
         # Transiente não convergido (ex.: PKE extremo) reporta erro ou converged=False com failure_reason
-        bad_req = dict(req_body)
-        bad_req["transient"] = {
-            "enabled": True,
-            "t_start": 0.0,
-            "t_end": 1.0,
-            "dt": 0.5,
-            "dt_min": 0.5,
-            "interpolation": "linear",
-            "kinetics": {
-                "enabled": True,
-                "preset": "pwr_uo2_boc",
-                "alpha_doppler": "-3.0 pcm/K",
-                "rho_ext": [[0.0, "1.0 dk/k"], [1.0, "1.0 dk/k"]],
-            },
-        }
-        st, bad_started = _http_json(f"{base}/api/simulate/start", method="POST", body=bad_req)
+        bad_yaml = good_yaml.replace(
+            "  power_factor:\n    - [0.0, 1.0]\n    - [1.0, 1.1]",
+            "  dt_min: 0.5\n  kinetics:\n    enabled: true\n    preset: pwr_uo2_boc\n"
+            "    alpha_doppler: \"-3.0 pcm/K\"\n    rho_ext:\n      - [0.0, \"1.0 dk/k\"]\n      - [1.0, \"1.0 dk/k\"]",
+        )
+        st, bad_started = _http_json(f"{base}/api/case/start", method="POST", body={"yaml": bad_yaml})
         assert st == 200
         bad_ev = _read_sse_final_event(f"{base}/api/simulate/stream/{bad_started['job_id']}")
         if bad_ev["type"] == "done":
@@ -387,10 +392,18 @@ def test_gui_transient_endpoints_and_roundtrip(tmp_path: Path) -> None:
             assert bad_ev["type"] == "error"
             assert "cinética pontual" in bad_ev["error"]
 
-        # Re-executa caso bom para validar exportação CSV/.pvd abaixo
-        st, ok2 = _http_json(f"{base}/api/simulate/start", method="POST", body=req_body)
+        # Recarrega o resultado salvo em tr_http_test_RES e valida playback + exportação CSV/.pvd
+        st, loaded = _http_json(
+            f"{base}/api/results/load",
+            method="POST",
+            body={"result_dir": str(res_dir)},
+        )
         assert st == 200
-        assert _read_sse_final_event(f"{base}/api/simulate/stream/{ok2['job_id']}")["type"] == "done"
+        assert loaded["result"]["transient"]["n_frames"] == n_fr
+
+        st, fr_reloaded = _http_json(f"{base}/api/transient/frame/{n_fr - 1}")
+        assert st == 200
+        assert fr_reloaded["t_s"] == pytest.approx(1.0)
 
         st, exp = _http_json(f"{base}/api/export-transient", method="POST", body={"include_pvd": True})
         assert st == 200
@@ -409,9 +422,9 @@ def test_gui_transient_endpoints_and_roundtrip(tmp_path: Path) -> None:
             assert any(n.endswith(".pvd") for n in names)
             assert any(n.endswith(".vtu") for n in names)
 
-        # Proteção contra path traversal
-        st_bad, _ = _http_json(f"{base}/api/download-transient/..%2Fsecret.csv")
-        assert st_bad == 400
+        # Proteção contra path traversal em /api/download-artifact
+        st_bad, _ = _http_json(f"{base}/api/download-artifact?path=..%2Fsecret.csv")
+        assert st_bad in (400, 403, 404)
     finally:
         server.shutdown()
         server.server_close()

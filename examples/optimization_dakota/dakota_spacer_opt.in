@@ -1,0 +1,47 @@
+# Deck Dakota Multi-Objetivo (MOGA) gerado pelo PySubchannel — estudo: spacer_grid_mv_optimization
+environment
+  tabular_data
+    tabular_data_file = 'dakota_tabular.dat'
+
+method
+  moga
+    seed = 42
+    population_size = 16
+    max_function_evaluations = 80
+    initialization_type unique_random
+    crossover_type shuffle_random
+      num_offspring = 2 num_parents = 2
+      crossover_rate = 0.8
+    mutation_type replace_uniform
+      mutation_rate = 0.1
+    fitness_type domination_count
+    replacement_type below_limit = 6
+      shrinkage_percentage = 0.9
+    convergence_type metric_tracker
+      percent_change = 0.05 num_generations = 10
+
+variables
+  continuous_design = 3
+    initial_point 28 0.24 2.44
+    lower_bounds  15 0.16 2.15
+    upper_bounds  38 0.32 2.65
+    descriptors   'vane_angle_deg' 'blockage_ratio' 'grid3_z_center'
+
+interface
+  fork
+    analysis_driver = 'pysubchannel-dakota --case examples/optimization_dakota/spacer_grid_study.yaml'
+    parameters_file = 'params.in'
+    results_file    = 'results.out'
+    file_tag
+    failure_capture recover
+    batch
+
+responses
+  objective_functions = 2
+  sense 'maximize' 'minimize'
+  nonlinear_inequality_constraints = 1
+  lower_bounds -1.0e30
+  upper_bounds 645
+  descriptors 'min_dnbr' 'delta_p_core_pa' 'max_t_clad_outer_k'
+  no_gradients
+  no_hessians

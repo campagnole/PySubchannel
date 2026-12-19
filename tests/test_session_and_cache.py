@@ -144,11 +144,17 @@ def test_session_couplable_lifecycle_two_phase_and_conservation() -> None:
 
     # Fronteira termo-estrutural com shapes consistentes por vareta
     struct = session.get_structural_boundary()
-    assert set(struct.keys()) == {"t_clad_outer", "pressure", "htc"}
-    assert struct["t_clad_outer"].shape == struct["pressure"].shape == struct["htc"].shape
+    assert set(struct.keys()) == {"t_clad_outer", "pressure", "htc", "t_bulk"}
+    assert (
+        struct["t_clad_outer"].shape
+        == struct["pressure"].shape
+        == struct["htc"].shape
+        == struct["t_bulk"].shape
+    )
     assert struct["pressure"].shape == (assembly.n_z, assembly.n_rods * assembly.n_rods)
     assert np.all(struct["pressure"] > 15.0e6)
     assert np.all(struct["htc"] > 1000.0)
+    assert np.all(struct["t_bulk"] > 500.0)
 
     # Resposta para códigos de sistema (FMI)
     sys_resp = session.get_system_response()

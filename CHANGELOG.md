@@ -4,14 +4,59 @@ Todas as mudanças relevantes de física, solver numérico, arquitetura e valida
 
 ---
 
-## [Unreleased] — Próxima Versão (`0.5.0+`)
+## [Unreleased] — Próxima Versão (`0.6.0+`)
 
-> **Fronteira de versão:** A tag **`v0.4.0`** consolida a **Onda 4 (Solver Transiente Implícito pré-CHF, Condução Radial 1D Transiente, Cinética Pontual 0D & Calor de Decaimento)** com verificação completa de regressão zero no estacionário/QS e ganhos dinâmicos na campanha OECD/NEA PSBT (`validation/psbt/results/v0.4.0/`), preservando intocadas as linhas de base **`v0.3.0`**, **`v0.2.5`** e **`v0.2.0`**.
+> **Fronteira de versão:** A versão **`v0.5.3`** migra o fluxo de trabalho (GUI, CLI, exemplos e resultados) para um paradigma clássico baseado em arquivos `.yaml`, pasta de trabalho com subpastas automáticas `<NOME>_RES/`, proteção de arquivos-exemplo (`case.is_example` / `# pysubchannel-example: true`) e reaproveitamento de resultados como condição inicial (estacionário e transiente) com interpolação axial automática — mantendo os kernels 1D originais (`numba_cpu.py` e `core/fuel.py`) e os contratos `CouplableThermalHydraulics` intocados.
 > **Regra obrigatória:** Qualquer futuro aprimoramento físico ou numérico deve avançar a versão em `pyproject.toml` e `src/pysubchannel/__init__.py` e executar `validation/psbt/run_psbt_validation.bat` (ou `.sh`) para registrar e comparar a nova linha de base em `validation/psbt/results/v<nova_versao>/`.
 
-### Aprimoramentos Planejados (`0.5.0+`)
-- **`v0.5.0` (Onda 5 — Acoplamento Multifísico):** camada `src/pysubchannel/coupling/` com `MeshMapper` conservativo, OpenMC (`openmc.lib` / *subprocess*), preCICE (OpenFOAM / OFFBEAT) e FMI 2.0 CS.
+### Aprimoramentos Planejados (`0.6.0+`)
 - **`v0.6.0` (Pós-CHF & Reversão):** curva completa de ebulição pós-CHF, `FluidTable2D` `format_version = 2` (vapor superaquecido $h > h_g$) e *upwind* axial bidirecional ($\dot{m} < 0$).
+
+---
+
+## [0.5.3] — 2026-12-19 *(Paradigma de Arquivos, Exemplos Temáticos Protegidos, `NOME_RES` & Condição Inicial)*
+
+### Adicionado
+- **Remapeamento Axial de Checkpoints & Condição Inicial (`docs/PHYSICS_SPEC.md` §12.7, `src/pysubchannel/session.py`):**
+  - `SessionCheckpoint.z_nodes` persistido em `.npz` como `geom_z_nodes` (compatibilidade retroativa com checkpoints antigos).
+  - Função `remap_checkpoint_axial(...)` com interpolação linear em coordenada axial normalizada $\xi \in [0, 1]$ (preservando `inf` em `dnbr`/`chf` e validando topologia `(n_ch, n_gap)`).
+  - `SubchannelSession.apply_initial_condition(..., allow_axial_interpolation=True, reset_time=False, for_transient=False)` suportando *warm-start* estacionário (preservando novas CCs/potência) e *restart*/continuação transiente (auto-inicializando `fuel_state` e `kinetics_state` ausentes).
+- **Catálogo Temático de Exemplos & Proteção `is_example` (`src/pysubchannel/io/examples_catalog.py`, `examples/`):**
+  - Reorganização de `examples/` em subpastas temáticas: `bundles/`, `grids_and_materials/`, `full_core/`, `transients/`, `benchmarks_psbt/`, `optimization_dakota/`, `multiphysics_coupling/` e `scripts/`.
+  - Proteção contra sobrescrita para arquivos dentro de `examples/`, com `case.is_example: true` em YAML ou `# pysubchannel-example: true` nas primeiras 15 linhas (inclusive para arquivos-exemplo próprios do usuário fora de `examples/`).
+  - Novo bloco opcional `initial_condition:` e campo `case.is_example` em `io/schema.py` e `io/input_file.py` com validação *banana*.
+- **Armazenamento Padronizado `<workdir>/<NOME>_RES/` (`src/pysubchannel/io/result_store.py`, `io/runner.py`, `io/cli.py`):**
+  - Bundle completo por simulação (`manifest.json`, `input_snapshot.yaml`, `checkpoint.npz`, `gui_result.json`, `transient_frames.json`, `core_drilldowns.json`, `summary.json`, CSVs e subpastas sob demanda `vtk/`, `dakota/`, `coupling/`) com detecção de defasagem (`stale`) via hash SHA-256 do snapshot.
+  - CLI alinhada com `--workdir`, subcomando `pysubchannel examples` (mantendo alias `presets`) e remoção automática da flag `is_example` em `pysubchannel init -o`.
+- **GUI Web Baseada em Arquivos (`src/pysubchannel/gui/`):**
+  - Novos módulos `workspace.py` (persistência de `workdir` e recentes em `~/.pysubchannel/gui_state.json`, atalhos rápidos, enumeração rápida de drives via `GetLogicalDrives`, criação segura de pastas e listagem instantânea sem `tkinter`) e `yaml_bridge.py` (patch cirúrgico do formulário lateral no YAML preservando blocos avançados não mapeados).
+  - Navegador de arquivos web embutido leve (`/api/fs/list`, `/api/fs/mkdir`) + importação nativa do navegador (`<input type="file">` e *Drag-and-Drop* via `/api/case/open-content`), eliminando completamente o subprocesso `tkinter` (`file_dialogs.py` removido).
+  - Barra fixa de projeto (**Novo / Abrir / Exemplos / Salvar / Salvar como / Resultados & CI**), tela inicial redesenhada, modais de exemplos/resultados/navegador de arquivos, badge `loaded`/`stale` e endpoints REST `/api/bootstrap`, `/api/examples*`, `/api/workspace*`, `/api/fs/*`, `/api/results/*`, `/api/case/*` e `/api/download-artifact`.
+
+### Removido
+- Presets hardcoded da interface gráfica (`get_presets_catalog`, `get_transient_presets_catalog`) e diretório `src/pysubchannel/io/presets/` + módulo `io/presets.py`, substituídos integralmente por arquivos YAML em `examples/` e `io/examples_catalog.py`.
+
+---
+
+## [0.5.0] — 2026-12-19 *(Onda 5 — Acoplamento Multifísico & Incerteza Numérica GCI)*
+
+### Adicionado
+- **Deformação Axial 2D Isolada & `pressure_out` Vetorial (Anéis 0A–2):**
+  - Campos opcionais 2D (`area_z`, `wetted_perim_z`, `heated_perim_z`, `dh_z`, `gap_width_z`) em `SubchannelGeometry`, novo módulo isolado `src/pysubchannel/backends/numba_cpu_deformed.py` com kernels `@njit(cache=True)` estacionários e transientes (despacho automático somente quando `geom.has_axial_deformation` é `True`, preservando os kernels 1D de `numba_cpu.py` 100% intocados).
+  - Contorno de saída vetorial `pressure_out` em `SubchannelSession.set_inlet_bc(...)` e leitura via `get_outlet_boundary()`.
+  - Métodos de acoplamento termo-mecânico na sessão: `set_axial_geometry_deformation`, `clear_axial_geometry_deformation`, `apply_rod_radius_deformation`, `set_external_rod_wall_heat_flux`, `set_external_fuel_doppler_temperature`, adição de `"t_bulk"` + HTC real em `get_structural_boundary()` e persistência completa em `SessionCheckpoint` (memória e `.npz`).
+- **Camada Multifísica Desacoplada (`src/pysubchannel/coupling/`, Anel 3):**
+  - `mesh_mapper.py`: `MeshMapper` conservativo em potência, vazão e fluxo entálpico ($\dot{m} h$) com modos 1:1 (`identity_1to1`), axial 1D, caixas 2D CSR, grade cartesiana 3D, células não estruturadas e nuvem de pontos.
+  - `relaxation.py`: relaxação Picard fixa, Robbins-Monro e Aitken $\Delta^2$.
+  - `uncertainty.py`: extrapolação de Richardson e **GCI** (Celik et al., 2008; Vieira et al., 2020) para QoIs escalares e perfis axiais com $U_{\text{num}} = \sqrt{U_d^2 + U_{\text{MC}}^2 + U_{\text{iter}}^2}$.
+  - `openmc_adapter.py` & `serpent_adapter.py`: drivers `OpenMCLibDriver`, `OpenMCSubprocessDriver`, `SerpentIFCDriver` (IFC tipo 2 regular e tipo 7 não estruturado 1:1 com convenção de densidade negativa `-rho_g_cm3` e parser `*_res.m`), `SurrogateNeutronicsDriver` e `OpenMCCoupler` com critério estatístico MC opcional ($\sigma(k_{\text{eff}})$ / $\sigma(P)$) e preservação da condução 1D de varetas para feedback Doppler real.
+  - `precice_adapter.py` & `orchestrator.py`: adaptador preCICE v3 (*import lazy*), modos `mass_flow_enthalpy`/`velocity_temperature`, `robin_neumann`/`dirichlet_deformation`, checkpointing implícito via `SessionCheckpoint`, gerador `generate_precice_config_xml` para cenários 2/3/4-way e `Multiphysics4WayOrchestrator`.
+  - `fmi_adapter.py`: `PySubchannelFMUSlave` (FMI 2.0 CS bidirecional com `inlet_bc_type="enthalpy"|"temperature"`, `power_factor` funcionando com ou sem cinética PKE, `get/set/serialize/deserialize_fmu_state`), exportação `.fmu` ZIP portátil (ou `pythonfmu` lazy), `FmpySlaveWrapper` lazy, `SimplePrimaryLoopModel` e `FMICoSimMaster` (explícito e implícito com rollback).
+- **YAML, CLI, Exemplos & GUI Estúdio de Acoplamento:**
+  - Bloco opcional `coupling:` com validação *banana* em `io/schema.py` e `io/input_file.py`; subcomandos `pysubchannel coupling status|precice-config|export-fmu|fmi-manifest|gci-demo` em `io/cli.py`.
+  - Exemplos autônomos em `examples/coupling/` e `examples/inputs/acoplamento_multifisico_demo.yaml`.
+  - Nova aba ativa **Acoplamento** na GUI Web (`pysubchannel-gui`) com 3 sub-abas (**OpenMC/Serpent & GCI**, **preCICE 2/3/4-Way**, **FMI 2.0 Co-Sim**), badges de dependências opcionais, download de `.xml`/`.fmu` e gráficos SVG nativos.
+  - Especificação normativa atualizada em `docs/PHYSICS_SPEC.md` (Seção 12), `docs/ARCHITECTURE.md` e `docs/INPUT_FILE_SPEC.md`.
 
 ---
 

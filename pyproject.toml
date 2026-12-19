@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pysubchannel"
-version = "0.4.0"
+version = "0.5.3"
 description = "Modular open-source subchannel analysis code for PWR research and education"
 readme = "README.md"
 license = { text = "MIT" }
@@ -20,7 +20,7 @@ dependencies = [
 thermo = ["CoolProp>=6.6"]
 fullcore = ["pyamg>=5.0"]
 viz = ["pyvista>=0.43", "h5py>=3.10"]
-coupling = ["pyprecice>=3.0", "fmpy>=0.3"]
+coupling = ["pyprecice>=3.0", "fmpy>=0.3", "pythonfmu>=0.6"]
 dev = ["pytest>=8.0", "ruff>=0.4", "mypy>=1.10"]
 
 [project.scripts]
@@ -30,6 +30,9 @@ pysubchannel-dakota = "pysubchannel.optimization.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pysubchannel"]
+
+[tool.hatch.build.targets.wheel.shared-data]
+examples = "share/pysubchannel/examples"
 
 [tool.ruff]
 line-length = 100
@@ -50,9 +53,11 @@ module = [
     "yaml.*",
     "CoolProp.*",
     "pyprecice.*",
+    "precice.*",
     "fmpy.*",
     "openmc.*",
     "pyamg.*",
+    "pythonfmu.*",
 ]
 ignore_missing_imports = true
 

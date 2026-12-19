@@ -35,7 +35,7 @@ from pysubchannel.core.grids import (
 )
 from pysubchannel.core.properties import build_analytic_pwr_table
 from pysubchannel.core.state import SubchannelState
-from pysubchannel.gui.service import SimulationRequest, SimulationService
+from pysubchannel.gui.service import SimulationService
 from pysubchannel.io.vtk_export import export_subchannels_vtu
 
 
@@ -476,19 +476,36 @@ def test_standard_catalogs_psbt_vtk_and_gui_integration(tmp_path: Path) -> None:
 
     # GUI com banco de grades uniform_mv, perda geométrica detalhada e modo térmico didático
     svc = SimulationService(output_dir=tmp_path)
-    res = svc.run_simulation(
-        SimulationRequest.from_dict(
-            {
-                "preset": "pwr_3x3",
-                "n_z": 12,
-                "spacer_grid_preset": "uniform_mv",
-                "grid_loss_model": "detailed_geometric",
-                "vane_pattern": "checkerboard_swirl",
-                "vane_crossflow_mode": "thermal",
-                "decay_superposition": "max",
-                "fluid_source": "analytic",
-            }
-        )
+    res = svc.run_yaml_text(
+        """
+case:
+  name: pwr_3x3_grids_mv
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 12
+  boundary_condition: wall
+spacer_grids:
+  preset: uniform_mv
+  loss_model: detailed_geometric
+  vane_pattern: checkerboard_swirl
+  decay_superposition: max
+solver:
+  vane_crossflow_mode: thermal
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3500.0
+  t_inlet: 296 C
+  q_rod_avg: 18 kW/m
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+""",
+        save_results=False,
     )
     assert len(res["geometry"]["grid_elevations_m"]) == 5
     assert "htc_grid_mult" in res["fields_cell"]

@@ -19,6 +19,7 @@ FORBIDDEN_CORE_THIRD_PARTY = frozenset(
         "pyprecice",
         "precice",
         "fmpy",
+        "pythonfmu",
         "pyvista",
         "vtk",
         "dakota",
@@ -459,3 +460,18 @@ def test_no_hardcoded_kinetics_constants_in_kinetics_module() -> None:
         assert forbidden_literal not in kin_src, (
             f"Constante nuclear hardcoded encontrada em core/kinetics.py: {forbidden_literal}"
         )
+
+
+def test_coupling_optional_imports_are_lazy() -> None:
+    """Garante que dependências opcionais de acoplamento nunca sejam importadas no nível de módulo."""
+    optional_pkgs = frozenset({"openmc", "precice", "pyprecice", "fmpy", "pythonfmu", "h5py"})
+    coupling_dir = SRC_ROOT / "coupling"
+    violations: list[str] = []
+    for py_file in sorted(coupling_dir.glob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        mod_name = _module_name_from_path(py_file)
+        for target, func_name, _ in _iter_imports_with_scope(tree, mod_name):
+            root_pkg = target.split(".")[0]
+            if func_name is None and root_pkg in optional_pkgs:
+                violations.append(f"{py_file.name}: import top-level proibido '{target}'")
+    assert not violations, "Imports opcionais não-lazy em coupling/:\n" + "\n".join(violations)

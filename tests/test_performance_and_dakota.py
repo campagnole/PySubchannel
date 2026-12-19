@@ -302,8 +302,8 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
     assert "min_dnbr" in out_txt
     assert "# evaluation 2\nFAIL" in out_txt
 
-    # Exemplo oficial em examples/dakota/ carrega sem erros e é multi-objetivo (MOGA)
-    example_dir = Path(__file__).resolve().parent.parent / "examples" / "dakota"
+    # Exemplo oficial em examples/optimization_dakota/ carrega sem erros e é multi-objetivo (MOGA)
+    example_dir = Path(__file__).resolve().parent.parent / "examples" / "optimization_dakota"
     ex_spec = load_case_spec(example_dir / "spacer_grid_study.yaml")
     assert ex_spec.name == "spacer_grid_mv_optimization"
     assert len(ex_spec.variables) == 3
@@ -380,25 +380,31 @@ def test_study_runner_sweep_lhs_scipy_and_mocked_dakota_binary(tmp_path: Path) -
 
 def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None:
     """Valida endpoints HTTP, streaming SSE em tempo real e exportação Dakota/CSV na GUI."""
-    httpd = create_server(host="127.0.0.1", port=0, output_dir=tmp_path)
+    httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path)
     port = int(httpd.server_address[1])
     base = f"http://127.0.0.1:{port}"
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 
     try:
-        # 1. /api/presets expõe catálogo de variáveis e status do binário Dakota
-        with urlopen(f"{base}/api/presets") as resp:
-            presets_data = json.loads(resp.read().decode("utf-8"))
-            assert "dakota_available" in presets_data
-            assert len(presets_data["optimization_variables"]) >= 10
+        # 1. /api/bootstrap expõe catálogo de variáveis e status do binário Dakota
+        with urlopen(f"{base}/api/bootstrap") as resp:
+            boot_data = json.loads(resp.read().decode("utf-8"))
+            assert "dakota_available" in boot_data
+            assert len(boot_data["optimization_variables"]) >= 10
 
-        # 2. /api/simulate retorna bloco `performance` com PEC e margens
+        # 2. /api/case/run retorna bloco `performance` com PEC e margens
+        pwr_yaml = (
+            "case:\n  name: pwr_3x3_perf\n"
+            "geometry:\n  type: bundle\n  n_rods: 3\n  pitch: 12.6 mm\n"
+            "  rod_diameter: 9.5 mm\n  height: 3.66 m\n  n_z: 8\n"
+            "operating:\n  pressure_out: 15.5 MPa\n  mass_flux: 3500.0\n"
+            "  t_inlet: 296 C\n  q_rod_avg: 18 kW/m\n"
+            "fluid:\n  source: analytic\nfuel:\n  enabled: true\n"
+        )
         sim_req = Request(
-            f"{base}/api/simulate",
-            data=json.dumps(
-                {"preset": "pwr_3x3", "n_z": 8, "fluid_source": "analytic", "solve_fuel": True}
-            ).encode("utf-8"),
+            f"{base}/api/case/run",
+            data=json.dumps({"yaml": pwr_yaml, "save_results": False}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )

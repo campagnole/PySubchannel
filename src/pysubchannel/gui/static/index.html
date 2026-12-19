@@ -7,53 +7,118 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <!-- BARRA SUPERIOR FIXA DE PROJETO / ARQUIVO (v0.5.3) -->
+  <header class="project-bar" id="project-bar">
+    <div class="pb-left">
+      <div class="pb-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <strong>PySubchannel</strong>
+        <span id="app-version" class="version-badge">v0.5.3</span>
+      </div>
+      <button type="button" id="workdir-btn" class="pb-workdir-btn" title="Escolher pasta de trabalho (onde são salvas as pastas NOME_RES)">
+        <span class="pb-workdir-ico">📁</span>
+        <span class="pb-workdir-prefix">Workdir:</span>
+        <span id="workdir-label" class="pb-workdir-path">—</span>
+      </button>
+    </div>
+
+    <div class="pb-center">
+      <span id="case-filename-label" class="pb-case-name">Nenhum caso aberto</span>
+      <span id="case-dirty-dot" class="pb-dirty-dot hidden" title="Alterações não salvas">*</span>
+      <span id="case-example-badge" class="pb-badge pb-badge-example hidden" title="Arquivo protegido contra sobrescrita direta (is_example: true)">EXEMPLO</span>
+      <span id="case-mode-badge" class="pb-badge pb-badge-mode hidden">—</span>
+      <span id="result-status-badge" class="pb-badge pb-badge-res-none">Sem resultado</span>
+    </div>
+
+    <div class="pb-right">
+      <div class="pb-new-wrap">
+        <button type="button" id="btn-new-case" class="pb-btn" aria-haspopup="menu" aria-expanded="false">Novo ▾</button>
+        <div id="new-case-menu" class="pb-dropdown hidden" role="menu">
+          <button type="button" data-new-kind="bundle" role="menuitem">Feixe PWR 3×3</button>
+          <button type="button" data-new-kind="core" role="menuitem">Mini-Núcleo 3×3</button>
+          <button type="button" data-new-kind="transient" role="menuitem">Transiente (PWR 3×3)</button>
+          <button type="button" data-new-kind="psbt" role="menuitem">Benchmark PSBT (B5)</button>
+        </div>
+      </div>
+      <button type="button" id="btn-open-case" class="pb-btn" title="Abrir arquivo YAML (Ctrl+O)">Abrir...</button>
+      <button type="button" id="btn-browse-examples" class="pb-btn" title="Explorar exemplos organizados por tema">Exemplos</button>
+      <button type="button" id="btn-save-case" class="pb-btn pb-btn-primary" title="Salvar caso ativo (Ctrl+S)">Salvar</button>
+      <button type="button" id="btn-save-as-case" class="pb-btn" title="Salvar nova cópia / versão (Ctrl+Shift+S)">Salvar Como...</button>
+      <button type="button" id="btn-results-drawer" class="pb-btn" title="Resultados NOME_RES e Condição Inicial (IC)">Resultados / IC</button>
+    </div>
+  </header>
+
   <div class="app-shell">
     <!-- PAINEL ESQUERDO: CONFIGURAÇÕES -->
     <aside class="sidebar">
       <header class="brand-header">
         <div class="brand-title-row">
-          <span class="brand-dot" aria-hidden="true"></span>
-          <h1>PySubchannel</h1>
-          <span id="app-version" class="version-badge">v0.4.0</span>
+          <h1>Configuração do Caso</h1>
         </div>
-        <p class="brand-subtitle">Termohidráulica por Subcanal PWR (SIMPLE · Numba)</p>
+        <p class="brand-subtitle">Termohidráulica por Subcanal PWR · YAML Único</p>
       </header>
 
       <div id="sidebar-coupling-note" class="sidebar-coupling-note hidden">
         <div class="coupling-sidebar-card">
-          <span class="soon-badge">SOON · EM BREVE</span>
           <h3>Acoplamento Multifísico</h3>
           <p>
-            Este módulo integrará o núcleo MIT do PySubchannel a códigos externos de neutrônica,
-            termo-estrutural e de sistema sem modificar os solvers internos.
+            Camada desacoplada (Anel 3, <strong>v0.5.0</strong>) consumindo o protocolo
+            <code>CouplableThermalHydraulics</code> em SI, mantendo o núcleo MIT livre de GPL.
           </p>
-          <ul>
-            <li><strong>OpenMC</strong> (neutrônica Monte Carlo)</li>
-            <li><strong>preCICE</strong> (OpenFOAM / OFFBEAT)</li>
-            <li><strong>FMI</strong> (OpenModelica / planta)</li>
-          </ul>
-          <p class="hint-text">Selecione <strong>Subcanal</strong> ou <strong>Reator Completo</strong> no topo para executar simulações agora.</p>
+          <div class="cp-dep-list" id="cp-dep-list">
+            <span class="cp-dep-pill">Verificando dependências...</span>
+          </div>
+          <div class="cp-sidebar-nav">
+            <button type="button" class="btn-mini cp-side-jump" data-cp-tab="openmc">OpenMC / Serpent &amp; GCI</button>
+            <button type="button" class="btn-mini cp-side-jump" data-cp-tab="precice">preCICE (2 / 3 / 4-Way)</button>
+            <button type="button" class="btn-mini cp-side-jump" data-cp-tab="fmi">FMI 2.0 Co-Simulation</button>
+          </div>
+          <p class="hint-text">Selecione <strong>Subcanal</strong> ou <strong>Reator Completo</strong> no topo para simulações isoladas.</p>
         </div>
       </div>
 
       <form id="sim-form" class="config-scroll" autocomplete="off">
-        <!-- Cenário / Preset -->
+        <!-- Caso & Condição Inicial (v0.5.3) -->
         <section class="cfg-group">
-          <h2>Cenário / Preset</h2>
+          <h2>Caso &amp; Condição Inicial</h2>
           <div class="field">
-            <label for="preset">Caso de simulação</label>
-            <select id="preset" name="preset"></select>
+            <label for="case_name">Nome do caso (<code>case.name</code>)</label>
+            <input id="case_name" name="case_name" type="text" placeholder="ex.: pwr_3x3_didatico" />
           </div>
-          <p id="preset-desc" class="hint-text"></p>
+          <div class="field">
+            <label for="case_description">Descrição</label>
+            <input id="case_description" name="case_description" type="text" placeholder="Descrição breve da simulação" />
+          </div>
+          <div id="unmapped-blocks-banner" class="unmapped-blocks-banner hidden">
+            <span id="unmapped-blocks-text">Blocos avançados preservados no YAML.</span>
+            <button type="button" id="unmapped-open-yaml-btn" class="btn-mini">Ver YAML</button>
+          </div>
+          <div class="ic-panel" id="ic-panel">
+            <div class="ic-panel-head">
+              <strong>Condição Inicial (IC)</strong>
+              <span id="ic-compat-badge" class="mono-badge ic-badge-none">Nenhuma</span>
+            </div>
+            <div id="ic-source-label" class="ic-source-label">Partida fria (padrão)</div>
+            <div class="ic-checks">
+              <label class="check-row">
+                <input id="ic_allow_axial_interpolation" type="checkbox" checked />
+                <span>Interpolação axial automática (n<sub>z</sub>)</span>
+              </label>
+              <label class="check-row">
+                <input id="ic_reset_time" type="checkbox" />
+                <span>Reiniciar tempo (t = t<sub>start</sub>)</span>
+              </label>
+            </div>
+            <div class="ic-actions">
+              <button type="button" id="btn-ic-pick" class="btn-mini">Escolher *_RES / .npz</button>
+              <button type="button" id="btn-ic-clear" class="btn-mini" disabled>Limpar</button>
+            </div>
+          </div>
           <div class="seg-toggle" id="run-regime-toggle" role="group" aria-label="Regime temporal">
             <button type="button" class="seg-btn active" id="regime-steady-btn" data-regime="steady">Estacionário</button>
-            <button type="button" class="seg-btn" id="regime-transient-btn" data-regime="transient">Transiente (v0.4.0)</button>
+            <button type="button" class="seg-btn" id="regime-transient-btn" data-regime="transient">Transiente</button>
           </div>
           <div id="transient-panel" class="transient-panel hidden">
-            <div class="field" style="margin-top:8px;">
-              <label for="tr_preset">Preset transiente</label>
-              <select id="tr_preset"></select>
-            </div>
             <div class="field-grid" style="margin-top:6px;">
               <div class="field">
                 <label for="tr_t_end">t<sub>end</sub> [s]</label>
@@ -844,8 +909,8 @@
           <span class="master-tab-sub">Multi-Escala · Heterogêneo · SMR · NuScale</span>
         </button>
         <button type="button" class="master-tab" data-master="coupling" role="tab" aria-selected="false">
-          <span class="master-tab-title">Acoplamento <span class="soon-badge">Soon</span></span>
-          <span class="master-tab-sub">OpenMC · preCICE · FMI</span>
+          <span class="master-tab-title">Acoplamento</span>
+          <span class="master-tab-sub">OpenMC/Serpent · preCICE · FMI</span>
         </button>
       </nav>
 
@@ -953,11 +1018,33 @@
 
       <!-- Área Principal de Conteúdo das Visualizações -->
       <section class="viz-stage">
-        <!-- Estado vazio inicial -->
+        <!-- Estado vazio inicial (Tela de Boas-Vindas v0.5.3) -->
         <div id="empty-state" class="empty-state">
-          <div class="empty-card">
-            <h3>Nenhuma simulação executada</h3>
-            <p>Ajuste as configurações no painel esquerdo e clique em <strong>Executar Simulação</strong> para visualizar os resultados.</p>
+          <div class="welcome-card">
+            <div class="welcome-hero">
+              <h3>Bem-vindo ao PySubchannel <span class="version-badge">v0.5.3</span></h3>
+              <p>Abra um arquivo <code>.yaml</code>, explore os exemplos organizados por tema ou crie um novo caso. Os resultados são salvos automaticamente em <code>&lt;workdir&gt;/NOME_RES/</code>.</p>
+              <div class="welcome-actions">
+                <button type="button" id="welcome-open-btn" class="btn-primary">Abrir Arquivo .yaml...</button>
+                <button type="button" id="welcome-examples-btn" class="btn-secondary">Explorar Exemplos</button>
+                <button type="button" id="welcome-new-btn" class="btn-secondary">Novo Caso PWR</button>
+              </div>
+              <div class="welcome-workdir-row">
+                <span>Pasta de trabalho ativa:</span>
+                <code id="welcome-workdir-path">—</code>
+                <button type="button" id="welcome-workdir-btn" class="btn-mini">Alterar</button>
+              </div>
+            </div>
+            <div class="welcome-lists">
+              <div class="welcome-list-card">
+                <h4>Resultados (<code>*_RES</code>) na Pasta de Trabalho</h4>
+                <div id="welcome-results-list" class="welcome-items"></div>
+              </div>
+              <div class="welcome-list-card">
+                <h4>Arquivos Recentes</h4>
+                <div id="welcome-recent-list" class="welcome-items"></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1334,23 +1421,21 @@
           </div>
         </div>
 
-        <!-- VIEW 6B: ARQUIVO ÚNICO YAML & VALIDADOR "BANANA" (v0.3.1 / v0.3.2) -->
+        <!-- VIEW 6B: ARQUIVO ÚNICO YAML & VALIDADOR "BANANA" (v0.5.3) -->
         <div id="view-yaml" class="viz-panel hidden">
           <div class="yaml-toolbar">
             <div class="yaml-toolbar-left">
-              <label for="yaml-preset-select" class="toolbar-label">Preset / Exemplo:</label>
-              <select id="yaml-preset-select" class="yaml-preset-select"></select>
-              <button type="button" id="yaml-load-preset-btn" class="btn-secondary">Carregar</button>
-              <input type="file" id="yaml-file-input" accept=".yaml,.yml,.json" class="hidden" />
-              <button type="button" id="yaml-upload-btn" class="btn-secondary">Abrir .yaml</button>
-              <button type="button" id="yaml-from-gui-btn" class="btn-secondary" title="Converte os campos atuais do painel esquerdo em YAML executável">
-                Gerar da Config. Atual
+              <button type="button" id="yaml-examples-btn" class="btn-secondary">Exemplos...</button>
+              <button type="button" id="yaml-open-btn" class="btn-secondary">Abrir...</button>
+              <button type="button" id="yaml-sync-btn" class="btn-secondary" title="Aplica o YAML do editor aos campos da sidebar">
+                Aplicar à Sidebar
               </button>
-              <button type="button" id="yaml-download-btn" class="btn-secondary">Baixar .yaml</button>
+              <button type="button" id="yaml-save-btn" class="btn-secondary">Salvar</button>
+              <button type="button" id="yaml-save-as-btn" class="btn-secondary">Salvar Como...</button>
             </div>
             <div class="yaml-toolbar-right">
               <button type="button" id="yaml-validate-btn" class="btn-secondary">Validar (Banana)</button>
-              <button type="button" id="yaml-run-btn" class="btn-primary btn-yaml-run">▶ Executar YAML</button>
+              <button type="button" id="yaml-run-btn" class="btn-primary btn-yaml-run">▶ Executar</button>
             </div>
           </div>
 
@@ -1387,57 +1472,254 @@
           </div>
         </div>
 
-        <!-- VIEW 7: ACOPLAMENTO MULTIFÍSICO (SOON / EM BREVE) -->
+        <!-- VIEW 7: ESTÚDIO DE ACOPLAMENTO MULTIFÍSICO (v0.5.0) -->
         <div id="view-coupling" class="viz-panel hidden">
-          <div class="coupling-coming-soon">
-            <div class="coupling-hero">
-              <span class="soon-badge soon-badge-lg">SOON · EM BREVE</span>
-              <h2>Acoplamento Multifísico</h2>
-              <p>
-                A camada de acoplamento externo do PySubchannel está prevista no roteiro após a Onda 3,
-                consumindo diretamente o protocolo desacoplado <code>CouplableThermalHydraulics</code>
-                (<code>SubchannelSession</code>) em unidades SI sem alterar o núcleo MIT.
-              </p>
-            </div>
-            <div class="coupling-cards-grid">
-              <article class="coupling-card">
-                <div class="coupling-card-top">
-                  <h3>Neutrônica (OpenMC)</h3>
-                  <span class="soon-badge">Soon</span>
-                </div>
-                <p>
-                  Iteração de Picard acoplada (<em>tight coupling</em>) com troca de densidade de refrigerante,
-                  temperatura Doppler efetiva (Rowlands) e potência linear por vareta/elemento via <code>openmc.lib</code>.
+          <div class="cp-studio">
+            <header class="cp-header">
+              <div>
+                <h2>Estúdio de Acoplamento Multifísico</h2>
+                <p class="hint-text">
+                  Execute demos acopladas em memória, gere decks <code>precice-config.xml</code> (v3),
+                  exporte pacotes <code>.fmu</code> (FMI 2.0 CS) e avalie incerteza numérica GCI (Celik et al., 2008).
                 </p>
-              </article>
-              <article class="coupling-card">
-                <div class="coupling-card-top">
-                  <h3>CFD &amp; Combustível (preCICE)</h3>
-                  <span class="soon-badge">Soon</span>
+              </div>
+              <div class="cp-subtabs" role="tablist" aria-label="Adaptadores de acoplamento">
+                <button type="button" class="seg-btn active" data-cp-tab="openmc">OpenMC / Serpent &amp; GCI</button>
+                <button type="button" class="seg-btn" data-cp-tab="precice">preCICE (2/3/4-Way)</button>
+                <button type="button" class="seg-btn" data-cp-tab="fmi">FMI 2.0 Co-Sim</button>
+              </div>
+            </header>
+
+            <div id="cp-error" class="cp-error hidden"></div>
+
+            <!-- SUB-ABA 1: OPENMC / SERPENT 1:1 & GCI -->
+            <section id="cp-pane-openmc" class="cp-pane">
+              <div class="cp-controls-card">
+                <div class="field">
+                  <label for="cp-omc-scheme">Relaxação</label>
+                  <select id="cp-omc-scheme">
+                    <option value="aitken">Aitken Δ²</option>
+                    <option value="picard">Picard fixo</option>
+                    <option value="robbins_monro">Robbins-Monro</option>
+                  </select>
                 </div>
-                <p>
-                  Acoplamento por processos independentes via <strong>preCICE</strong> para códigos GPL
-                  (<strong>OpenFOAM</strong> para plenos/CFD 3D e <strong>OFFBEAT</strong> para desempenho
-                  termo-mecânico da vareta), preservando o licenciamento MIT do núcleo.
-                </p>
-              </article>
-              <article class="coupling-card">
-                <div class="coupling-card-top">
-                  <h3>Códigos de Sistema (FMI)</h3>
-                  <span class="soon-badge">Soon</span>
+                <div class="field">
+                  <label for="cp-omc-omega">ω inicial</label>
+                  <input id="cp-omc-omega" type="number" min="0.05" max="1.0" step="0.05" value="0.5" />
                 </div>
-                <p>
-                  Exportação como FMU (<em>Functional Mock-up Interface</em> / <code>fmpy</code>) para
-                  co-simulação com <strong>OpenModelica</strong> e circuitos primários de usinas PWR
-                  (incluindo regime transiente da Onda 4).
-                </p>
-              </article>
-            </div>
+                <div class="field">
+                  <label for="cp-omc-nz">Nós axiais (n<sub>z</sub>)</label>
+                  <input id="cp-omc-nz" type="number" min="4" max="36" step="2" value="12" />
+                </div>
+                <div class="field">
+                  <label for="cp-omc-noise">Ruído MC rel.</label>
+                  <input id="cp-omc-noise" type="number" min="0" max="0.05" step="0.001" value="0" />
+                </div>
+                <div class="field">
+                  <label for="cp-omc-qrod">q'<sub>médio</sub> [kW/m]</label>
+                  <input id="cp-omc-qrod" type="number" min="5" max="40" step="1" value="20" />
+                </div>
+                <label class="check-row cp-inline-check">
+                  <input id="cp-omc-gci" type="checkbox" checked />
+                  <span>Rodar GCI [6, 12, 24]</span>
+                </label>
+                <button type="button" id="cp-omc-run-btn" class="btn-primary cp-action-btn">Executar Acoplamento</button>
+              </div>
+              <div id="cp-omc-kpis" class="cp-kpi-grid hidden"></div>
+              <div id="cp-omc-charts" class="cp-charts-grid hidden">
+                <div class="ts-card"><h3>Convergência (resíduo relativo)</h3><div id="cp-omc-svg-res"></div></div>
+                <div class="ts-card"><h3>Perfis axiais (q', T<sub>fuel</sub>, ρ<sub>cool</sub>)</h3><div id="cp-omc-svg-ax"></div></div>
+              </div>
+              <div id="cp-omc-gci-wrap" class="cp-table-card hidden">
+                <h3>Análise de Incerteza GCI (Celik et al., 2008 / Vieira et al., 2020)</h3>
+                <div class="table-scroll"><table class="data-table" id="cp-omc-gci-table"></table></div>
+              </div>
+            </section>
+
+            <!-- SUB-ABA 2: preCICE 2/3/4-WAY -->
+            <section id="cp-pane-precice" class="cp-pane hidden">
+              <div class="cp-controls-card">
+                <div class="field">
+                  <label for="cp-prc-scenario">Cenário</label>
+                  <select id="cp-prc-scenario">
+                    <option value="three_way_openfoam_subchannel_offbeat">3-Way (OpenFOAM + PySub + OFFBEAT)</option>
+                    <option value="four_way_openmc_openfoam_subchannel_offbeat">4-Way (OpenMC + OpenFOAM + PySub + OFFBEAT)</option>
+                    <option value="openfoam_subchannel">2-Way CFD (OpenFOAM)</option>
+                    <option value="offbeat_subchannel">2-Way Estrutural (OFFBEAT)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cp-prc-inlet">Entrada CFD</label>
+                  <select id="cp-prc-inlet">
+                    <option value="mass_flow_enthalpy">MassFlow + Enthalpy</option>
+                    <option value="velocity_temperature">Velocity + Temperature</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cp-prc-struct">Modo OFFBEAT</label>
+                  <select id="cp-prc-struct">
+                    <option value="robin_neumann">Robin–Neumann (q'_wall externo)</option>
+                    <option value="dirichlet_deformation">Dirichlet (vareta 1D interna)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cp-prc-tw">Janela dt [s]</label>
+                  <input id="cp-prc-tw" type="number" min="0.01" max="5" step="0.05" value="0.1" />
+                </div>
+                <div class="field">
+                  <label for="cp-prc-creep">ΔR<sub>clad</sub> máx [μm]</label>
+                  <input id="cp-prc-creep" type="number" min="0" max="150" step="5" value="35" />
+                </div>
+                <button type="button" id="cp-prc-cfg-btn" class="btn-secondary cp-action-btn">Gerar precice-config.xml</button>
+                <button type="button" id="cp-prc-run-btn" class="btn-primary cp-action-btn">Executar Demo preCICE</button>
+              </div>
+              <div id="cp-prc-kpis" class="cp-kpi-grid hidden"></div>
+              <div id="cp-prc-fields" class="cp-table-card hidden"></div>
+              <div id="cp-prc-xml-wrap" class="cp-table-card hidden">
+                <div class="cp-xml-hdr">
+                  <h3><code>precice-config.xml</code> (v3)</h3>
+                  <a id="cp-prc-dl" class="btn-mini" href="#" download>Baixar .xml</a>
+                </div>
+                <pre id="cp-prc-xml" class="yaml-diag-output cp-xml-pre"></pre>
+              </div>
+            </section>
+
+            <!-- SUB-ABA 3: FMI 2.0 CO-SIM -->
+            <section id="cp-pane-fmi" class="cp-pane hidden">
+              <div class="cp-controls-card">
+                <div class="field">
+                  <label for="cp-fmi-bc">Entrada térmica (inlet_bc_type)</label>
+                  <select id="cp-fmi-bc">
+                    <option value="enthalpy">enthalpy (J/kg)</option>
+                    <option value="temperature">temperature (K)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cp-fmi-name">Nome do FMU</label>
+                  <input id="cp-fmi-name" type="text" value="PySubchannelFMU" />
+                </div>
+                <div class="field">
+                  <label for="cp-fmi-tend">t<sub>end</sub> [s]</label>
+                  <input id="cp-fmi-tend" type="number" min="0.5" max="20" step="0.5" value="4.0" />
+                </div>
+                <div class="field">
+                  <label for="cp-fmi-dt">dt [s]</label>
+                  <input id="cp-fmi-dt" type="number" min="0.1" max="2.0" step="0.1" value="0.5" />
+                </div>
+                <label class="check-row cp-inline-check">
+                  <input id="cp-fmi-implicit" type="checkbox" />
+                  <span>Implícito (rollback FMUstate)</span>
+                </label>
+                <button type="button" id="cp-fmi-exp-btn" class="btn-secondary cp-action-btn">Exportar .fmu</button>
+                <button type="button" id="cp-fmi-run-btn" class="btn-primary cp-action-btn">Executar Co-Simulação</button>
+              </div>
+              <div id="cp-fmi-kpis" class="cp-kpi-grid hidden"></div>
+              <div id="cp-fmi-charts" class="cp-charts-grid hidden">
+                <div class="ts-card"><h3>Temperatura de saída [K]</h3><div id="cp-fmi-svg-t"></div></div>
+                <div class="ts-card"><h3>ΔP do núcleo [kPa] &amp; Vazão [kg/s]</h3><div id="cp-fmi-svg-dp"></div></div>
+              </div>
+              <div id="cp-fmi-xml-wrap" class="cp-table-card hidden">
+                <div class="cp-xml-hdr">
+                  <h3><code>modelDescription.xml</code> (FMI 2.0 CS)</h3>
+                  <a id="cp-fmi-dl" class="btn-mini" href="#" download>Baixar .fmu</a>
+                </div>
+                <pre id="cp-fmi-xml" class="yaml-diag-output cp-xml-pre"></pre>
+              </div>
+            </section>
           </div>
         </div>
       </section>
     </main>
   </div>
+
+  <!-- MODAL 1: EXPLORADOR DE EXEMPLOS POR TEMA -->
+  <div id="examples-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="examples-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="examples-modal-title">Exemplos PySubchannel (por Tema)</h3>
+          <p class="hint-text">Todos os exemplos são arquivos <code>.yaml</code> autocontidos e protegidos contra sobrescrita direta (<code>is_example: true</code>).</p>
+        </div>
+        <button type="button" class="btn-icon" data-close-modal="examples-modal" title="Fechar">✕</button>
+      </div>
+      <div class="modal-body examples-modal-body">
+        <div class="examples-sidebar" id="examples-theme-tabs"></div>
+        <div class="examples-main">
+          <input id="examples-search-input" class="modal-search" type="search" placeholder="Filtrar exemplos por nome ou descrição..." />
+          <div id="examples-cards-list" class="examples-cards-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: RESULTADOS (NOME_RES) & CONDIÇÃO INICIAL -->
+  <div id="results-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="results-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="results-modal-title">Resultados (<code>*_RES</code>) &amp; Condição Inicial (IC)</h3>
+          <p class="hint-text">Carregue um resultado salvo para visualização imediata ou use-o como condição inicial (estacionário ou transiente, com interpolação axial).</p>
+        </div>
+        <button type="button" class="btn-icon" data-close-modal="results-modal" title="Fechar">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="results-modal-toolbar">
+          <span class="mono-badge" id="results-modal-workdir">—</span>
+          <div class="results-modal-actions">
+            <button type="button" id="results-refresh-btn" class="btn-mini">↻ Atualizar</button>
+            <button type="button" id="results-pick-external-btn" class="btn-secondary">Procurar outro *_RES / .npz...</button>
+          </div>
+        </div>
+        <div id="results-modal-list" class="results-modal-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: NAVEGADOR DE ARQUIVOS/PASTAS WEB LEVE (/api/fs/list) -->
+  <div id="fs-browser-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fs-modal-title">
+    <div class="modal-dialog modal-md">
+      <div class="modal-header">
+        <h3 id="fs-modal-title">Selecionar Arquivo / Pasta</h3>
+        <button type="button" class="btn-icon" id="fs-cancel-x" title="Fechar">✕</button>
+      </div>
+      <div class="modal-body fs-modal-body">
+        <div id="fs-shortcuts" class="fs-shortcuts"></div>
+        <div class="fs-nav-row">
+          <button type="button" id="fs-up-btn" class="btn-mini" title="Pasta acima">↑ Acima</button>
+          <select id="fs-drives-sel" class="fs-drives-sel hidden"></select>
+          <input id="fs-path-input" class="fs-path-input" type="text" />
+          <button type="button" id="fs-go-btn" class="btn-mini">Ir</button>
+        </div>
+        <div class="fs-tools-row">
+          <input id="fs-filter-input" class="fs-filter-input" type="search" placeholder="Filtrar pastas e arquivos..." />
+          <button type="button" id="fs-mkdir-btn" class="btn-mini">+ Nova pasta</button>
+        </div>
+        <div id="fs-list" class="fs-list"></div>
+        <div id="fs-save-row" class="fs-save-row hidden">
+          <label for="fs-filename-input">Nome do arquivo:</label>
+          <input id="fs-filename-input" type="text" placeholder="novo_caso.yaml" />
+          <label class="check-row" id="fs-keep-example-wrap">
+            <input id="fs-keep-example-chk" type="checkbox" />
+            <span>Salvar como exemplo protegido (<code>is_example: true</code>)</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer modal-footer-split">
+        <div class="modal-footer-left">
+          <button type="button" id="fs-browser-upload-btn" class="btn-secondary hidden">💻 Escolher pelo Explorer do navegador...</button>
+          <input type="file" id="browser-case-file-input" accept=".yaml,.yml,.json" class="hidden" />
+        </div>
+        <div class="modal-footer-right">
+          <button type="button" id="fs-cancel-btn" class="btn-secondary">Cancelar</button>
+          <button type="button" id="fs-confirm-btn" class="btn-primary">Confirmar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay hidden"><span>📄 Solte o arquivo .yaml para abrir no PySubchannel</span></div>
+
+  <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
 </body>

@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from pysubchannel.io.presets import list_preset_choices_with_files
+from pysubchannel.io.examples_catalog import list_example_choices_with_files
 from pysubchannel.io.units import QUANTITIES
 
 # Tokens que ativam explicitamente o recurso "banana" do OpenFOAM
@@ -395,6 +395,56 @@ CASE_FIELDS: dict[str, FieldSpec] = {
         max_val=1,
         default=1,
         example="schema_version: 1",
+    ),
+    "is_example": FieldSpec(
+        name="is_example",
+        kind="bool",
+        summary=(
+            "Protege o arquivo contra sobrescrita direta na GUI (Save redireciona para Save As). "
+            "Pode ser usado também em arquivos de exemplo próprios do usuário em qualquer pasta."
+        ),
+        default=False,
+        example="is_example: true",
+    ),
+}
+
+INITIAL_CONDITION_FIELDS: dict[str, FieldSpec] = {
+    "enabled": FieldSpec(
+        name="enabled",
+        kind="bool",
+        summary="Ativa o uso de um resultado salvo (`*_RES` ou `checkpoint.npz`) como condição inicial.",
+        default=True,
+        example="enabled: true",
+    ),
+    "source": FieldSpec(
+        name="source",
+        kind="path",
+        summary=(
+            "Caminho para uma pasta de resultados `<NOME>_RES/` ou diretamente para um arquivo "
+            "`checkpoint.npz` gerado pelo PySubchannel."
+        ),
+        structure_hint="Caminho relativo ao arquivo YAML ou absoluto (ex.: ./caso_base_RES ou ./checkpoint.npz).",
+        example="source: ./caso_base_RES",
+    ),
+    "allow_axial_interpolation": FieldSpec(
+        name="allow_axial_interpolation",
+        kind="bool",
+        summary=(
+            "Permite interpolar axialmente os campos em coordenada normalizada ξ ∈ [0, 1] quando "
+            "`n_z` ou `z_nodes` diferirem do checkpoint de origem (exige mesmo `n_ch` e `n_gap`)."
+        ),
+        default=True,
+        example="allow_axial_interpolation: true",
+    ),
+    "reset_time": FieldSpec(
+        name="reset_time",
+        kind="bool",
+        summary=(
+            "Se `true`, reinicia `t = t_start` (e cinética/decaimento de equilíbrio) ao partir de um "
+            "checkpoint transiente. Se `false`, continua a partir do tempo salvo no checkpoint."
+        ),
+        default=False,
+        example="reset_time: false",
     ),
 }
 
@@ -807,6 +857,7 @@ SPACER_GRIDS_FIELDS: dict[str, FieldSpec] = {
             "westinghouse_17x17_no_ifm": "Westinghouse 17×17 sem IFM (2 NMV + 6 MV = 8 grades)",
             "kwu_16x16": "Siemens/KWU 16×16-20 Angra 2 (2 NMV + 7 MV = 9 grades)",
             "psbt_b5": "OECD/NEA PSBT B5 (17 grades reais: 7 MV, 2 NMV, 8 simples)",
+            "santos_2012_cdtn_5x5": "Feixe experimental 5×5 CDTN com grade protótipo ASC (Santos, 2012)",
         },
         default="none",
         example="preset: uniform_mv",
@@ -905,16 +956,16 @@ BUNDLE_GEOMETRY_FIELDS: dict[str, FieldSpec] = {
         name="preset",
         kind="enum",
         summary=(
-            "Arquivo YAML de elemento combustível padrão em `src/pysubchannel/io/presets/` "
+            "Arquivo YAML de elemento combustível em `examples/` "
             "(ou caminho `.yaml` do usuário) que preenche n_rods, pitch, diâmetros, altura e tubos guias."
         ),
         choices={
             "none": "Geometria manual (informe n_rods, pitch, rod_diameter, height e n_z)",
-            "pwr_3x3": "Feixe PWR 3×3 didático [arquivo: io/presets/pwr_3x3.yaml]",
-            "westinghouse_17x17": "Westinghouse 17×17 (264 varetas + 25 tubos guias) [arquivo: io/presets/westinghouse_17x17.yaml]",
-            "kwu_16x16": "Siemens/KWU 16×16-20 Angra 2 (236 varetas + 20 tubos guias) [arquivo: io/presets/kwu_16x16.yaml]",
-            "westinghouse_16x16": "Westinghouse 16×16-21 16STD Angra 1 original (235 varetas D=9,50 mm + 21 tubos guias) [arquivo: io/presets/westinghouse_16x16.yaml]",
-            "westinghouse_16x16_ngf": "Westinghouse/INB 16×16-21 16NGF Angra 1 avançado (235 varetas D=9,144 mm ZIRLO + 21 tubos + IFMs) [arquivo: io/presets/westinghouse_16x16_ngf.yaml]",
+            "pwr_3x3": "Feixe PWR 3×3 didático [examples/bundles/pwr_3x3.yaml]",
+            "westinghouse_17x17": "Westinghouse 17×17 (264 varetas + 25 tubos guias) [examples/bundles/westinghouse_17x17.yaml]",
+            "kwu_16x16": "Siemens/KWU 16×16-20 Angra 2 (236 varetas + 20 tubos guias) [examples/bundles/kwu_16x16_angra2.yaml]",
+            "westinghouse_16x16": "Westinghouse 16×16-21 16STD Angra 1 original (235 varetas D=9,50 mm + 21 tubos guias) [examples/bundles/westinghouse_16x16_angra1_16std.yaml]",
+            "westinghouse_16x16_ngf": "Westinghouse/INB 16×16-21 16NGF Angra 1 avançado (235 varetas D=9,144 mm ZIRLO + 21 tubos + IFMs) [examples/bundles/westinghouse_16x16_angra1_16ngf.yaml]",
         },
         default="none",
         example="preset: westinghouse_17x17   # ou ./meu_elemento.yaml",
@@ -1449,15 +1500,15 @@ CORE_GEOMETRY_FIELDS: dict[str, FieldSpec] = {
         name="preset",
         kind="enum",
         summary=(
-            "Arquivo YAML de geometria de núcleo em `src/pysubchannel/io/presets/` "
+            "Arquivo YAML de geometria de núcleo em `examples/` "
             "(ou `custom` para definir `core_mask` + `assembly` do zero, ou caminho `.yaml`)."
         ),
         choices={
-            "beavrs_17x17": "Núcleo Westinghouse 17×17 BEAVRS/VERA (193 elem.) [arquivo: io/presets/core_beavrs_17x17.yaml]",
-            "minicore": "Mini-núcleo quadrado N × N elementos [arquivo: io/presets/core_minicore_3x3.yaml]",
-            "nuscale": "Reator SMR NuScale NPM-160 (37 elem. 17×17, H=2,0 m, circulação natural) [arquivo: io/presets/core_nuscale.yaml]",
-            "heterogeneous_mixed": "Núcleo PWR 3×3 heterogêneo (padrão + LTA + elemento anômalo com bowing/swelling) [arquivo: io/presets/core_heterogeneous_mixed.yaml]",
-            "custom_reactor": "Reator SMR/PWR 21 elem. (7×7) criado do zero [arquivo: io/presets/core_custom_reactor.yaml]",
+            "beavrs_17x17": "Núcleo Westinghouse 17×17 BEAVRS/VERA (193 elem.) [examples/full_core/core_beavrs_quarter_zooming.yaml]",
+            "minicore": "Mini-núcleo quadrado N × N elementos [examples/full_core/core_minicore_3x3_zooming.yaml]",
+            "nuscale": "Reator SMR NuScale NPM-160 (37 elem. 17×17, H=2,0 m, circulação natural) [examples/full_core/core_nuscale_smr.yaml]",
+            "heterogeneous_mixed": "Núcleo PWR 3×3 heterogêneo (padrão + LTA + elemento anômalo com bowing/swelling) [examples/full_core/core_heterogeneous_mixed.yaml]",
+            "custom_reactor": "Reator SMR/PWR 21 elem. (7×7) criado do zero [examples/full_core/core_custom_reactor_7x7.yaml]",
             "custom": "Mapa 2D arbitrário informado em `core_mask` + `assembly` no próprio arquivo",
         },
         default="beavrs_17x17",
@@ -2981,6 +3032,412 @@ ALL_GEOMETRY_FIELDS: dict[str, FieldSpec] = {
     **{k: v for k, v in PSBT_GEOMETRY_FIELDS.items() if k not in BUNDLE_GEOMETRY_FIELDS},
 }
 
+COUPLING_RELAXATION_FIELDS: dict[str, FieldSpec] = {
+    "scheme": FieldSpec(
+        name="scheme",
+        kind="enum",
+        summary="Esquema de sub-relaxação ou aceleração dinâmica entre códigos acoplados.",
+        choices={
+            "picard": "Sub-relaxação constante x = (1 - ω)x_old + ω x_raw (padrão).",
+            "robbins_monro": "Amortecimento estocástico ω_k = 1/(k - 1 + k_0) para ruído Monte Carlo.",
+            "aitken": "Aceleração dinâmica de Aitken Δ² com guarda de denominador nulo.",
+        },
+        default="picard",
+        example="scheme: aitken",
+    ),
+    "omega": FieldSpec(
+        name="omega",
+        kind="float",
+        summary="Fator de relaxação inicial / constante ω em (0, 1].",
+        min_val=0.0,
+        max_val=1.0,
+        exclusive_min=True,
+        default=0.5,
+        example="omega: 0.5",
+    ),
+    "omega_min": FieldSpec(
+        name="omega_min",
+        kind="float",
+        summary="Limite inferior de ω para esquemas adaptativos (Robbins-Monro / Aitken).",
+        min_val=0.0,
+        max_val=1.0,
+        exclusive_min=True,
+        default=0.05,
+        example="omega_min: 0.05",
+    ),
+    "omega_max": FieldSpec(
+        name="omega_max",
+        kind="float",
+        summary="Limite superior de ω para esquemas adaptativos.",
+        min_val=0.0,
+        max_val=1.0,
+        exclusive_min=True,
+        default=1.0,
+        example="omega_max: 1.0",
+    ),
+    "robbins_monro_offset": FieldSpec(
+        name="robbins_monro_offset",
+        kind="float",
+        summary="Deslocamento k_0 > 0 na regra ω_k = 1/(k - 1 + k_0).",
+        min_val=0.0,
+        exclusive_min=True,
+        default=1.0,
+        example="robbins_monro_offset: 1.0",
+    ),
+}
+
+COUPLING_MAPPING_FIELDS: dict[str, FieldSpec] = {
+    "mode": FieldSpec(
+        name="mode",
+        kind="enum",
+        summary="Estratégia espacial de transferência de campos entre malhas (MeshMapper).",
+        choices={
+            "one_to_one": "Correspondência exata fine-mesh 1:1 (Vieira et al., 2020; zero erro de interpolação).",
+            "conservative_mesh": "Sobreposição geométrica conservativa (1D axial / 2D CSR / 3D RegularMesh).",
+            "unstructured": "Mapeamento célula-a-célula / não-estruturado (OpenMC UnstructuredMesh / Serpent IFC).",
+        },
+        default="one_to_one",
+        example="mode: one_to_one",
+    ),
+    "power_tol": FieldSpec(
+        name="power_tol",
+        kind="float",
+        summary="Tolerância máxima de erro relativo integral de potência no MeshMapper.",
+        min_val=0.0,
+        exclusive_min=True,
+        default=1.0e-12,
+        example="power_tol: 1.0e-12",
+    ),
+}
+
+COUPLING_GCI_FIELDS: dict[str, FieldSpec] = {
+    "enabled": FieldSpec(
+        name="enabled",
+        kind="bool",
+        summary="Habilita estudo de 3 malhas GCI / extrapolação de Richardson (Vieira et al., 2020; Celik et al., 2008).",
+        default=False,
+        example="enabled: true",
+    ),
+    "mesh_levels": FieldSpec(
+        name="mesh_levels",
+        kind="list",
+        summary="Lista com exatamente 3 resoluções axiais distintas [grossa, média, fina].",
+        structure_hint="[int, int, int]",
+        default=[6, 12, 24],
+        example="mesh_levels: [6, 12, 24]",
+    ),
+    "safety_factor": FieldSpec(
+        name="safety_factor",
+        kind="float",
+        summary="Fator de segurança F_s do GCI para convergência monotônica (padrão Celik 2008: 1.25).",
+        min_val=1.0,
+        default=1.25,
+        example="safety_factor: 1.25",
+    ),
+    "mc_coverage_k": FieldSpec(
+        name="mc_coverage_k",
+        kind="float",
+        summary="Fator de abrangência k para incerteza estatística U_MC = k * sigma_MC.",
+        min_val=0.0,
+        default=2.0,
+        example="mc_coverage_k: 2.0",
+    ),
+}
+
+COUPLING_OPENMC_FIELDS: dict[str, FieldSpec] = {
+    "driver": FieldSpec(
+        name="driver",
+        kind="enum",
+        summary="Driver neutrônico para acoplamento OpenMC.",
+        choices={
+            "surrogate": "Modelo difusivo/analítico físico embutido (zero dependências externas).",
+            "lib": "API C em memória `openmc.lib` (import lazy).",
+            "subprocess": "Execução externa `openmc` via XML patching + statepoint H5 (import lazy).",
+        },
+        default="surrogate",
+        example="driver: surrogate",
+    ),
+    "max_iterations": FieldSpec(
+        name="max_iterations",
+        kind="int",
+        summary="Número máximo de iterações externas OpenMC ↔ PySubchannel.",
+        min_val=1,
+        default=20,
+        example="max_iterations: 20",
+    ),
+    "tol_power": FieldSpec(
+        name="tol_power",
+        kind="float",
+        summary="Tolerância relativa L2 na potência mapeada.",
+        min_val=0.0,
+        exclusive_min=True,
+        default=1.0e-4,
+        example="tol_power: 1.0e-4",
+    ),
+    "tol_t_fuel_k": FieldSpec(
+        name="tol_t_fuel_k",
+        kind="float",
+        summary="Tolerância absoluta [K] na temperatura efetiva do combustível.",
+        min_val=0.0,
+        exclusive_min=True,
+        default=0.5,
+        example="tol_t_fuel_k: 0.5",
+    ),
+    "tol_rho_kg_m3": FieldSpec(
+        name="tol_rho_kg_m3",
+        kind="float",
+        summary="Tolerância absoluta [kg/m³] na densidade do refrigerante.",
+        min_val=0.0,
+        exclusive_min=True,
+        default=0.5,
+        example="tol_rho_kg_m3: 0.5",
+    ),
+    "tol_keff_pcm": FieldSpec(
+        name="tol_keff_pcm",
+        kind="float",
+        summary="Tolerância absoluta [pcm] em k_eff.",
+        min_val=0.0,
+        exclusive_min=True,
+        default=10.0,
+        example="tol_keff_pcm: 10.0",
+    ),
+    "use_mc_sigma": FieldSpec(
+        name="use_mc_sigma",
+        kind="bool",
+        summary="Permite parada estatística quando |Δk_eff| <= k*sigma(k_eff) e ||ΔP|| <= k*sigma(P).",
+        default=False,
+        example="use_mc_sigma: false",
+    ),
+    "mc_noise_rel": FieldSpec(
+        name="mc_noise_rel",
+        kind="float",
+        summary="Ruído gaussiano relativo opcional no modo `surrogate` (emula estatística MC).",
+        min_val=0.0,
+        max_val=0.5,
+        default=0.0,
+        example="mc_noise_rel: 0.01",
+    ),
+    "working_dir": FieldSpec(
+        name="working_dir",
+        kind="string",
+        summary="Diretório de trabalho OpenMC (obrigatório apenas para driver `subprocess`).",
+        default=None,
+        example="working_dir: ./openmc_case",
+    ),
+}
+
+COUPLING_SERPENT_FIELDS: dict[str, FieldSpec] = {
+    "ifc_file": FieldSpec(
+        name="ifc_file",
+        kind="string",
+        summary="Caminho do arquivo Serpent 2 IFC (saída TH -> Serpent).",
+        default=None,
+        example="ifc_file: core.ifc",
+    ),
+    "power_file": FieldSpec(
+        name="power_file",
+        kind="string",
+        summary="Caminho do arquivo de potência IFC gerado pelo Serpent [W].",
+        default=None,
+        example="power_file: core_power.ifc",
+    ),
+    "res_file": FieldSpec(
+        name="res_file",
+        kind="string",
+        summary="Caminho do arquivo `*_res.m` do Serpent para leitura de IMP_KEFF.",
+        default=None,
+        example="res_file: case_res.m",
+    ),
+    "material_name": FieldSpec(
+        name="material_name",
+        kind="string",
+        summary="Nome do material Serpent referenciado no cabeçalho IFC.",
+        default="water",
+        example="material_name: water",
+    ),
+}
+
+COUPLING_PRECICE_FIELDS: dict[str, FieldSpec] = {
+    "scenario": FieldSpec(
+        name="scenario",
+        kind="enum",
+        summary="Topologia de participantes preCICE v3 (isolamento GPL out-of-process).",
+        choices={
+            "openfoam_subchannel": "2-way: OpenFOAM (plenos CFD) ↔ PySubchannel.",
+            "offbeat_subchannel": "2-way: OFFBEAT (vareta termo-mecânica) ↔ PySubchannel.",
+            "three_way_openfoam_subchannel_offbeat": "3-way: OpenFOAM + PySubchannel + OFFBEAT.",
+            "four_way_openmc_openfoam_subchannel_offbeat": "4-way: OpenMC/Serpent + OpenFOAM + PySubchannel + OFFBEAT.",
+        },
+        default="three_way_openfoam_subchannel_offbeat",
+        example="scenario: three_way_openfoam_subchannel_offbeat",
+    ),
+    "config_file": FieldSpec(
+        name="config_file",
+        kind="string",
+        summary="Caminho do arquivo `precice-config.xml`.",
+        default="precice-config.xml",
+        example="config_file: precice-config.xml",
+    ),
+    "participant_name": FieldSpec(
+        name="participant_name",
+        kind="string",
+        summary="Nome do participante PySubchannel no XML preCICE.",
+        default="PySubchannel",
+        example="participant_name: PySubchannel",
+    ),
+    "cfd_inlet_mode": FieldSpec(
+        name="cfd_inlet_mode",
+        kind="enum",
+        summary="Par de variáveis lidas de OpenFOAM na interface `cfd_inlet`.",
+        choices={
+            "mass_flow_enthalpy": "Lê (MassFlow [kg/s], Enthalpy [J/kg]) com mapeamento conservativo m_dot e m_dot*h.",
+            "velocity_temperature": "Lê (Velocity [m/s], Temperature [K]) e converte via FluidTable2D na borda.",
+        },
+        default="mass_flow_enthalpy",
+        example="cfd_inlet_mode: mass_flow_enthalpy",
+    ),
+    "structural_mode": FieldSpec(
+        name="structural_mode",
+        kind="enum",
+        summary="Modo de fronteira termo-mecânica PySubchannel ↔ OFFBEAT/FEniCSx.",
+        choices={
+            "robin_neumann": "OFFBEAT substitui solver 1D interno (devolve q'_wall + delta_r_clad + t_fuel_doppler).",
+            "dirichlet_deformation": "Mantém solver 1D interno ativo e aplica apenas delta_r_clad.",
+        },
+        default="robin_neumann",
+        example="structural_mode: robin_neumann",
+    ),
+    "time_window_size": FieldSpec(
+        name="time_window_size",
+        kind="float",
+        quantity="time",
+        unit_si="s",
+        summary="Tamanho da janela temporal preCICE [s].",
+        min_val=0.0,
+        exclusive_min=True,
+        default=0.1,
+        example="time_window_size: 0.1 s",
+    ),
+    "max_time": FieldSpec(
+        name="max_time",
+        kind="float",
+        quantity="time",
+        unit_si="s",
+        summary="Tempo máximo de acoplamento preCICE [s].",
+        min_val=0.0,
+        exclusive_min=True,
+        default=1.0,
+        example="max_time: 1.0 s",
+    ),
+}
+
+COUPLING_FMI_FIELDS: dict[str, FieldSpec] = {
+    "inlet_bc_type": FieldSpec(
+        name="inlet_bc_type",
+        kind="enum",
+        summary="Parâmetro fixo FMI 2.0 que seleciona sem ambiguidade a entrada térmica.",
+        choices={
+            "enthalpy": "Usa entrada `h_inlet` [J/kg] (ignora `t_inlet`).",
+            "temperature": "Usa entrada `t_inlet` [K] convertida via FluidTable2D (ignora `h_inlet`).",
+        },
+        default="enthalpy",
+        example="inlet_bc_type: enthalpy",
+    ),
+    "model_name": FieldSpec(
+        name="model_name",
+        kind="string",
+        summary="Identificador do modelo FMU exportado em `modelDescription.xml`.",
+        default="PySubchannelFMU",
+        example="model_name: PySubchannelFMU",
+    ),
+    "step_size": FieldSpec(
+        name="step_size",
+        kind="float",
+        quantity="time",
+        unit_si="s",
+        summary="Passo de comunicação FMI Co-Simulation [s].",
+        min_val=0.0,
+        exclusive_min=True,
+        default=0.1,
+        example="step_size: 0.1 s",
+    ),
+    "implicit_coupling": FieldSpec(
+        name="implicit_coupling",
+        kind="bool",
+        summary="Habilita sub-iterações implícitas com rollback via FMUstate no FMICoSimMaster.",
+        default=False,
+        example="implicit_coupling: false",
+    ),
+}
+
+COUPLING_FIELDS: dict[str, FieldSpec] = {
+    "mode": FieldSpec(
+        name="mode",
+        kind="enum",
+        summary="Modo de acoplamento multifísico (Onda 5, v0.5.0).",
+        choices={
+            "none": "Desabilitado (execução termo-hidráulica isolada).",
+            "openmc": "Neutrônica OpenMC ↔ PySubchannel (Picard / Robbins-Monro / Aitken).",
+            "serpent": "Neutrônica Serpent 2 IFC ↔ PySubchannel.",
+            "precice": "Acoplamento out-of-process preCICE v3 (OpenFOAM e/ou OFFBEAT).",
+            "fmi": "Co-simulação FMI 2.0 CS (FMU Slave ou FMICoSimMaster).",
+            "four_way": "Acoplamento 4-way (OpenMC/Serpent + OpenFOAM + PySubchannel + OFFBEAT).",
+        },
+        default="none",
+        example="mode: openmc",
+    ),
+    "relaxation": FieldSpec(
+        name="relaxation",
+        kind="section",
+        summary="Esquema de sub-relaxação ou aceleração (Picard, Robbins-Monro, Aitken Δ²).",
+        children=COUPLING_RELAXATION_FIELDS,
+        example="relaxation:\n  scheme: aitken\n  omega: 0.5",
+    ),
+    "mapping": FieldSpec(
+        name="mapping",
+        kind="section",
+        summary="Configuração de mapeamento espacial conservativo (`MeshMapper`).",
+        children=COUPLING_MAPPING_FIELDS,
+        example="mapping:\n  mode: one_to_one\n  power_tol: 1.0e-12",
+    ),
+    "uncertainty_gci": FieldSpec(
+        name="uncertainty_gci",
+        kind="section",
+        summary="Estimativa de incerteza de discretização GCI / Richardson (Vieira et al., 2020).",
+        children=COUPLING_GCI_FIELDS,
+        example="uncertainty_gci:\n  enabled: true\n  mesh_levels: [6, 12, 24]",
+    ),
+    "openmc": FieldSpec(
+        name="openmc",
+        kind="section",
+        summary="Parâmetros do adaptador OpenMC.",
+        children=COUPLING_OPENMC_FIELDS,
+        example="openmc:\n  driver: surrogate\n  max_iterations: 20",
+    ),
+    "serpent": FieldSpec(
+        name="serpent",
+        kind="section",
+        summary="Parâmetros do adaptador Serpent 2 IFC (tipo 2 regular / tipo 7 célula-a-célula).",
+        children=COUPLING_SERPENT_FIELDS,
+        example='serpent:\n  ifc_file: core.ifc\n  material_name: water',
+    ),
+    "precice": FieldSpec(
+        name="precice",
+        kind="section",
+        summary="Parâmetros do adaptador preCICE v3 (OpenFOAM / OFFBEAT out-of-process).",
+        children=COUPLING_PRECICE_FIELDS,
+        example="precice:\n  scenario: three_way_openfoam_subchannel_offbeat",
+    ),
+    "fmi": FieldSpec(
+        name="fmi",
+        kind="section",
+        summary="Parâmetros do adaptador FMI 2.0 Co-Simulation.",
+        children=COUPLING_FMI_FIELDS,
+        example="fmi:\n  inlet_bc_type: enthalpy\n  model_name: PySubchannelFMU",
+    ),
+}
+
+
 ALL_OPERATING_FIELDS: dict[str, FieldSpec] = {
     **OPERATING_BUNDLE_FIELDS,
     **{k: v for k, v in OPERATING_CORE_FIELDS.items() if k not in OPERATING_BUNDLE_FIELDS},
@@ -2991,19 +3448,28 @@ TOP_LEVEL_SCHEMA: dict[str, FieldSpec] = {
         name="preset",
         kind="enum",
         summary=(
-            "Herda todas as seções de um arquivo YAML de preset oficial em "
-            "`src/pysubchannel/io/presets/` (ou de qualquer caminho `.yaml` do usuário), "
-            "permitindo sobrescrever apenas os parâmetros desejados."
+            "Opcional: herda todas as seções de um arquivo YAML de exemplo em `examples/` "
+            "(ou de qualquer caminho `.yaml` do usuário), permitindo sobrescrever parâmetros."
         ),
-        choices=list_preset_choices_with_files(),
-        example="preset: westinghouse_17x17   # ou ./meu_caso_base.yaml",
+        choices=list_example_choices_with_files(),
+        example="preset: ./meu_caso_base.yaml   # ou bundles/pwr_3x3",
     ),
     "case": FieldSpec(
         name="case",
         kind="section",
-        summary="Metadados opcionais de identificação do caso (`name`, `description`, `schema_version`).",
+        summary="Metadados opcionais de identificação do caso (`name`, `description`, `schema_version`, `is_example`).",
         children=CASE_FIELDS,
         example='case:\n  name: meu_caso\n  description: "Análise PWR"',
+    ),
+    "initial_condition": FieldSpec(
+        name="initial_condition",
+        kind="section",
+        summary=(
+            "Condição inicial opcional (warm-start estacionário ou restart transiente) a partir de "
+            "uma pasta `*_RES/` ou arquivo `checkpoint.npz` (com interpolação axial automática)."
+        ),
+        children=INITIAL_CONDITION_FIELDS,
+        example="initial_condition:\n  enabled: true\n  source: ./caso_base_RES\n  allow_axial_interpolation: true",
     ),
     "geometry": FieldSpec(
         name="geometry",
@@ -3083,6 +3549,13 @@ TOP_LEVEL_SCHEMA: dict[str, FieldSpec] = {
         summary="Configuração opcional da simulação transiente implícita (`dt > 0`), cinética 0D e calor de decaimento.",
         children=TRANSIENT_FIELDS,
         example="transient:\n  enabled: true\n  t_end: 10 s\n  dt: 0.25 s",
+    ),
+    "coupling": FieldSpec(
+        name="coupling",
+        kind="section",
+        summary="Configuração opcional de acoplamento multifísico (OpenMC, Serpent IFC, preCICE, FMI 2.0, GCI).",
+        children=COUPLING_FIELDS,
+        example="coupling:\n  mode: openmc\n  relaxation:\n    scheme: aitken",
     ),
 }
 

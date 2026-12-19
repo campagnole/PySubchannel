@@ -447,26 +447,114 @@ A versão `v0.4.0` cobre regime **pré-CHF** ($h \le h_g(P)$) e **escoamento axi
 
 ---
 
-## 12. Referências Bibliográficas
+## 12. Acoplamento Multifísico, Mapeamento Conservativo, Incerteza de Discretização e Deformação Geométrica Axial (Onda 5, `v0.5.0`)
+
+Esta seção especifica as equações governantes e contratos de fronteira da camada de acoplamento multifísico (**Anel 3 — `src/pysubchannel/coupling/`**) e das extensões mínimas nos Anéis 0A–2 introduzidas na versão **`v0.5.0`**. Todas as grandezas internas utilizam exclusivamente unidades SI (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`) e precisão `float64`.
+
+### 12.1 Mapeamento Espacial Conservativo (`MeshMapper`)
+
+Dadas malhas de origem $s$ e destino $d$ (tipicamente neutrônica Monte Carlo, CFD 3D de plenos ou termo-mecânica de varetas $\leftrightarrow$ subcanais/varetas do PySubchannel), definem-se duas matrizes esparsas CSR (`scipy.sparse.csr_matrix`):
+
+- **Sobreposição Axial 1D:** para intervalos $[z_{\text{src},s}, z_{\text{src},s+1}]$ (largura $\Delta z_{\text{src},s}$) e $[z_{\text{dst},d}, z_{\text{dst},d+1}]$:
+  $$L_{d,s} = \max\!\left(0,\; \min(z_{\text{dst},d+1}, z_{\text{src},s+1}) - \max(z_{\text{dst},d}, z_{\text{src},s})\right)$$
+  $$W^{\text{cons}}_{d,s} = \frac{L_{d,s}}{\Delta z_{\text{src},s}}, \qquad W^{\text{avg}}_{d,s} = \frac{L_{d,s}}{\sum_{s'} L_{d,s'}}$$
+  A matriz $W^{\text{cons}}$ projeta grandezas **extensivas** ($P_{\text{dst}} = W^{\text{cons}} P_{\text{src}}$ [$\text{W}$] ou $\dot{m}_{\text{dst}} = W^{\text{cons}} \dot{m}_{\text{src}}$ [$\text{kg/s}$]), garantindo conservação integral à precisão de máquina ($\varepsilon_{\text{map}} = |\sum P_{\text{dst}} - \sum P_{\text{src}}| / \max(|\sum P_{\text{src}}|, 10^{-30}) < 10^{-12}$ quando os suportes coincidem). A matriz $W^{\text{avg}}$ projeta grandezas **intensivas** ($T, \rho, P, \text{HTC}$), preservando constantes ($W^{\text{avg}} \mathbf{1} = \mathbf{1}$) e monotonicidade.
+
+- **Sobreposição Retangular 2D (Caixa–Caixa) e 3D Cartesiana (`RegularMesh`):** a área de interseção exata $A_{d,s} = \Delta x_{d,s}\,\Delta y_{d,s}$ em CSR combina-se ao mapeamento axial via produto de Kronecker esparso ($W = W_{\text{ax}} \otimes W_{\text{xy}}$), escalável para núcleos completos ($> 10^4$ subcanais).
+
+- **Modo *Fine-Mesh* 1:1 e Malhas Não-Estruturadas (Vieira et al., 2020):** quando a malha neutrônica coincide célula-a-célula com a malha termo-hidráulica (`MeshMapper.identity_1to1`), ambas as matrizes reduzem-se à identidade $I$, eliminando completamente o erro espacial de interpolação. Para malhas não-estruturadas (*UnstructuredMesh* OpenMC / Serpent 2 IFC), o mapeamento célula-a-célula preserva exatamente volume/potência total por renormalização conservativa de colunas.
+
+- **Conservação Simultânea de Massa e Fluxo de Entalpia (Interface CFD):** nas fronteiras de pleno (OpenFOAM $\to$ PySubchannel), mapeiam-se extensivamente a vazão mássica $\dot{m}$ e o fluxo de entalpia $E = \dot{m} h$:
+  $$\dot{m}_{\text{dst}} = W^{\text{cons}} \dot{m}_{\text{src}}, \qquad E_{\text{dst}} = W^{\text{cons}} (\dot{m}_{\text{src}} h_{\text{src}}), \qquad h_{\text{dst}} = \frac{E_{\text{dst}}}{\max(\dot{m}_{\text{dst}}, 10^{-30})}$$
+  preservando simultaneamente $\sum \dot{m}$ e $\sum \dot{m} h$ com erro relativo $< 10^{-12}$.
+
+### 12.2 Deformação Geométrica Axial 2D (Acoplamento Termo-Mecânico)
+
+A partir da perturbação axial de raio externo do revestimento $\Delta R_{n,r}$ [$\text{m}$] de cada vareta $r$ em cada volume axial $n$ ($R_{n,r} = R_{0,r} + \Delta R_{n,r} > 0$), calculada **sempre** em relação à geometria nominal não deformada (`_base_geom`, evitando acúmulo entre sub-iterações):
+$$A_{n,i} = A_{0,i} - \sum_{r \in \mathcal{R}(i)} w_{r \to i}\,\pi\left(R_{n,r}^2 - R_{0,r}^2\right)$$
+$$P_{w,n,i} = P_{w,0,i} + \sum_{r \in \mathcal{R}(i)} w_{r \to i}\,2\pi\,\Delta R_{n,r}, \qquad P_{h,n,i} = P_{h,0,i} + \sum_{r \in \mathcal{R}_{\text{fuel}}(i)} w_{r \to i}\,2\pi\,\Delta R_{n,r}$$
+$$D_{h,n,i} = \frac{4 A_{n,i}}{P_{w,n,i}}, \qquad s_{n,g} = s_{0,g} - \Delta R_{n,a(g)} - \Delta R_{n,b(g)}$$
+conservando exatamente a soma área sólida + área fluida à precisão de máquina ($< 10^{-15}$), com guardas estritos $A_{n,i} \ge A_{\min}$ e $s_{n,g} \ge s_{\min}$.
+
+No solver dedicado `backends/numba_cpu_deformed.py` (mantendo os kernels 1D em `backends/numba_cpu.py` **100% intocados** para regressão zero absoluta), o momento axial de área variável utiliza:
+- Fluxo de momento de entrada com área a montante $A_{\text{in}} = A_{n-1,i}$ (para $n > 0$; $A_{0,i}$ em $n=0$): $\dot{m}_{n,i}|\dot{m}_{n,i}| / (\rho_{n,i} A_{\text{in}})$;
+- Força de pressão com área média na face/célula $\bar{A}_{n,i} = \frac{1}{2}(A_{\text{in}} + A_{n,i})$: $\bar{A}_{n,i}(P_{n,i} - P_{n+1,i})$ (recuperação de pressão de Bernoulli de 2ª ordem em contrações/expansões, e identidade IEEE-754 exata $\frac{1}{2}(x+x)=x$ quando uniforme);
+- Volume de controle transiente $V_{n,i} = A_{n,i}\,\Delta z_n$.
+
+### 12.3 Pressão de Saída Vetorial (`pressure_out`)
+
+A condição de contorno de saída aceita pressão escalar uniforme ou vetor por subcanal $P_{N_z, i} = P_{\text{out}, i} > 0$ [$\text{Pa}$] (shape `(n_ch,)`), permitindo acoplamento direto com campos heterogêneos de pressão do pleno superior CFD (OpenFOAM).
+
+### 12.4 Relaxação de Acoplamento e Convergência Estocástica
+
+Para mitigar oscilações numéricas ou ruído estatístico Monte Carlo na iteração externa $x^{(k)} = (1 - \omega_k) x^{(k-1)} + \omega_k \tilde{x}^{(k)}$, suportam-se três esquemas em `coupling/relaxation.py`:
+1. **Picard constante:** $\omega_k = \omega \in (0, 1]$.
+2. **Robbins-Monro (amortecimento estocástico):** $\omega_k = \text{clip}\!\left(\frac{1}{k - 1 + k_0},\; \omega_{\min},\; \omega_{\max}\right)$ com $k_0 > 0$.
+3. **Aitken $\Delta^2$ dinâmico:** com $\mathbf{r}_k = \tilde{x}^{(k)} - x^{(k-1)}$,
+   $$\omega_k = \text{clip}\!\left(-\omega_{k-1}\,\frac{\mathbf{r}_{k-1}\cdot(\mathbf{r}_k - \mathbf{r}_{k-1})}{\|\mathbf{r}_k - \mathbf{r}_{k-1}\|_2^2},\; \omega_{\min},\; \omega_{\max}\right)$$
+   com guarda de denominador nulo retornando $\omega$. No critério estatístico opcional de Monte Carlo, a parada é satisfeita quando $|\Delta k_{\text{eff}}| \le k_{\text{cov}}\,\sigma(k_{\text{eff}})$ e $\|\Delta P\| \le k_{\text{cov}}\,\|\sigma(P)\|$.
+
+### 12.5 Incerteza de Discretização Multifísica — GCI (Vieira et al., 2020; Celik et al., 2008)
+
+Dadas três malhas sistematicamente refinadas $h_1 < h_2 < h_3$ com razões $r_{21} = h_2/h_1 > 1$ e $r_{32} = h_3/h_2 > 1$, e diferenças $\varepsilon_{32} = \phi_3 - \phi_2$, $\varepsilon_{21} = \phi_2 - \phi_1$, $s = \text{sgn}(\varepsilon_{32}/\varepsilon_{21})$:
+- **Ordem aparente $p$:** resolvida por iteração de ponto fixo (Celik et al., 2008):
+  $$p = \frac{1}{\ln r_{21}}\left|\ln\left|\frac{\varepsilon_{32}}{\varepsilon_{21}}\right| + q(p)\right|, \qquad q(p) = \ln\!\left(\frac{r_{21}^p - s}{r_{32}^p - s}\right)$$
+- **Extrapolação de Richardson e GCI fino:**
+  $$\phi_{\text{ext}}^{21} = \frac{r_{21}^p \phi_1 - \phi_2}{r_{21}^p - 1}, \qquad e_a^{21} = \left|\frac{\phi_1 - \phi_2}{\phi_1}\right|, \qquad \text{GCI}_{\text{fine}}^{21} = \frac{F_s\,e_a^{21}}{r_{21}^p - 1}$$
+  com fator de segurança $F_s = 1{,}25$ em convergência monotônica ($s > 0$) e $F_s = 3{,}0$ em convergência oscilatória ($s < 0$).
+- **Incerteza Numérica Combinada:**
+  $$U_d = \text{GCI}_{\text{fine}}^{21}\,|\phi_1|, \qquad U_{\text{MC}} = k_{\text{cov}}\,\sigma_{\text{MC}}, \qquad U_{\text{num}} = \sqrt{U_d^2 + U_{\text{MC}}^2 + U_{\text{iter}}^2}$$
+
+### 12.6 Contratos de Fronteira dos Adaptadores
+
+- **OpenMC (`openmc.lib` / *subprocess* / surrogate):** recebe `t_fuel_k` [$\text{K}$], `t_cool_k` [$\text{K}$] e `rho_cool_g_cm3 = rho_kg_m3 * 1e-3` [$\text{g/cm}^3$]; devolve aquecimento em `eV/src` (ou `W`/`W/m`) normalizado para `total_power_w / symmetry_factor`, `cm` $\leftrightarrow$ `m` exclusivamente na borda.
+- **Serpent 2 IFC (interface multifísica tipo 2 regular e tipo 7 não-estruturada):** adota a convenção de densidade negativa do Serpent (`-rho_g_cm3` = densidade mássica em $\text{g/cm}^3$), coordenadas em `cm`, temperatura em `K` e leitura de potência em `W` e `IMP_KEFF` em `*_res.m`.
+- **preCICE v3 (2-way, 3-way e 4-way):** *out-of-process* para códigos GPL (OpenFOAM, OFFBEAT). `cfd_inlet` aceita `(MassFlow, Enthalpy)` ou `(Velocity, Temperature)` (convertidos via `FluidTable2D` na borda); `cfd_outlet` fornece `pressure_out` vetorial; `structural_rods` expõe `t_clad_outer`, `t_bulk`, `pressure`, `htc` e `linear_power`, operando em modo `robin_neumann` (OFFBEAT retorna `q_wall` + `delta_r_clad` + `t_fuel_doppler` opcional) ou `dirichlet_deformation` (apenas `delta_r_clad`), com *checkpointing* implícito ligado a `SessionCheckpoint`. No modo **4-way**, o `t_fuel_doppler` retornado pelo OFFBEAT fecha diretamente o *feedback* Doppler para OpenMC/Serpent.
+- **FMI 2.0 Co-Simulation:** parâmetro fixo `inlet_bc_type` (`"enthalpy"` ou `"temperature"`) eliminando ambiguidade entre `h_inlet` e `t_inlet`, 7 entradas e 13 saídas `Real` SI com `valueReference` estáveis e `get/set/serialize_fmu_state` respaldados por `SessionCheckpoint` (`allow_pickle=False`).
+
+### 12.7 Remapeamento Axial de Checkpoints e Condições Iniciais (`v0.5.3`)
+
+Para permitir reutilizar resultados convergidos (`<NOME>_RES/checkpoint.npz` ou qualquer `.npz` compatível) como **condição inicial (IC)** tanto em simulações estacionárias (*warm-start*) quanto transientes (*restart* / continuação), mantendo estrita conformidade em unidades SI (`float64`):
+
+- **Coordenada Axial Normalizada ($\xi \in [0, 1]$):** dadas as elevações nodais de origem $z_{\text{src},n}$ ($n = 0 \dots N_{z,\text{src}}$, altura total $H_{\text{src}} = z_{\text{src},N_{z,\text{src}}} - z_{\text{src},0}$) e destino $z_{\text{dst},m}$ ($m = 0 \dots N_{z,\text{dst}}$, altura $H_{\text{dst}} = z_{\text{dst},N_{z,\text{dst}}} - z_{\text{dst},0}$):
+  $$\xi_{\text{node},n} = \frac{z_n - z_0}{z_{N_z} - z_0}, \qquad \xi_{\text{cell},n} = \frac{\frac{1}{2}(z_n + z_{n+1}) - z_0}{z_{N_z} - z_0}$$
+  Se `z_nodes` estiver ausente (checkpoints v1 legados), assume-se distribuição axial uniforme em $[0, 1]$.
+- **Invariante Topológico Transversal:** exige-se igualdade exata de $(N_{\text{ch}}, N_{\text{gap}})$ (e $N_{\text{rods}}$ quando há `FuelRodState`). Caso contrário, o carregamento é rejeitado com erro explícito (sem extrapolação transversal silenciosa).
+- **Interpolação Linear por Partes (`float64`):** quando $N_{z,\text{src}} \ne N_{z,\text{dst}}$ ou $\max|\xi_{\text{src,node}} - \xi_{\text{dst,node}}| > 10^{-12}$, cada coluna espacial (por subcanal, gap ou vareta) é interpolada linearmente ao longo do eixo axial:
+  - Campos **nodais** (`shape[0] = n_z + 1`): `pressure`, `enthalpy`, `mass_flow`, `density`, `temperature`, `quality_eq`, `quality_flow`, `void_fraction`, `cross_flow`, `f_delta_h`, `axial_velocity`, `pressure_drop_total`, `pressure_drop_friction`, `loss_coeff_cum`.
+  - Campos **centrados em célula** (`shape[0] = n_z`): `linear_power`, `t_clad_outer`, `t_fuel_avg`, `chf`, `dnbr`, `f_chf_grid`, `f_q`, `pressure_drop_local`, `loss_coeff_local`, `k_grid_eff`, bem como `FuelRodState` (`t_radial`, `t_fuel_centerline`, `t_fuel_surface`, `t_fuel_avg`, `t_fuel_doppler`, `t_clad_inner`, `t_clad_outer`, `htc`, `linear_power`, `wall_linear_power`), arrays de potência de referência (`q_ch_gen`, `q_gamma`, `q_rod`, `*_ref`) e eventuais arrays opcionais de deformação 2D (`area_z`, `wetted_perim_z`, `heated_perim_z`, `dh_z`, `gap_width_z`).
+  - Campos não finitos (ex.: `dnbr = +inf`, `chf = +inf`) são tratados sem gerar `NaN` (preservando `inf` em colunas totalmente infinitas e interpolando apenas pontos finitos).
+- **Remapeamento Radial Opcional de `t_radial`:** se o número de anéis radiais $N_r$ diferir do especificado em `target_fuel_spec`, cada perfil radial é interpolado linearmente em coordenada normalizada $\eta \in [0, 1]$ preservando os extremos (`centerline` e `clad_outer`).
+- **Limites Físicos Pós-Interpolação:**
+  $$\alpha \leftarrow \text{clip}(\alpha, 0, 1), \qquad x \leftarrow \max(x, 0), \qquad \rho \leftarrow \max(\rho, 10^{-3}\text{ kg/m}^3)$$
+- **Semântica de Aplicação:**
+  - **Estacionário (*warm-start*):** restaura o campo termohidráulico interno e `fuel_state` (se ativo), **preservando as condições de contorno de entrada/saída (`mass_flow[0]`, `enthalpy[0]`, `pressure[-1]`) e a distribuição de potência do novo caso**, mantendo `t = 0 s`. O solver SIMPLE converge então sobre o problema do novo caso com conservação exata (erro de massa `< 1e-12`, erro de energia `< 1e-11`).
+  - **Transiente (*restart* / continuação):** restaura estado fluido, `fuel_state`, `kinetics_state` e `time` (ou `t = 0 s` se `reset_time = true`). Se o checkpoint de origem for estacionário sem `fuel_state` ou sem `kinetics_state`, mas o novo caso transiente os exigir, a sessão inicializa automaticamente a condução radial estacionária e/ou o estado de equilíbrio da cinética pontual 0D e do calor de decaimento ANSI/ANS-5.1 sobre o estado restaurado.
+
+---
+
+## 13. Referências Bibliográficas
 1. **ANSI/ANS-5.1-1979.** *American National Standard for Decay Heat Power in Light Water Reactors*, American Nuclear Society (reproduzido em NUREG/CR-5535 / RELAP5; também versão preliminar ANS-73 11 grupos).
 2. **Beus, S. G. (1970).** *Two-Phase Turbulent Mixing Model for Flow in Rod Bundles*, WAPD-T-2438, Bettis Atomic Power Laboratory.
 3. **Boone, M. L., King, S. J., Pulver, E. F., Jeon, K.-L., Esteves, R., & Kurinčič, B. (2004).** *Development of an Advanced 16x16 Westinghouse Type PWR Fuel Assembly for Slovenia*, Proc. 5th International Conference on Nuclear Option in Countries with Small and Medium Electricity Grids, Dubrovnik, Croatia, May 16–20, 2004, pp. 1–11.
 4. **Bowring, R. W. (1962).** *Physical Model, Based on Bubble Detachment, and Calculation of Steam Voidage in the Sub-Cooled Region of a Heated Channel*, OECD Halden Reactor Project Report HPR-10.
-5. **Chexal, B., Lellouche, G., Horowitz, J., & Healzer, J. (1992).** *A Void Fraction Correlation for Generalized Applications*, Prog. Nucl. Energy, 27(4), 255–295.
-6. **Chun, T. H., & Oh, D. S. (1998).** *A Pressure Drop Model for Spacer Grids With and Without Flow Mixing Vanes*, J. Nucl. Sci. Technol., 35(7), 508–510.
-7. **Faria, E. F., & Sadde, L. M. (2011).** *Optimum Moderation in Criticality Safety Evaluations at Nuclear Fuel Fabrication Facility*, Proc. 2011 International Nuclear Atlantic Conference — INAC 2011, Belo Horizonte, MG, Brazil, Oct. 24–28, 2011, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tabela 8, p. 8).
-8. **Fink, J. K. (2000).** *Thermophysical Properties of Uranium Dioxide*, J. Nucl. Mater., 279(1), 1–18.
-9. **Imke, U., & Sanchez, V. H. (2012).** *Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, Sci. Technol. Nucl. Install., 2012, Article ID 465059.
-10. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
-11. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
-12. **Keepin, G. R. (1965).** *Physics of Nuclear Kinetics*, Addison-Wesley, Reading, MA (parâmetros de 6 grupos de nêutrons atrasados para $^{235}\text{U}$ e $^{239}\text{Pu}$).
-13. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
-14. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
-15. **OECD/NEA (2012).** *International Benchmark on Pressurized Water Reactor Sub-Channel and Bundle Tests (PSBT)*, Vol. I–III, NEA/NSC/DOC(2012)1.
-16. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
-17. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
-18. **Santos, A. A. C. dos (2012).** *Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR*, Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Nov. 2012 (Anexo A, pp. 178–180; Cap. 3–4).
-19. **Special Metals Corporation (2008).** *INCONEL alloy 600 — Technical Bulletin SMC-027* (densidade, calor específico e condutividade térmica).
-20. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
-21. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
-22. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.
+5. **Celik, I. B., Ghia, U., Roache, P. J., Freitas, C. J., Coleman, H., & Raad, P. E. (2008).** *Procedure for Estimation and Reporting of Uncertainty Due to Discretization in CFD Applications*, ASME J. Fluids Eng., 130(7), 078001.
+6. **Chexal, B., Lellouche, G., Horowitz, J., & Healzer, J. (1992).** *A Void Fraction Correlation for Generalized Applications*, Prog. Nucl. Energy, 27(4), 255–295.
+7. **Chun, T. H., & Oh, D. S. (1998).** *A Pressure Drop Model for Spacer Grids With and Without Flow Mixing Vanes*, J. Nucl. Sci. Technol., 35(7), 508–510.
+8. **Faria, E. F., & Sadde, L. M. (2011).** *Optimum Moderation in Criticality Safety Evaluations at Nuclear Fuel Fabrication Facility*, Proc. 2011 International Nuclear Atlantic Conference — INAC 2011, Belo Horizonte, MG, Brazil, Oct. 24–28, 2011, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tabela 8, p. 8).
+9. **Fink, J. K. (2000).** *Thermophysical Properties of Uranium Dioxide*, J. Nucl. Mater., 279(1), 1–18.
+10. **Imke, U., & Sanchez, V. H. (2012).** *Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, Sci. Technol. Nucl. Install., 2012, Article ID 465059.
+11. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
+12. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
+13. **Keepin, G. R. (1965).** *Physics of Nuclear Kinetics*, Addison-Wesley, Reading, MA (parâmetros de 6 grupos de nêutrons atrasados para $^{235}\text{U}$ e $^{239}\text{Pu}$).
+14. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
+15. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
+16. **OECD/NEA (2012).** *International Benchmark on Pressurized Water Reactor Sub-Channel and Bundle Tests (PSBT)*, Vol. I–III, NEA/NSC/DOC(2012)1.
+17. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
+18. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
+19. **Santos, A. A. C. dos (2012).** *Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR*, Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Nov. 2012 (Anexo A, pp. 178–180; Cap. 3–4).
+20. **Special Metals Corporation (2008).** *INCONEL alloy 600 — Technical Bulletin SMC-027* (densidade, calor específico e condutividade térmica).
+21. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
+22. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
+23. **Vieira, T. A. S., Barros, G. P., Campolina, D., Vasconcelos, V., & Santos, A. A. C. dos (2020).** *Study of a fine-mesh 1:1 Computational Fluid Dynamics – Monte Carlo neutron transport coupling method with discretization uncertainty estimation*, Annals of Nuclear Energy, 148, 107718, doi:10.1016/j.anucene.2020.107718.
+24. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.
