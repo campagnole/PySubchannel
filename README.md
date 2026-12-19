@@ -2,6 +2,21 @@
 
 Código aberto e modular de análise termo-hidráulica por subcanal para reatores nucleares refrigerados a água pressurizada (PWR), desenvolvido para **pesquisa científica e ensino**.
 
+> [!IMPORTANT]
+> **Desenvolvimento assistido por IA e conferência humana em andamento**
+>
+> O PySubchannel foi gerado com auxílio de ferramentas de Inteligência Artificial e estruturado para que humanos e agentes de IA trabalhem em conjunto na programação. A **conferência humana das funções ainda está em andamento**: utilize o código com o devido cuidado, verificando criticamente os resultados antes de empregá-los em estudos, publicações ou qualquer aplicação. **Contribuições que melhorem o código, os modelos físicos, os testes ou a documentação são muito bem-vindas.**
+>
+> Cada etapa de implementação passa por um planejamento prévio e exige verificações estruturadas, seguindo o fluxo obrigatório **Spec → Contrato → Teste → Código** e os *gates* de qualidade (`ruff check src tests`, `mypy src/pysubchannel` e `pytest -v`), de modo a minimizar erros e manter a consistência do projeto. Essas regras estão descritas nos arquivos de diretrizes para agentes:
+>
+> - [`AGENTS.md`](AGENTS.md) — diretrizes gerais (especificação física em SI, separação SoA × API, dependências do núcleo, licenciamento MIT e verificações obrigatórias);
+> - [`src/pysubchannel/backends/AGENTS.md`](src/pysubchannel/backends/AGENTS.md) — regras específicas para os kernels numéricos (`@njit`, arrays contíguos);
+> - [`src/pysubchannel/coupling/AGENTS.md`](src/pysubchannel/coupling/AGENTS.md) — regras para adaptadores de acoplamento multifísico;
+> - [`.agents/skills/`](.agents/skills/) — roteiros (*runbooks*) para tarefas recorrentes: `add-closure`, `add-coupling-adapter` e `dakota-study`;
+> - complementados por [`docs/PHYSICS_SPEC.md`](docs/PHYSICS_SPEC.md) e [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (DAG de anéis validado por `tests/test_architecture.py`).
+>
+> Além de produzir um código para estudos e ensino de engenharia nuclear, o projeto pretende **testar os limites das ferramentas atuais de IA no desenvolvimento de códigos complexos na área nuclear**, adotando uma filosofia estruturada de arquivos e pastas para orientar o desenvolvimento.
+
 ## Destaques da Versão 0.4.0 (Onda 4 — Solver Transiente Implícito, Cinética 0D & Calor de Decaimento)
 - **Solver Transiente Implícito pré-CHF (`dt > 0`, `m_dot >= 0`, `h <= h_g`):** formulação Backward Euler acoplada (`SubchannelSession.solve(dt=...)`) com estabilização de compressibilidade em modo transitório, sub-stepping automático (`dt/2`), *rollback* limpo via `SessionCheckpoint` (memória e `.npz` atômico), acoplamento Picard *tight* `cinética/decaimento ↔ vareta ↔ fluido`, `DNBR` baseado em fluxo de parede real `q''_wall` e inserção dinâmica da aranha RCCA (`CoreModel.with_spider_insertion`).
 - **Condução Radial 1D Transiente & Tubo Aquecedor Elétrico PSBT:** `cp(T)` tabulado / energia interna exata `u(T)` para `pwr_pellet` e novo `rod_type="heater_tube"` (`Inconel-600` + isolante `boron_nitride`/`alumina` e espessura axial variável `r_clad_inner_z`), mantendo regressão zero bit-a-bit no estacionário.
