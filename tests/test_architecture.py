@@ -52,6 +52,11 @@ FORBIDDEN_NJIT_PARAM_TYPES = frozenset(
         "FuelRodState",
         "SolverConfig",
         "SubchannelSession",
+        "KineticsSpec",
+        "PointKineticsSpec",
+        "DecayHeatSpec",
+        "KineticsState",
+        "SessionCheckpoint",
     }
 )
 
@@ -195,6 +200,19 @@ def test_layer_dag_import_boundaries() -> None:
             "pysubchannel.benchmarks",
         ),
         "pysubchannel.core.fuel": (
+            "pysubchannel.core.builders",
+            "pysubchannel.core.grids",
+            "pysubchannel.core.core_map",
+            "pysubchannel.backends",
+            "pysubchannel.session",
+            "pysubchannel.performance",
+            "pysubchannel.coupling",
+            "pysubchannel.optimization",
+            "pysubchannel.gui",
+            "pysubchannel.io",
+            "pysubchannel.benchmarks",
+        ),
+        "pysubchannel.core.kinetics": (
             "pysubchannel.core.builders",
             "pysubchannel.core.grids",
             "pysubchannel.core.core_map",
@@ -423,8 +441,21 @@ def test_no_hardcoded_material_properties_in_fuel_module() -> None:
 
     for yaml_name in (
         "materials.yaml",
+        "kinetics.yaml",
         "spacer_grids.yaml",
         "assemblies.yaml",
         "benchmarks_santos2012.yaml",
     ):
         assert (SRC_ROOT / "data" / yaml_name).is_file(), f"Banco YAML ausente: {yaml_name}"
+
+
+def test_no_hardcoded_kinetics_constants_in_kinetics_module() -> None:
+    """Garante que parâmetros Keepin/ANS-5.1 vivam exclusivamente em `data/kinetics.yaml`."""
+    kin_path = SRC_ROOT / "core" / "kinetics.py"
+    if not kin_path.is_file():
+        return
+    kin_src = kin_path.read_text(encoding="utf-8")
+    for forbidden_literal in ("0.65057", "0.51264", "22.138", "0.0124", "0.0305", "0.00299"):
+        assert forbidden_literal not in kin_src, (
+            f"Constante nuclear hardcoded encontrada em core/kinetics.py: {forbidden_literal}"
+        )

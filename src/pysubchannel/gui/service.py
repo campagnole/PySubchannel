@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -48,6 +49,7 @@ from pysubchannel.core.core_map import (
 )
 from pysubchannel.core.database import (
     AssemblyDatabase,
+    KineticsDatabase,
     MaterialDatabase,
     SpacerGridDatabase,
 )
@@ -71,7 +73,13 @@ from pysubchannel.io.presets import (
 )
 from pysubchannel.io.runner import build_simulation
 from pysubchannel.io.schema import InputValidationError
-from pysubchannel.io.vtk_export import export_core_vtu, export_fuel_rods_vtu, export_subchannels_vtu
+from pysubchannel.io.transient_runner import TransientRunner, TransientRunResult
+from pysubchannel.io.vtk_export import (
+    export_core_vtu,
+    export_fuel_rods_vtu,
+    export_pvd_collection,
+    export_subchannels_vtu,
+)
 from pysubchannel.optimization.case_spec import (
     OptimizationCaseSpec,
     ResponseSpec,
@@ -321,6 +329,47 @@ def get_databases_catalog() -> dict[str, Any]:
             }
         )
 
+    kdb = KineticsDatabase.default()
+    delayed_out: list[dict[str, Any]] = []
+    for kname in kdb.list_delayed_presets():
+        dp = kdb.get_delayed_preset(kname)
+        delayed_out.append(
+            {
+                "name": dp.name,
+                "display_name": dp.display_name,
+                "beta_total": dp.beta_total,
+                "beta_pcm": round(dp.beta_total * 1e5, 2),
+                "lambda_gen": dp.lambda_gen,
+                "n_groups": len(dp.beta_i),
+                "citation": dp.citation,
+            }
+        )
+    decay_out: list[dict[str, Any]] = []
+    for dname in kdb.list_decay_presets():
+        dh = kdb.get_decay_preset(dname)
+        decay_out.append(
+            {
+                "name": dh.name,
+                "display_name": dh.display_name,
+                "n_groups": len(dh.lambda_s_inv),
+                "q_fission_mev": dh.q_fission_mev,
+                "citation": dh.citation,
+            }
+        )
+    act = kdb.actinides
+    kinetics_out = {
+        "delayed_presets": delayed_out,
+        "decay_presets": decay_out,
+        "actinides": {
+            "lambda_u239": act.lambda_u239,
+            "energy_u239_mev": act.energy_u239_mev,
+            "lambda_np239": act.lambda_np239,
+            "energy_np239_mev": act.energy_np239_mev,
+            "default_capture_ratio": act.default_capture_ratio,
+            "citation": act.citation,
+        },
+    }
+
     return {
         "materials": materials_out,
         "fuel_rod_presets": rod_presets_out,
@@ -328,7 +377,105 @@ def get_databases_catalog() -> dict[str, Any]:
         "grid_templates": grid_templates_out,
         "grid_banks": grid_banks_out,
         "assemblies": assemblies_out,
+        "kinetics": kinetics_out,
     }
+
+
+def get_transient_presets_catalog() -> list[dict[str, Any]]:
+    """Retorna presets prontos de transiente para a interface gráfica (Anel 3)."""
+    return [
+        {
+            "id": "scram_decay",
+            "label": "SCRAM + Calor de Decaimento (ANS-5.1)",
+            "description": "Corte rápido da fissão imediata (1.0 -> 0.0 em 0.5 s) mantendo calor de decaimento ANSI/ANS-5.1.",
+            "transient": {
+                "enabled": True,
+                "t_start": 0.0,
+                "t_end": 10.0,
+                "dt": 0.5,
+                "dt_min": 1.0e-4,
+                "interpolation": "linear",
+                "power_factor": [[0.0, 1.0], [0.5, 0.0], [10.0, 0.0]],
+                "decay_heat": {
+                    "enabled": True,
+                    "preset": "ans51_1979_u235_thermal",
+                    "operating_time_s": 3.1536e7,
+                    "safety_factor": 1.0,
+                    "include_actinides": True,
+                },
+            },
+        },
+        {
+            "id": "lofa_coastdown",
+            "label": "LOFA — Perda de Vazão (Coastdown)",
+            "description": "Desaceleração da bomba reduzindo a vazão de 100% para 45% em 5 s.",
+            "transient": {
+                "enabled": True,
+                "t_start": 0.0,
+                "t_end": 6.0,
+                "dt": 0.5,
+                "dt_min": 1.0e-4,
+                "interpolation": "linear",
+                "mass_flow_factor": [[0.0, 1.0], [1.5, 0.72], [4.0, 0.48], [6.0, 0.45]],
+            },
+        },
+        {
+            "id": "power_ramp",
+            "label": "Rampa de Potência (+25%)",
+            "description": "Elevação controlada de potência térmica de 100% para 125% em 4 s.",
+            "transient": {
+                "enabled": True,
+                "t_start": 0.0,
+                "t_end": 5.0,
+                "dt": 0.5,
+                "dt_min": 1.0e-4,
+                "interpolation": "linear",
+                "power_factor": [[0.0, 1.0], [4.0, 1.25], [5.0, 1.25]],
+            },
+        },
+        {
+            "id": "depressurization",
+            "label": "Despressurização (15.5 -> 13.0 MPa)",
+            "description": "Rampa de despressurização na saída induzindo aumento da fração de vazio (flashing).",
+            "transient": {
+                "enabled": True,
+                "t_start": 0.0,
+                "t_end": 5.0,
+                "dt": 0.5,
+                "dt_min": 1.0e-4,
+                "interpolation": "linear",
+                "pressure_out": [[0.0, "15.5 MPa"], [5.0, "13.0 MPa"]],
+            },
+        },
+        {
+            "id": "ria_pke",
+            "label": "RIA — Cinética Pontual 0D (+200 pcm)",
+            "description": "Inserção de reatividade (+200 pcm) autolimitada por feedback Doppler (PKE 6 grupos + ANS-5.1).",
+            "transient": {
+                "enabled": True,
+                "t_start": 0.0,
+                "t_end": 3.0,
+                "dt": 0.25,
+                "dt_min": 1.0e-4,
+                "interpolation": "linear",
+                "kinetics": {
+                    "enabled": True,
+                    "preset": "pwr_uo2_boc",
+                    "alpha_doppler": "-3.0 pcm/K",
+                    "alpha_moderator": "-10.0 pcm/K",
+                    "alpha_density": 0.0,
+                    "rho_ext": [[0.0, "0 pcm"], [0.25, "200 pcm"], [3.0, "200 pcm"]],
+                },
+                "decay_heat": {
+                    "enabled": True,
+                    "preset": "ans51_1979_u235_thermal",
+                    "operating_time_s": 3.1536e7,
+                    "safety_factor": 1.0,
+                    "include_actinides": True,
+                },
+            },
+        },
+    ]
 
 
 def get_yaml_presets_catalog() -> list[dict[str, Any]]:
@@ -600,6 +747,9 @@ class SimulationRequest:
     core_heterogeneous_enabled: bool = False
     core_assembly_types_yaml: str = ""
     core_assembly_type_map_spec: str = ""
+    # Modo transiente (v0.4.0)
+    transient_enabled: bool = False
+    transient: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SimulationRequest:
@@ -753,6 +903,12 @@ class SimulationRequest:
             core_heterogeneous_enabled=_b("core_heterogeneous_enabled", False),
             core_assembly_types_yaml=str(base.get("core_assembly_types_yaml", "")),
             core_assembly_type_map_spec=str(base.get("core_assembly_type_map_spec", "")),
+            transient_enabled=_b("transient_enabled", False),
+            transient=(
+                copy.deepcopy(base["transient"])
+                if isinstance(base.get("transient"), dict)
+                else None
+            ),
         )
 
 
@@ -2252,10 +2408,18 @@ def _build_core_input_dict(req: SimulationRequest) -> dict[str, Any]:
     return doc
 
 
+def _attach_transient(doc: dict[str, Any], req: SimulationRequest) -> dict[str, Any]:
+    if req.transient_enabled:
+        tr_cfg = copy.deepcopy(req.transient) if isinstance(req.transient, dict) else {}
+        tr_cfg["enabled"] = True
+        doc["transient"] = tr_cfg
+    return doc
+
+
 def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
     """Converte um ``SimulationRequest`` da GUI em dicionário ``SimulationInput`` validável."""
     if req.preset in CORE_PRESET_IDS:
-        return _build_core_input_dict(req)
+        return _attach_transient(_build_core_input_dict(req), req)
 
     s1_map = _s1_case_map()
     if req.preset in s1_map:
@@ -2283,7 +2447,7 @@ def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
                 "chf_model": req.chf_model,
             }
         )
-        return doc
+        return _attach_transient(doc, req)
 
     if req.preset == "psbt_b5_51121":
         raw_doc, _ = load_preset_mapping("psbt_b5_51121")
@@ -2337,7 +2501,7 @@ def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
                 "vane_crossflow_mode": req.vane_crossflow_mode,
             }
         )
-        return doc
+        return _attach_transient(doc, req)
 
     # Modo bundle (PWR 3x3, 17x17, 16x16, personalizado)
     bc_key = req.boundary_condition.strip().lower()
@@ -2405,37 +2569,40 @@ def request_to_input_dict(req: SimulationRequest) -> dict[str, Any]:
     if req.materials_db_path.strip():
         fuel_b["materials_db"] = req.materials_db_path.strip()
 
-    return {
-        "case": {
-            "name": f"gui_{req.preset}",
-            "description": f"Exportado da GUI PySubchannel (preset={req.preset})",
-            "schema_version": 1,
+    return _attach_transient(
+        {
+            "case": {
+                "name": f"gui_{req.preset}",
+                "description": f"Exportado da GUI PySubchannel (preset={req.preset})",
+                "schema_version": 1,
+            },
+            "geometry": geom_b,
+            "spacer_grids": sg_b,
+            "operating": op_b,
+            "fluid": {"source": req.fluid_source.strip().lower()},
+            "fuel": fuel_b,
+            "solver": {
+                "max_outer_iter": int(req.max_outer_iter),
+                "tol_pressure": float(req.tol_pressure),
+                "tol_enthalpy": float(req.tol_enthalpy),
+                "relax_axial_flow": float(req.relax_axial_flow),
+                "relax_crossflow": float(req.relax_crossflow),
+                "relax_pressure": float(req.relax_pressure),
+                "beta_mixing": float(req.beta_mixing),
+                "two_phase": bool(req.two_phase),
+                "void_model": req.void_model,
+                "subcooled_boiling": bool(req.subcooled_boiling),
+                "subcooled_boiling_model": req.subcooled_boiling_model,
+                "two_phase_mixing_model": req.two_phase_mixing_model,
+                "beus_theta_m": float(req.beus_theta_m),
+                "void_drift_model": req.void_drift_model,
+                "void_drift_km": float(req.void_drift_km),
+                "chf_model": req.chf_model,
+                "vane_crossflow_mode": req.vane_crossflow_mode,
+            },
         },
-        "geometry": geom_b,
-        "spacer_grids": sg_b,
-        "operating": op_b,
-        "fluid": {"source": req.fluid_source.strip().lower()},
-        "fuel": fuel_b,
-        "solver": {
-            "max_outer_iter": int(req.max_outer_iter),
-            "tol_pressure": float(req.tol_pressure),
-            "tol_enthalpy": float(req.tol_enthalpy),
-            "relax_axial_flow": float(req.relax_axial_flow),
-            "relax_crossflow": float(req.relax_crossflow),
-            "relax_pressure": float(req.relax_pressure),
-            "beta_mixing": float(req.beta_mixing),
-            "two_phase": bool(req.two_phase),
-            "void_model": req.void_model,
-            "subcooled_boiling": bool(req.subcooled_boiling),
-            "subcooled_boiling_model": req.subcooled_boiling_model,
-            "two_phase_mixing_model": req.two_phase_mixing_model,
-            "beus_theta_m": float(req.beus_theta_m),
-            "void_drift_model": req.void_drift_model,
-            "void_drift_km": float(req.void_drift_km),
-            "chf_model": req.chf_model,
-            "vane_crossflow_mode": req.vane_crossflow_mode,
-        },
-    }
+        req,
+    )
 
 
 def _request_from_simulation_input(sim: SimulationInput, *, preset_label: str) -> SimulationRequest:
@@ -2543,6 +2710,8 @@ def _request_from_simulation_input(sim: SimulationInput, *, preset_label: str) -
         core_total_flow_kg_s=core_flow,
         core_radial_profile=op.radial_profile,
         core_heterogeneous_enabled=bool(sim.core is not None and len(sim.core.assembly_types) > 0),
+        transient_enabled=bool(sim.transient is not None and sim.transient.enabled),
+        transient=sim.to_dict().get("transient") if sim.transient is not None else None,
     )
 
 
@@ -2567,6 +2736,10 @@ class _LastSimulationArtifacts:
     guide_tube_mask: np.ndarray | None = None
     guide_tube_diameter_m: float | None = None
     core_model: CoreModel | None = None
+    transient_frames: list[dict[str, Any]] = field(default_factory=list)
+    transient_records: list[dict[str, Any]] = field(default_factory=list)
+    transient_summary: dict[str, Any] | None = None
+    transient_export_dir: Path | None = None
 
 
 @dataclass
@@ -2706,6 +2879,22 @@ class SimulationService:
 
         def _on_iter(info: dict[str, Any]) -> None:
             nonlocal best_res_p, best_res_h, last_pyamg_fb, warned_osc, warned_direct_fb
+            if info.get("kind") == "transient_step":
+                if progress_callback is not None:
+                    progress_callback(info)
+                if log_callback is not None:
+                    kp = info.get("kpis") or {}
+                    t_s = float(info.get("t_s", 0.0))
+                    t_end_s = float(info.get("t_end_s", 0.0))
+                    p_rel = float(kp.get("power_rel", 1.0))
+                    t_cl = float(kp.get("max_t_clad_k", 0.0))
+                    dnbr = kp.get("min_dnbr")
+                    dnbr_s = f"{float(dnbr):.2f}" if (dnbr is not None and float(dnbr) < 100.0) else "N/A"
+                    log_callback(
+                        "iter",
+                        f"t={t_s:.2f}/{t_end_s:.2f} s | P_rel={p_rel:.3f} | T_clad,max={t_cl:.1f} K | DNBR_min={dnbr_s}",
+                    )
+                return
             if progress_callback is not None:
                 progress_callback(info)
             if log_callback is None:
@@ -2787,6 +2976,15 @@ class SimulationService:
                 log_callback(level, msg)
 
         self._validate_request(req)
+        if req.transient_enabled:
+            sim_tr = SimulationInput.from_dict(request_to_input_dict(req))
+            return self._run_simulation_input(
+                sim_tr,
+                source_kind="gui",
+                progress_callback=progress_callback,
+                log_callback=log_callback,
+                cancel_event=cancel_event,
+            )
         t0 = time.perf_counter()
         _log("info", f"Iniciando simulação — preset='{req.preset}', n_z={req.n_z}, bifásico={req.two_phase}.")
 
@@ -3188,8 +3386,9 @@ class SimulationService:
         elapsed_s = time.perf_counter() - t0
         active_mask = ~core_model.channel_is_bypass
         if log_callback is not None:
+            conv_core = bool(metrics.get("converged", 1.0) >= 0.5)
             log_callback(
-                "ok",
+                "ok" if conv_core else "warn",
                 f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
                 f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
                 f"T_out,max={float(np.max(state.temperature[-1, active_mask])):.2f} K.",
@@ -3346,6 +3545,7 @@ class SimulationService:
                 "drilldown": drilldown,
             },
             "summary": {
+                "converged": bool(metrics.get("converged", 1.0) >= 0.5),
                 "iterations": int(metrics["iterations"]),
                 "res_pressure": float(metrics["res_pressure"]),
                 "res_enthalpy": float(metrics["res_enthalpy"]),
@@ -3812,6 +4012,96 @@ class SimulationService:
 
         return {"output_dir": str(self._output_dir.resolve()), "files": files}
 
+    def get_transient_frame(self, idx: int) -> dict[str, Any]:
+        """Retorna um snapshot decimado específico do último transiente executado."""
+        with self._lock:
+            art = self._last_artifacts
+        if art is None or not art.transient_frames:
+            raise RuntimeError("Nenhum resultado transiente disponível.")
+        if idx < 0 or idx >= len(art.transient_frames):
+            raise ValueError(
+                f"Índice de frame inválido: {idx}. Intervalo válido: [0, {len(art.transient_frames) - 1}]."
+            )
+        return copy.deepcopy(art.transient_frames[idx])
+
+    def export_transient_artifacts(self, include_pvd: bool = True) -> dict[str, Any]:
+        """Exporta `timeseries.csv` e pacote `.zip` com coleção ParaView `.pvd`/`.vtu`."""
+        with self._lock:
+            art = self._last_artifacts
+        if art is None or not art.transient_records:
+            raise RuntimeError("Nenhum resultado transiente disponível para exportação.")
+
+        safe_preset = "".join(c if (c.isalnum() or c in "_-") else "_" for c in art.preset) or "sim"
+        self._output_dir.mkdir(parents=True, exist_ok=True)
+        files: list[dict[str, str]] = []
+
+        csv_name = f"gui_{safe_preset}_timeseries.csv"
+        csv_path = self._output_dir / csv_name
+        cols = list(art.transient_records[0].keys())
+        with csv_path.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(cols)
+            for rec in art.transient_records:
+                writer.writerow(["" if rec.get(c) is None else str(rec.get(c)) for c in cols])
+        files.append(
+            {
+                "kind": "timeseries_csv",
+                "filename": csv_name,
+                "path": str(csv_path.resolve()),
+                "download_url": f"/api/download-transient/{csv_name}",
+            }
+        )
+
+        if include_pvd:
+            zip_name = f"gui_{safe_preset}_pvd.zip"
+            zip_path = self._output_dir / zip_name
+            pvd_src = art.transient_export_dir
+            existing_pvds = list(pvd_src.glob("*.pvd")) if (pvd_src and pvd_src.is_dir()) else []
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                if existing_pvds and pvd_src is not None:
+                    for fp in sorted(pvd_src.iterdir()):
+                        if fp.is_file() and fp.suffix.lower() in (".pvd", ".vtu"):
+                            zf.write(fp, arcname=fp.name)
+                elif art.mode == "core" and art.core_model is not None:
+                    with tempfile.TemporaryDirectory() as tmpd:
+                        tmp_p = Path(tmpd)
+                        vtu_p = export_core_vtu(
+                            tmp_p / f"{safe_preset}_t0000.vtu",
+                            art.core_model,
+                            art.state,
+                            binary=True,
+                        )
+                        t_end = float((art.transient_summary or {}).get("t_end_s", 0.0))
+                        pvd_p = export_pvd_collection([(t_end, vtu_p)], tmp_p / f"{safe_preset}.pvd")
+                        zf.write(vtu_p, arcname=vtu_p.name)
+                        zf.write(pvd_p, arcname=pvd_p.name)
+                elif art.n_rods >= 1:
+                    with tempfile.TemporaryDirectory() as tmpd:
+                        tmp_p = Path(tmpd)
+                        vtu_p = export_subchannels_vtu(
+                            tmp_p / f"{safe_preset}_t0000.vtu",
+                            art.geom,
+                            art.state,
+                            n_rods=art.n_rods,
+                            pitch=art.pitch_m,
+                            wall_distance=art.wall_distance_m,
+                            binary=True,
+                        )
+                        t_end = float((art.transient_summary or {}).get("t_end_s", 0.0))
+                        pvd_p = export_pvd_collection([(t_end, vtu_p)], tmp_p / f"{safe_preset}.pvd")
+                        zf.write(vtu_p, arcname=vtu_p.name)
+                        zf.write(pvd_p, arcname=pvd_p.name)
+            files.append(
+                {
+                    "kind": "vtk_pvd_zip",
+                    "filename": zip_name,
+                    "path": str(zip_path.resolve()),
+                    "download_url": f"/api/download-transient/{zip_name}",
+                }
+            )
+
+        return {"output_dir": str(self._output_dir.resolve()), "files": files}
+
     def _serialize_result(
         self,
         *,
@@ -4080,6 +4370,7 @@ class SimulationService:
             )
 
         summary: dict[str, Any] = {
+            "converged": bool(metrics.get("converged", 1.0) >= 0.5),
             "iterations": int(metrics["iterations"]),
             "res_pressure": float(metrics["res_pressure"]),
             "res_enthalpy": float(metrics["res_enthalpy"]),
@@ -4749,7 +5040,8 @@ class SimulationService:
             _push({"type": "log", "ts": ts, "level": level, "message": message})
 
         def _progress_cb(info: dict[str, Any]) -> None:
-            _push({"type": "progress", **info})
+            ev_type = "transient_step" if info.get("kind") == "transient_step" else "progress"
+            _push({"type": ev_type, **info})
 
         def _worker() -> None:
             try:
@@ -5057,15 +5349,49 @@ class SimulationService:
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Valida, compila e executa um arquivo único YAML retornando payload completo para a GUI."""
+        sim = SimulationInput.from_yaml(yaml_text, source_name="gui_editor.yaml")
+        return self._run_simulation_input(
+            sim,
+            source_kind="yaml",
+            progress_callback=progress_callback,
+            log_callback=log_callback,
+            cancel_event=cancel_event,
+        )
+
+    def _run_simulation_input(
+        self,
+        sim: SimulationInput,
+        *,
+        source_kind: str,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         def _log(level: str, msg: str) -> None:
             if log_callback is not None:
                 log_callback(level, msg)
 
-        t0 = time.perf_counter()
-        sim = SimulationInput.from_yaml(yaml_text, source_name="gui_editor.yaml")
-        _log("info", f"YAML validado: caso='{sim.case.name}', modo='{sim.mode}'.")
+        def _clean_json(val: Any) -> Any:
+            if isinstance(val, float):
+                return val if math.isfinite(val) else None
+            if isinstance(val, dict):
+                return {k: _clean_json(v) for k, v in val.items()}
+            if isinstance(val, (list, tuple)):
+                return [_clean_json(v) for v in val]
+            return val
 
-        cached_tbl, cached_src = self._maybe_get_cached_fluid_for_sim(sim)
+        t0 = time.perf_counter()
+        is_trans = bool(sim.transient is not None and sim.transient.enabled)
+        _log("info", f"Caso validado ({source_kind}): '{sim.case.name}', modo='{sim.mode}', transiente={is_trans}.")
+
+        use_cache = True
+        if is_trans and sim.transient is not None and (
+            sim.transient.pressure_out is not None or sim.transient.t_inlet is not None
+        ):
+            use_cache = False
+        cached_tbl, cached_src = (
+            self._maybe_get_cached_fluid_for_sim(sim) if use_cache else (None, None)
+        )
         built = build_simulation(
             sim,
             fluid_table=cached_tbl,
@@ -5073,36 +5399,140 @@ class SimulationService:
         )
         _log("info", f"Tabela termodinâmica pronta: {built.actual_fluid_source.upper()}.")
         if cancel_event is not None and cancel_event.is_set():
-            raise SimulationCancelledError("Simulação interrompida pelo usuário após compilação YAML.")
+            raise SimulationCancelledError("Simulação interrompida pelo usuário após compilação.")
 
         geom = built.session.geom
-        _log(
-            "info",
-            f"Malha compilada do YAML: {geom.n_ch} canais, {geom.n_gap} gaps, {geom.n_z} planos "
-            f"({geom.n_z * geom.n_ch:,} incógnitas). Iniciando solver SIMPLE...",
-        )
         iter_cb = (
             self._build_iteration_monitor(progress_callback, log_callback)
             if (progress_callback is not None or log_callback is not None)
             else None
         )
-        metrics = built.session.solve_monitored(
-            progress_callback=iter_cb,
-            cancel_event=cancel_event,
-        )
-        if metrics.get("converged", 1.0) < 0.5:
+        trans_res: TransientRunResult | None = None
+        trans_export_dir: Path | None = None
+        if is_trans and built.schedule_bundle is not None:
+            assert built.m_in_base is not None and built.h_in_base is not None and built.q_ch_base is not None
+            safe_name = "".join(c if (c.isalnum() or c in "_-") else "_" for c in sim.case.name) or "sim"
+            if sim.outputs.vtk_pvd:
+                trans_export_dir = self._output_dir / f"transient_{safe_name}"
             _log(
-                "warn",
-                f"Solver atingiu o limite de {int(metrics['iterations'])} iterações sem atingir "
-                f"tolerância estrita (res_P={metrics['res_pressure']:.2e}, "
-                f"res_H={metrics['res_enthalpy']:.2e}).",
+                "info",
+                f"Iniciando marcha transiente [{built.schedule_bundle.t_start:.2f}, {built.schedule_bundle.t_end:.2f}] s "
+                f"(dt={built.schedule_bundle.dt:.3f} s, {geom.n_ch} canais, {geom.n_z} planos).",
             )
+            try:
+                trans_res = TransientRunner.run(
+                    built.session,
+                    built.schedule_bundle,
+                    m_in_base=built.m_in_base,
+                    h_in_base=built.h_in_base,
+                    p_out_base=built.p_out_base,
+                    q_ch_base=built.q_ch_base,
+                    q_rod_base=built.q_rod_base,
+                    fuel_spec=built.fuel_spec,
+                    core_model=built.core_model,
+                    n_rods_vtk=built.n_rods_vtk,
+                    pitch_vtk=built.pitch_vtk,
+                    wall_distance_vtk=built.wall_distance_vtk,
+                    guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
+                    output_dir=trans_export_dir,
+                    prefix=safe_name,
+                    write_timeseries_csv=False,
+                    write_vtk_pvd=bool(sim.outputs.vtk_pvd),
+                    vtk_binary=bool(sim.outputs.vtk_binary),
+                    vtk_fuel_rods=bool(sim.outputs.vtk_fuel_rods),
+                    max_snapshots=25 if (geom.n_z * geom.n_ch > 3000) else 60,
+                    capture_full_fields=True,
+                    progress_callback=iter_cb,
+                    cancel_event=cancel_event,
+                )
+                metrics = dict(built.session.last_metrics)
+            finally:
+                if built.schedule_bundle.power_3d_schedule is not None:
+                    built.schedule_bundle.power_3d_schedule.close()
+        else:
+            _log(
+                "info",
+                f"Malha compilada: {geom.n_ch} canais, {geom.n_gap} gaps, {geom.n_z} planos "
+                f"({geom.n_z * geom.n_ch:,} incógnitas). Iniciando solver SIMPLE...",
+            )
+            metrics = built.session.solve_monitored(
+                progress_callback=iter_cb,
+                cancel_event=cancel_event,
+            )
+            if metrics.get("converged", 1.0) < 0.5:
+                _log(
+                    "warn",
+                    f"Solver atingiu o limite de {int(metrics['iterations'])} iterações sem atingir "
+                    f"tolerância estrita (res_P={metrics['res_pressure']:.2e}, "
+                    f"res_H={metrics['res_enthalpy']:.2e}).",
+                )
 
-        preset_label = sim.case.name or f"yaml_{sim.mode}"
+        trans_frames: list[dict[str, Any]] = []
+        trans_records: list[dict[str, Any]] = []
+        trans_summary: dict[str, Any] | None = None
+        if trans_res is not None:
+            trans_summary = _clean_json(trans_res.to_summary_dict())
+            trans_records = [_clean_json(dict(r)) for r in trans_res.records]
+            slot_by_idx = (
+                {sl.slot_index: sl for sl in built.core_model.assembly_slots}
+                if built.core_model is not None
+                else {}
+            )
+            for sn in trans_res.snapshots:
+                core_assy_rows: list[dict[str, Any]] | None = None
+                if built.core_model is not None and sn.assembly_summaries:
+                    core_assy_rows = [
+                        {
+                            "slot_index": s.slot_index,
+                            "ay": s.ay,
+                            "ax": s.ax,
+                            "fidelity": s.fidelity,
+                            "assembly_type": s.assembly_type,
+                            "assembly_type_id": int(slot_by_idx[s.slot_index].assembly_type_id),
+                            "power_MW": round(s.power_w * 1e-6, 3),
+                            "mass_flow_in_kg_s": round(s.mass_flow_in_kg_s, 3),
+                            "mass_flow_out_kg_s": round(s.mass_flow_out_kg_s, 3),
+                            "t_in_avg_K": round(s.t_in_avg_k, 2),
+                            "t_out_avg_K": round(s.t_out_avg_k, 2),
+                            "t_out_max_K": round(s.t_out_max_k, 2),
+                            "max_void": round(s.max_void, 4),
+                            "min_dnbr": round(s.min_dnbr, 3) if s.min_dnbr < 1e5 else None,
+                            "f_delta_h_max": round(s.f_delta_h_max, 4),
+                            "delta_p_kPa": round(s.delta_p_pa * 1e-3, 3),
+                            "max_t_fuel_centerline_K": round(s.max_t_fuel_centerline_k, 1),
+                            "max_t_clad_outer_K": round(s.max_t_clad_outer_k, 2),
+                            "spider_insertion": round(s.spider_insertion, 3),
+                            "has_inlet_blockage": s.has_inlet_blockage,
+                            "has_outlet_blockage": s.has_outlet_blockage,
+                            "has_axial_blockage": s.has_axial_blockage,
+                        }
+                        for s in sn.assembly_summaries
+                    ]
+                frame_doc: dict[str, Any] = {
+                    "t_s": sn.t_s,
+                    "step": sn.step,
+                    "kpis": dict(sn.kpis),
+                    "outlet_temp_k": sn.outlet_temp_k,
+                    "outlet_void": sn.outlet_void,
+                    "hot_z_m": sn.hot_z_m,
+                    "hot_temp_k": sn.hot_temp_k,
+                    "hot_void": sn.hot_void,
+                    "hot_dnbr": sn.hot_dnbr,
+                    "assembly_summaries": [asdict(a) for a in sn.assembly_summaries],
+                    "is_summary_only": sn.is_summary_only,
+                    "fields_cell": sn.fields_cell,
+                    "fields_node": sn.fields_node,
+                    "fuel": sn.fuel_frame,
+                }
+                if core_assy_rows is not None:
+                    frame_doc["core_assemblies"] = core_assy_rows
+                trans_frames.append(_clean_json(frame_doc))
+
+        preset_label = sim.case.name or f"{source_kind}_{sim.mode}"
         req_meta = _request_from_simulation_input(sim, preset_label=preset_label)
 
         if sim.mode == "core" and built.core_model is not None:
-            return self._package_core_payload(
+            payload = self._package_core_payload(
                 req=req_meta,
                 core_model=built.core_model,
                 state=built.session.state,
@@ -5112,25 +5542,49 @@ class SimulationService:
                 actual_fluid_source=built.actual_fluid_source,
                 t_sat_in=built.t_sat_out_k,
                 t0=t0,
-                source_kind="yaml",
+                source_kind=source_kind,
                 case_name=sim.case.name,
-                log_callback=log_callback,
+                log_callback=None if (trans_res is not None and not trans_res.converged_all) else log_callback,
             )
+            if trans_res is not None and trans_summary is not None:
+                if not trans_res.converged_all:
+                    payload["summary"]["converged"] = False
+                    t_rb = float(trans_res.times[-1]) if trans_res.times else 0.0
+                    reason = trans_res.failure_reason or "Falha de convergência no transiente."
+                    _log("error", f"Transiente abortado com rollback em t={t_rb:.3f} s: {reason}")
+                with self._lock:
+                    if self._last_artifacts is not None:
+                        self._last_artifacts.transient_frames = trans_frames
+                        self._last_artifacts.transient_records = trans_records
+                        self._last_artifacts.transient_summary = trans_summary
+                        self._last_artifacts.transient_export_dir = trans_export_dir
+                payload["transient"] = {
+                    "summary": trans_summary,
+                    "records": trans_records,
+                    "n_frames": len(trans_frames),
+                    "times": [float(f["t_s"]) for f in trans_frames],
+                }
+            return payload
 
         # Modos bundle ou psbt -> reutiliza _serialize_result para Mapa 2D, Axial, Radial e VTK
         state = built.session.state
         spec = built.fuel_spec
         fstate = built.session.fuel_state
 
-        m_in_tot = float(np.sum(state.mass_flow[0, :]))
-        m_planes = np.sum(state.mass_flow, axis=1)
-        mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
-        h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
-        h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
+        if trans_res is not None:
+            mass_err = float(trans_res.max_mass_balance_error)
+            energy_err = float(trans_res.max_energy_balance_error)
+        else:
+            m_in_tot = float(np.sum(state.mass_flow[0, :]))
+            m_planes = np.sum(state.mass_flow, axis=1)
+            mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
+            h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
+            h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
+            q_tot_chk = float(np.sum(state.linear_power * geom.dz[:, None]))
+            energy_err = float(
+                abs((h_out_flux - h_in_flux) - q_tot_chk) / max(abs(q_tot_chk), abs(h_out_flux), 1.0)
+            )
         q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
-        energy_err = float(
-            abs((h_out_flux - h_in_flux) - q_tot) / max(abs(q_tot), abs(h_out_flux), 1.0)
-        )
         h_in = float(np.mean(state.enthalpy[0, :]))
 
         mode = "bundle"
@@ -5213,15 +5667,24 @@ class SimulationService:
                 fstate=fstate,
                 guide_tube_mask=gt_mask,
                 guide_tube_diameter_m=gt_d_m,
+                transient_frames=trans_frames,
+                transient_records=trans_records,
+                transient_summary=trans_summary,
+                transient_export_dir=trans_export_dir,
             )
 
         elapsed_s = time.perf_counter() - t0
-        _log(
-            "ok",
-            f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
-            f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
-            f"T_out,max={float(np.max(state.temperature[-1, :])):.2f} K.",
-        )
+        tr_failed = bool(trans_res is not None and not trans_res.converged_all)
+        if tr_failed and trans_res is not None:
+            t_rb = float(trans_res.times[-1]) if trans_res.times else 0.0
+            reason = trans_res.failure_reason or "Falha de convergência no transiente."
+            _log("error", f"Transiente abortado com rollback em t={t_rb:.3f} s: {reason}")
+        else:
+            _log(
+                "ok",
+                f"Concluído em {elapsed_s:.2f} s | Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
+                f"T_out,max={float(np.max(state.temperature[-1, :])):.2f} K.",
+            )
         payload = self._serialize_result(
             req=req_meta,
             mode=mode,
@@ -5245,8 +5708,17 @@ class SimulationService:
             benchmark_info=benchmark_info,
             elapsed_s=elapsed_s,
         )
-        payload["meta"]["source"] = "yaml"
+        payload["meta"]["source"] = source_kind
         payload["meta"]["case_name"] = sim.case.name
+        if trans_res is not None and trans_summary is not None:
+            if not trans_res.converged_all:
+                payload["summary"]["converged"] = False
+            payload["transient"] = {
+                "summary": trans_summary,
+                "records": trans_records,
+                "n_frames": len(trans_frames),
+                "times": [float(f["t_s"]) for f in trans_frames],
+            }
         return payload
 
     def start_yaml_simulation(self, yaml_text: str) -> dict[str, Any]:
@@ -5275,7 +5747,8 @@ class SimulationService:
             _push({"type": "log", "ts": ts, "level": level, "message": message})
 
         def _progress_cb(info: dict[str, Any]) -> None:
-            _push({"type": "progress", **info})
+            ev_type = "transient_step" if info.get("kind") == "transient_step" else "progress"
+            _push({"type": ev_type, **info})
 
         def _worker() -> None:
             try:

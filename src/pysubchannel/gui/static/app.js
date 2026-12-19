@@ -123,6 +123,12 @@
     consoleHistory: [],
     result: null,
     activeView: "map2d",
+    transientEnabled: false,
+    transientPresets: [],
+    transientRecords: [],
+    transientFramesCache: {},
+    transientPlayTimer: null,
+    transientFrameIdx: 0,
     zIndex: 0,
     selectedChannel: 0,
     selectedRod: 0,
@@ -287,11 +293,12 @@
       appState.defaultHeteroMapSpec = data.default_heterogeneous_map_spec || "";
       appState.guideTubeArrangements = data.guide_tube_arrangements || [];
       appState.spacerGridPresets = data.spacer_grid_presets || [];
+      appState.transientPresets = data.transient_presets || [];
       appState.optimizationVariables = data.optimization_variables || [];
       appState.dakotaAvailable = Boolean(data.dakota_available);
       appState.coolpropAvailable = Boolean(data.coolprop_available);
       appState.pyamgAvailable = Boolean(data.pyamg_available);
-      $("app-version").textContent = `v${data.version || "0.3.2"}`;
+      $("app-version").textContent = `v${data.version || "0.4.0"}`;
       populateDatabaseControls();
       populateYamlPresetSelect();
 
@@ -339,6 +346,7 @@
       }
 
       bindEvents();
+      initTransientUI();
       setMasterMode("subchannel");
       // Executa simulação inicial automática no módulo Subcanal para mostrar resultados imediatamente
       await runSimulation();
@@ -1670,15 +1678,21 @@
     }
     pills.forEach((p) => p.classList.toggle("active", p.dataset.view === viewId));
 
-    ["map2d", "core", "axial", "radial", "data", "opt", "yaml", "console"].forEach((id) => {
+    ["map2d", "core", "axial", "radial", "timeseries", "data", "opt", "yaml", "console"].forEach((id) => {
       const el = $(`view-${id}`);
       if (!el) return;
-      if (id === "opt" || id === "console" || id === "yaml") {
+      if (id === "opt" || id === "console" || id === "yaml" || id === "timeseries") {
         el.classList.toggle("hidden", viewId !== id);
       } else {
         el.classList.toggle("hidden", !appState.result || id !== viewId);
       }
     });
+
+    if (viewId === "timeseries") {
+      emptyState.classList.add("hidden");
+      renderTimeSeriesCharts();
+      return;
+    }
 
     if (viewId === "opt") {
       emptyState.classList.add("hidden");
@@ -1881,6 +1895,10 @@
       payload.core_assembly_type_map_spec = coreHeteroMapArea ? coreHeteroMapArea.value : "";
     } else {
       payload.total_power_kw = parseFloat($("total_power_kw").value);
+    }
+    payload.transient_enabled = Boolean(appState.transientEnabled);
+    if (appState.transientEnabled) {
+      payload.transient = collectTransientConfig();
     }
     return payload;
   }
@@ -2163,6 +2181,23 @@
           return;
         }
 
+        if (ev.type === "transient_step") {
+          const tS = Number(ev.t_s || 0);
+          const tEnd = Math.max(1e-9, Number(ev.t_end_s || 1));
+          const pct = Math.min(98, Math.round((tS / tEnd) * 100));
+          if (simProgressFill) simProgressFill.style.width = `${pct}%`;
+          if (ev.kpis) {
+            appState.transientRecords.push(ev.kpis);
+          }
+          const kp = ev.kpis || {};
+          statusLine.textContent =
+            `Transiente t=${tS.toFixed(2)}/${tEnd.toFixed(2)} s · P_rel=${Number(kp.power_rel ?? 1).toFixed(3)} · T_clad=${Number(kp.max_t_clad_k ?? 0).toFixed(1)} K`;
+          if (appState.activeView === "timeseries") {
+            renderTimeSeriesCharts();
+          }
+          return;
+        }
+
         if (ev.type === "progress") {
           const it = Number(ev.iteration || 0);
           const maxIt = Math.max(1, Number(ev.max_outer_iter || 100));
@@ -2203,11 +2238,23 @@
             appState.result = data;
             onSimulationComplete(data, { keepConsoleIfActive: false, keepYamlIfActive: false });
           }
-          const hasWarn = appState.consoleWarnCount > 0;
-          setConsoleStatus(hasWarn ? "warn" : "ok", hasWarn ? "Concluído (com avisos)" : "Convergido ✓");
-          statusLine.textContent =
-            `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
-            `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+          const trSummary = data.transient && data.transient.summary;
+          const trFailed = Boolean(trSummary && trSummary.converged_all === false);
+          const simFailed = (data.summary && data.summary.converged === false) || trFailed;
+          if (simFailed) {
+            const failMsg =
+              (trSummary && trSummary.failure_reason) ||
+              "A simulação não convergiu (veja o Console para detalhes).";
+            showError(failMsg);
+            setConsoleStatus("error", "Não convergido");
+            statusLine.textContent = `Não convergido · ${failMsg}`;
+          } else {
+            const hasWarn = appState.consoleWarnCount > 0;
+            setConsoleStatus(hasWarn ? "warn" : "ok", hasWarn ? "Concluído (com avisos)" : "Convergido ✓");
+            statusLine.textContent =
+              `Concluído em ${data.meta.elapsed_s.toFixed(2)} s · ` +
+              `${data.summary.iterations} iterações · ${data.meta.fluid_source.toUpperCase()}`;
+          }
           finish();
           return;
         }
@@ -2261,6 +2308,8 @@
 
     const runMaster = appState.masterMode;
     appState.consoleHistory = [];
+    appState.transientRecords = [];
+    appState.transientFramesCache = {};
     appState.consoleWarnCount = 0;
     appState.consoleErrCount = 0;
     updateConsoleBadge();
@@ -2338,8 +2387,21 @@
 
     // Atualiza KPIs
     const s = data.summary;
-    $("kpi-conv").textContent = `${s.iterations} iters`;
-    $("kpi-conv-sub").textContent = `res_P=${s.res_pressure.toExponential(1)} · res_H=${s.res_enthalpy.toExponential(1)}`;
+    const trSum = data.transient && data.transient.summary;
+    const trFailed = Boolean(trSum && trSum.converged_all === false);
+    const simFailed = s.converged === false || trFailed;
+    const convEl = $("kpi-conv");
+    if (simFailed) {
+      convEl.textContent = trFailed ? "FALHA / ROLLBACK" : "NÃO CONVERGIU";
+      convEl.className = "kpi-value warn";
+      $("kpi-conv-sub").textContent = trFailed
+        ? `t=${Number(trSum.t_end_s || 0).toFixed(2)} s · veja erro`
+        : `res_P=${s.res_pressure.toExponential(1)} · res_H=${s.res_enthalpy.toExponential(1)}`;
+    } else {
+      convEl.textContent = `${s.iterations} iters`;
+      convEl.className = "kpi-value";
+      $("kpi-conv-sub").textContent = `res_P=${s.res_pressure.toExponential(1)} · res_H=${s.res_enthalpy.toExponential(1)}`;
+    }
 
     $("kpi-tout").textContent = `${s.t_outlet_max_K.toFixed(2)} K`;
     $("kpi-tout-sub").textContent = `${(s.t_outlet_max_K - 273.15).toFixed(1)} °C (T_sat=${(s.t_sat_K - 273.15).toFixed(1)} °C)`;
@@ -2401,7 +2463,11 @@
       benchmarkBanner.classList.add("hidden");
     }
 
+    // Guarda cópia imutável dos metadados base de combustível para playback transiente
+    data._baseFuel = data.fuel ? { ...data.fuel } : null;
+
     const isCore = data.meta.mode === "core" && Boolean(data.core);
+    setupTransientPlayback(data);
 
     if (isCore) {
       appState.coreSelectedAssembly = data.core.hot_assembly || null;
@@ -2528,7 +2594,550 @@
       highlightSelectedTableRow();
     } else if (appState.activeView === "opt") {
       renderOptChart();
+    } else if (appState.activeView === "timeseries") {
+      renderTimeSeriesCharts();
     }
+  }
+
+  // ==================== MODO TRANSIENTE (v0.4.0) ====================
+  const TR_TARGET_META = {
+    power_factor: { hdr: "Valor [P/P₀]", unit: "" },
+    mass_flow_factor: { hdr: "Valor [ṁ/ṁ₀]", unit: "" },
+    pressure_out: { hdr: "Valor [MPa]", unit: "MPa" },
+    t_inlet: { hdr: "Valor [°C]", unit: "C" },
+    rho_ext: { hdr: "Valor [pcm]", unit: "pcm" },
+  };
+
+  function updateTransientCurveHeader(target) {
+    const hdr = $("tr-curve-val-hdr");
+    if (!hdr) return;
+    const meta = TR_TARGET_META[target] || { hdr: "Valor" };
+    hdr.textContent = meta.hdr;
+  }
+
+  function defaultCurveRowsForTarget(target) {
+    const tEnd = Math.max(0.1, parseFloat($("tr_t_end") ? $("tr_t_end").value : "5") || 5);
+    const pMpa = parseFloat($("pressure_mpa") ? $("pressure_mpa").value : "15.5") || 15.5;
+    const tInC = parseFloat($("t_inlet_c") ? $("t_inlet_c").value : "296") || 296;
+    if (target === "rho_ext") {
+      return [
+        [0.0, "0 pcm"],
+        [Math.min(0.25, 0.25 * tEnd).toFixed(2), "200 pcm"],
+        [tEnd, "200 pcm"],
+      ];
+    }
+    if (target === "pressure_out") {
+      return [
+        [0.0, `${pMpa.toFixed(1)} MPa`],
+        [tEnd, `${Math.max(12.2, pMpa - 1.5).toFixed(1)} MPa`],
+      ];
+    }
+    if (target === "t_inlet") {
+      return [
+        [0.0, `${tInC.toFixed(1)} C`],
+        [tEnd, `${(tInC + 5.0).toFixed(1)} C`],
+      ];
+    }
+    if (target === "mass_flow_factor") {
+      return [
+        [0.0, 1.0],
+        [tEnd, 0.6],
+      ];
+    }
+    return [
+      [0.0, 1.0],
+      [tEnd, 1.2],
+    ];
+  }
+
+  function replaceTransientCurveRows(rows) {
+    const tbody = $("tr-curve-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    for (const pair of rows) addTransientCurveRow(pair[0], pair[1]);
+  }
+
+  function initTransientUI() {
+    const steadyBtn = $("regime-steady-btn");
+    const transBtn = $("regime-transient-btn");
+    const panel = $("transient-panel");
+    const presetSel = $("tr_preset");
+    const pkeChk = $("tr_pke_enabled");
+    const dhChk = $("tr_dh_enabled");
+    const addBtn = $("tr-add-row-btn");
+    const targetSel = $("tr_curve_target");
+    if (!steadyBtn || !transBtn || !panel || !presetSel) return;
+
+    presetSel.innerHTML = "";
+    for (const p of appState.transientPresets) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.label;
+      presetSel.appendChild(opt);
+    }
+
+    const setRegime = (enabled) => {
+      appState.transientEnabled = Boolean(enabled);
+      steadyBtn.classList.toggle("active", !enabled);
+      transBtn.classList.toggle("active", Boolean(enabled));
+      panel.classList.toggle("hidden", !enabled);
+    };
+    steadyBtn.addEventListener("click", () => setRegime(false));
+    transBtn.addEventListener("click", () => {
+      setRegime(true);
+      if (!$("tr-curve-tbody").children.length && appState.transientPresets.length) {
+        applyTransientPreset(presetSel.value);
+      }
+    });
+    presetSel.addEventListener("change", () => applyTransientPreset(presetSel.value));
+    if (targetSel) {
+      updateTransientCurveHeader(targetSel.value);
+      targetSel.addEventListener("change", () => {
+        const tgt = targetSel.value;
+        updateTransientCurveHeader(tgt);
+        replaceTransientCurveRows(defaultCurveRowsForTarget(tgt));
+        if (pkeChk) {
+          if (tgt === "rho_ext" && !pkeChk.checked) {
+            pkeChk.checked = true;
+            $("tr-pke-fields").classList.remove("hidden");
+          } else if (tgt === "power_factor" && pkeChk.checked) {
+            pkeChk.checked = false;
+            $("tr-pke-fields").classList.add("hidden");
+          }
+        }
+      });
+    }
+    if (pkeChk) {
+      pkeChk.addEventListener("change", () => {
+        $("tr-pke-fields").classList.toggle("hidden", !pkeChk.checked);
+        if (!targetSel) return;
+        if (pkeChk.checked && targetSel.value === "power_factor") {
+          targetSel.value = "rho_ext";
+          updateTransientCurveHeader("rho_ext");
+          replaceTransientCurveRows(defaultCurveRowsForTarget("rho_ext"));
+        } else if (!pkeChk.checked && targetSel.value === "rho_ext") {
+          targetSel.value = "power_factor";
+          updateTransientCurveHeader("power_factor");
+          replaceTransientCurveRows(defaultCurveRowsForTarget("power_factor"));
+        }
+      });
+    }
+    if (dhChk) {
+      dhChk.addEventListener("change", () => {
+        $("tr-dh-fields").classList.toggle("hidden", !dhChk.checked);
+      });
+    }
+    if (addBtn) {
+      addBtn.addEventListener("click", () => {
+        const tgt = targetSel ? targetSel.value : "power_factor";
+        const tEnd = Math.max(0.1, parseFloat($("tr_t_end") ? $("tr_t_end").value : "5") || 5);
+        const rows = defaultCurveRowsForTarget(tgt);
+        const sampleVal = rows.length ? rows[rows.length - 1][1] : "1.0";
+        addTransientCurveRow(String(tEnd), String(sampleVal));
+      });
+    }
+
+    const playBtn = $("tr-play-btn");
+    const slider = $("tr-time-slider");
+    const csvBtn = $("tr-export-csv-btn");
+    const pvdBtn = $("tr-export-pvd-btn");
+    if (playBtn) playBtn.addEventListener("click", toggleTransientPlayback);
+    if (slider) {
+      slider.addEventListener("input", () => {
+        loadTransientFrame(parseInt(slider.value, 10));
+      });
+    }
+    if (csvBtn) csvBtn.addEventListener("click", () => exportTransientFiles(false));
+    if (pvdBtn) pvdBtn.addEventListener("click", () => exportTransientFiles(true));
+  }
+
+  function addTransientCurveRow(tVal, vVal) {
+    const tbody = $("tr-curve-tbody");
+    if (!tbody) return;
+    const tr = document.createElement("tr");
+    const tdT = document.createElement("td");
+    const tdV = document.createElement("td");
+    const tdD = document.createElement("td");
+    tdT.innerHTML = `<input type="text" class="tr-pt-t" value="${escapeHtmlText(String(tVal))}" />`;
+    tdV.innerHTML = `<input type="text" class="tr-pt-v" value="${escapeHtmlText(String(vVal))}" />`;
+    tdD.innerHTML = `<button type="button" class="btn-mini" title="Remover">×</button>`;
+    tdD.querySelector("button").addEventListener("click", () => tr.remove());
+    tr.append(tdT, tdV, tdD);
+    tbody.appendChild(tr);
+  }
+
+  function applyTransientPreset(presetId) {
+    const found = appState.transientPresets.find((p) => p.id === presetId);
+    if (!found || !found.transient) return;
+    const tr = found.transient;
+    if ($("tr_t_end")) $("tr_t_end").value = String(tr.t_end ?? 10);
+    if ($("tr_dt")) $("tr_dt").value = String(tr.dt ?? 0.5);
+    if ($("tr_dt_min")) $("tr_dt_min").value = String(tr.dt_min ?? 1e-4);
+
+    const pkeEn = Boolean(tr.kinetics && tr.kinetics.enabled);
+    if ($("tr_pke_enabled")) {
+      $("tr_pke_enabled").checked = pkeEn;
+      $("tr-pke-fields").classList.toggle("hidden", !pkeEn);
+    }
+    if (pkeEn) {
+      if ($("tr_pke_preset")) $("tr_pke_preset").value = tr.kinetics.preset || "pwr_uo2_boc";
+      if ($("tr_alpha_d")) $("tr_alpha_d").value = String(parseFloat(String(tr.kinetics.alpha_doppler ?? -3.0)));
+      if ($("tr_alpha_m")) $("tr_alpha_m").value = String(parseFloat(String(tr.kinetics.alpha_moderator ?? -10.0)));
+      if ($("tr_alpha_rho")) $("tr_alpha_rho").value = String(parseFloat(String(tr.kinetics.alpha_density ?? 0.0)));
+    }
+    const dhEn = Boolean(tr.decay_heat && tr.decay_heat.enabled);
+    if ($("tr_dh_enabled")) {
+      $("tr_dh_enabled").checked = dhEn;
+      $("tr-dh-fields").classList.toggle("hidden", !dhEn);
+    }
+    if (dhEn) {
+      if ($("tr_dh_preset")) $("tr_dh_preset").value = tr.decay_heat.preset || "ans51_1979_u235_thermal";
+      if ($("tr_dh_top")) $("tr_dh_top").value = String(tr.decay_heat.operating_time_s ?? 3.1536e7);
+      if ($("tr_dh_sf")) $("tr_dh_sf").value = String(tr.decay_heat.safety_factor ?? 1.0);
+      if ($("tr_dh_act")) $("tr_dh_act").checked = Boolean(tr.decay_heat.include_actinides ?? true);
+    }
+
+    const tbody = $("tr-curve-tbody");
+    if (tbody) tbody.innerHTML = "";
+    const targetSel = $("tr_curve_target");
+    let chosenKey = "power_factor";
+    let pts = [[0, 1], [5, 1]];
+    if (pkeEn && Array.isArray(tr.kinetics.rho_ext)) {
+      chosenKey = "rho_ext";
+      pts = tr.kinetics.rho_ext;
+    } else if (Array.isArray(tr.power_factor)) {
+      chosenKey = "power_factor";
+      pts = tr.power_factor;
+    } else if (Array.isArray(tr.mass_flow_factor)) {
+      chosenKey = "mass_flow_factor";
+      pts = tr.mass_flow_factor;
+    } else if (Array.isArray(tr.pressure_out)) {
+      chosenKey = "pressure_out";
+      pts = tr.pressure_out;
+    } else if (Array.isArray(tr.t_inlet)) {
+      chosenKey = "t_inlet";
+      pts = tr.t_inlet;
+    }
+    if (targetSel) targetSel.value = chosenKey;
+    updateTransientCurveHeader(chosenKey);
+    for (const pair of pts) addTransientCurveRow(pair[0], pair[1]);
+  }
+
+  function collectTransientConfig() {
+    const tEnd = parseFloat($("tr_t_end") ? $("tr_t_end").value : "10");
+    const dt = parseFloat($("tr_dt") ? $("tr_dt").value : "0.5");
+    const dtMin = parseFloat($("tr_dt_min") ? $("tr_dt_min").value : "0.0001");
+    const cfg = {
+      enabled: true,
+      t_start: 0.0,
+      t_end: tEnd,
+      dt,
+      dt_min: dtMin,
+      interpolation: "linear",
+    };
+    const target = $("tr_curve_target") ? $("tr_curve_target").value : "power_factor";
+    const pts = [];
+    document.querySelectorAll("#tr-curve-tbody tr").forEach((tr) => {
+      const t = parseFloat(tr.querySelector(".tr-pt-t").value);
+      const rawV = tr.querySelector(".tr-pt-v").value.trim();
+      const numV = Number(rawV);
+      if (Number.isFinite(t) && rawV !== "") {
+        if (Number.isFinite(numV)) {
+          if (target === "rho_ext") {
+            pts.push([t, `${rawV} pcm`]);
+          } else if (target === "pressure_out") {
+            pts.push([t, `${rawV} MPa`]);
+          } else if (target === "t_inlet") {
+            pts.push([t, `${rawV} ${numV < 400 ? "C" : "K"}`]);
+          } else {
+            pts.push([t, numV]);
+          }
+        } else {
+          pts.push([t, rawV]);
+        }
+      }
+    });
+    const pkeEn = Boolean($("tr_pke_enabled") && $("tr_pke_enabled").checked);
+    if (pkeEn) {
+      cfg.kinetics = {
+        enabled: true,
+        preset: $("tr_pke_preset").value,
+        alpha_doppler: `${parseFloat($("tr_alpha_d").value || "0")} pcm/K`,
+        alpha_moderator: `${parseFloat($("tr_alpha_m").value || "0")} pcm/K`,
+        alpha_density: parseFloat($("tr_alpha_rho").value || "0"),
+      };
+      if (target === "rho_ext" && pts.length) cfg.kinetics.rho_ext = pts;
+    } else if (pts.length && target !== "rho_ext") {
+      cfg[target] = pts;
+    }
+    if (pkeEn && pts.length && target !== "rho_ext" && target !== "power_factor") {
+      cfg[target] = pts;
+    }
+    const dhEn = Boolean($("tr_dh_enabled") && $("tr_dh_enabled").checked);
+    if (dhEn) {
+      cfg.decay_heat = {
+        enabled: true,
+        preset: $("tr_dh_preset").value,
+        operating_time_s: $("tr_dh_top").value.trim() || "31536000",
+        safety_factor: parseFloat($("tr_dh_sf").value || "1.0"),
+        include_actinides: Boolean($("tr_dh_act").checked),
+      };
+    }
+    return cfg;
+  }
+
+  function setupTransientPlayback(data) {
+    stopTransientPlayback();
+    appState.transientFramesCache = {};
+    const bar = $("tr-playback-bar");
+    if (!bar) return;
+    const tr = data && data.transient;
+    if (!tr || !Array.isArray(tr.records) || !tr.records.length) {
+      bar.classList.add("hidden");
+      appState.transientRecords = [];
+      return;
+    }
+    appState.transientRecords = tr.records;
+    bar.classList.remove("hidden");
+    const slider = $("tr-time-slider");
+    const nFr = Number(tr.n_frames || 0);
+    if (slider) {
+      slider.min = "0";
+      slider.max = String(Math.max(0, nFr - 1));
+      slider.value = String(Math.max(0, nFr - 1));
+    }
+    appState.transientFrameIdx = Math.max(0, nFr - 1);
+    const tLast = Array.isArray(tr.times) && tr.times.length ? tr.times[tr.times.length - 1] : 0;
+    if ($("tr-time-readout")) $("tr-time-readout").textContent = `t = ${Number(tLast).toFixed(2)} s`;
+    if (nFr > 0) loadTransientFrame(appState.transientFrameIdx);
+    if (appState.activeView === "timeseries") renderTimeSeriesCharts();
+  }
+
+  function stopTransientPlayback() {
+    if (appState.transientPlayTimer) {
+      clearInterval(appState.transientPlayTimer);
+      appState.transientPlayTimer = null;
+    }
+    const btn = $("tr-play-btn");
+    if (btn) btn.textContent = "▶ Play";
+  }
+
+  function toggleTransientPlayback() {
+    if (appState.transientPlayTimer) {
+      stopTransientPlayback();
+      return;
+    }
+    const slider = $("tr-time-slider");
+    if (!slider) return;
+    const maxIdx = parseInt(slider.max, 10);
+    if (maxIdx <= 0) return;
+    const speed = parseFloat($("tr-play-speed") ? $("tr-play-speed").value : "1") || 1;
+    const btn = $("tr-play-btn");
+    if (btn) btn.textContent = "⏸ Pause";
+    if (parseInt(slider.value, 10) >= maxIdx) slider.value = "0";
+    appState.transientPlayTimer = setInterval(() => {
+      let idx = parseInt(slider.value, 10) + 1;
+      if (idx > maxIdx) {
+        stopTransientPlayback();
+        return;
+      }
+      slider.value = String(idx);
+      loadTransientFrame(idx);
+    }, Math.max(80, Math.round(350 / speed)));
+  }
+
+  async function loadTransientFrame(idx) {
+    appState.transientFrameIdx = idx;
+    let fr = appState.transientFramesCache[idx];
+    if (!fr) {
+      try {
+        const resp = await fetch(`/api/transient/frame/${encodeURIComponent(idx)}`);
+        if (!resp.ok) return;
+        fr = await resp.json();
+        appState.transientFramesCache[idx] = fr;
+      } catch {
+        return;
+      }
+    }
+    if (appState.transientFrameIdx !== idx) return;
+    const tCur = Number(fr.t_s || 0);
+    if ($("tr-time-readout")) $("tr-time-readout").textContent = `t = ${tCur.toFixed(2)} s`;
+    const kp = fr.kpis || {};
+    if ($("tr-frame-kpi")) {
+      const d = kp.min_dnbr !== null && kp.min_dnbr !== undefined ? Number(kp.min_dnbr).toFixed(2) : "—";
+      $("tr-frame-kpi").textContent =
+        `T_clad=${Number(kp.max_t_clad_k || 0).toFixed(1)} K · α=${Number(kp.alpha_max || 0).toFixed(3)} · DNBR=${d}`;
+    }
+
+    const res = appState.result;
+    if (!res) return;
+
+    if (fr.fields_cell) res.fields_cell = fr.fields_cell;
+    if (fr.fields_node) res.fields_node = fr.fields_node;
+    if (fr.fuel && res._baseFuel) {
+      res.fuel = { ...res._baseFuel, ...fr.fuel };
+    }
+    if (res.core && Array.isArray(fr.core_assemblies) && fr.core_assemblies.length) {
+      res.core.assemblies = fr.core_assemblies;
+    }
+
+    if (kp.max_t_out_k !== undefined && kp.max_t_out_k !== null) {
+      const tout = Number(kp.max_t_out_k);
+      if (Number.isFinite(tout)) {
+        $("kpi-tout").textContent = `${tout.toFixed(2)} K`;
+        const tsat = Number(res.summary && res.summary.t_sat_K ? res.summary.t_sat_K : 617.9);
+        $("kpi-tout-sub").textContent = `${(tout - 273.15).toFixed(1)} °C (t=${tCur.toFixed(2)} s · T_sat=${(tsat - 273.15).toFixed(1)} °C)`;
+      }
+    }
+    if (kp.alpha_max !== undefined && kp.alpha_max !== null) {
+      const am = Number(kp.alpha_max);
+      if (Number.isFinite(am)) {
+        $("kpi-void").textContent = `${(am * 100).toFixed(2)} %`;
+      }
+    }
+    const dnbrEl = $("kpi-dnbr");
+    if (dnbrEl) {
+      if (kp.min_dnbr !== null && kp.min_dnbr !== undefined && Number.isFinite(Number(kp.min_dnbr)) && Number(kp.min_dnbr) < 100) {
+        const dv = Number(kp.min_dnbr);
+        dnbrEl.textContent = dv.toFixed(3);
+        dnbrEl.className = `kpi-value ${dv < 1.3 ? "warn" : "ok"}`;
+      } else if (!res.meta.two_phase) {
+        dnbrEl.textContent = "—";
+        dnbrEl.className = "kpi-value";
+      }
+    }
+    if (res.fuel && kp.max_t_fuel_k !== undefined && Number.isFinite(Number(kp.max_t_fuel_k))) {
+      $("kpi-fuel").textContent = `${Number(kp.max_t_fuel_k).toFixed(1)} K`;
+      if (kp.max_t_clad_k !== undefined && Number.isFinite(Number(kp.max_t_clad_k))) {
+        $("kpi-fuel-sub").textContent = `T_clad=${Number(kp.max_t_clad_k).toFixed(1)} K · t=${tCur.toFixed(2)} s`;
+      }
+    } else if (!res.fuel && kp.delta_p_pa !== undefined && Number.isFinite(Number(kp.delta_p_pa))) {
+      $("kpi-fuel").textContent = `${(Number(kp.delta_p_pa) * 1e-3).toFixed(2)} kPa`;
+    }
+
+    renderActiveView();
+  }
+
+  async function exportTransientFiles(includePvd) {
+    const links = $("tr-export-links");
+    try {
+      const resp = await fetch("/api/export-transient", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_pvd: Boolean(includePvd) }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showError(data.error || "Falha ao exportar transiente.");
+        return;
+      }
+      if (links && Array.isArray(data.files)) {
+        links.innerHTML = data.files
+          .map((f) => `<a href="${f.download_url}" target="_blank" rel="noopener">${escapeHtmlText(f.filename)}</a>`)
+          .join(" ");
+        links.classList.remove("hidden");
+      }
+    } catch (err) {
+      showError(`Erro ao exportar transiente: ${err.message}`);
+    }
+  }
+
+  function _drawSvgLineSeries(svgId, times, seriesList) {
+    const svg = $(svgId);
+    if (!svg) return;
+    const W = 420;
+    const H = 170;
+    const padL = 52;
+    const padR = 14;
+    const padT = 16;
+    const padB = 26;
+    const validVals = [];
+    for (const s of seriesList) {
+      for (const v of s.values) {
+        if (v !== null && v !== undefined && Number.isFinite(v)) validVals.push(v);
+      }
+    }
+    if (!times.length || !validVals.length) {
+      svg.innerHTML = `<text x="210" y="88" text-anchor="middle" fill="#64748b" font-size="11">Sem dados</text>`;
+      return;
+    }
+    const tMin = Math.min(...times);
+    const tMax = Math.max(...times) > tMin ? Math.max(...times) : tMin + 1;
+    let yMin = Math.min(...validVals);
+    let yMax = Math.max(...validVals);
+    if (yMax <= yMin) {
+      yMin -= 0.5;
+      yMax += 0.5;
+    } else {
+      const m = 0.06 * (yMax - yMin);
+      yMin -= m;
+      yMax += m;
+    }
+    const xOf = (t) => padL + ((t - tMin) / (tMax - tMin)) * (W - padL - padR);
+    const yOf = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * (H - padT - padB);
+    let out = `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="#cbd5e1" stroke-width="1"/>`;
+    out += `<text x="${padL - 4}" y="${padT + 8}" text-anchor="end" font-size="9" fill="#475569">${yMax.toPrecision(4)}</text>`;
+    out += `<text x="${padL - 4}" y="${H - padB}" text-anchor="end" font-size="9" fill="#475569">${yMin.toPrecision(4)}</text>`;
+    out += `<text x="${padL}" y="${H - 8}" text-anchor="start" font-size="9" fill="#475569">${tMin.toFixed(1)} s</text>`;
+    out += `<text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="9" fill="#475569">${tMax.toFixed(1)} s</text>`;
+    let lx = padL;
+    for (const s of seriesList) {
+      const pts = [];
+      for (let i = 0; i < times.length; i++) {
+        const v = s.values[i];
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          pts.push(`${xOf(times[i]).toFixed(1)},${yOf(v).toFixed(1)}`);
+        }
+      }
+      if (pts.length) {
+        out += `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts.join(" ")}"/>`;
+      }
+      out += `<text x="${lx}" y="11" font-size="9" fill="${s.color}" font-weight="600">${escapeHtmlText(s.label)}</text>`;
+      lx += s.label.length * 5.6 + 14;
+    }
+    const curFrame = appState.transientFramesCache && appState.transientFramesCache[appState.transientFrameIdx];
+    if (curFrame && Number.isFinite(Number(curFrame.t_s))) {
+      const cx = xOf(Number(curFrame.t_s));
+      if (cx >= padL && cx <= W - padR) {
+        out += `<line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${H - padB}" stroke="#64748b" stroke-width="1" stroke-dasharray="3,2"/>`;
+      }
+    }
+    svg.innerHTML = out;
+  }
+
+  function renderTimeSeriesCharts() {
+    const recs = appState.transientRecords || [];
+    const emptyNote = $("ts-empty-note");
+    const grid = $("ts-charts-grid");
+    if (!emptyNote || !grid) return;
+    if (!recs.length) {
+      emptyNote.classList.remove("hidden");
+      grid.classList.add("hidden");
+      return;
+    }
+    emptyNote.classList.add("hidden");
+    grid.classList.remove("hidden");
+    const times = recs.map((r) => Number(r.t_s || 0));
+    _drawSvgLineSeries("ts-svg-dnbr", times, [
+      { label: "DNBR min", color: "#dc2626", values: recs.map((r) => (r.min_dnbr !== null && r.min_dnbr < 100 ? Number(r.min_dnbr) : null)) },
+    ]);
+    _drawSvgLineSeries("ts-svg-temps", times, [
+      { label: "T_fuel", color: "#b91c1c", values: recs.map((r) => Number(r.max_t_fuel_k)) },
+      { label: "T_clad", color: "#d97706", values: recs.map((r) => Number(r.max_t_clad_k)) },
+      { label: "T_out", color: "#2563eb", values: recs.map((r) => Number(r.max_t_out_k)) },
+    ]);
+    _drawSvgLineSeries("ts-svg-power", times, [
+      { label: "P_tot", color: "#0f172a", values: recs.map((r) => Number(r.power_total_w || 0) * 1e-6) },
+      { label: "P_fiss", color: "#2563eb", values: recs.map((r) => Number(r.power_imm_w || 0) * 1e-6) },
+      { label: "P_decay", color: "#d97706", values: recs.map((r) => Number(r.power_decay_w || 0) * 1e-6) },
+    ]);
+    _drawSvgLineSeries("ts-svg-hyd", times, [
+      { label: "ΔP [kPa]", color: "#0284c7", values: recs.map((r) => Number(r.delta_p_pa || 0) * 1e-3) },
+      { label: "α_max [%]", color: "#7c3aed", values: recs.map((r) => Number(r.alpha_max || 0) * 100) },
+    ]);
+    _drawSvgLineSeries("ts-svg-rho", times, [
+      { label: "ρ [pcm]", color: "#059669", values: recs.map((r) => Number(r.reactivity_pcm || 0)) },
+    ]);
   }
 
   // Utilitário de Canvas HiDPI
@@ -4480,6 +5089,8 @@
     vtkLinks.innerHTML = "";
 
     appState.consoleHistory = [];
+    appState.transientRecords = [];
+    appState.transientFramesCache = {};
     appState.consoleWarnCount = 0;
     appState.consoleErrCount = 0;
     updateConsoleBadge();

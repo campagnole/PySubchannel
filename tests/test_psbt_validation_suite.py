@@ -11,6 +11,7 @@ PSBT_VAL_ROOT = REPO_ROOT / "validation" / "psbt"
 BASELINE_V020 = PSBT_VAL_ROOT / "results" / "v0.2.0"
 BASELINE_V025 = PSBT_VAL_ROOT / "results" / "v0.2.5"
 BASELINE_V030 = PSBT_VAL_ROOT / "results" / "v0.3.0"
+BASELINE_V040 = PSBT_VAL_ROOT / "results" / "v0.4.0"
 
 
 def test_psbt_reference_dataset_integrity() -> None:
@@ -176,6 +177,58 @@ def test_psbt_v030_frozen_baseline_zero_regression_vs_v025() -> None:
     )
 
     fig_dir = BASELINE_V030 / "figures"
+    for stem in (
+        "fig1_single_subchannel_void",
+        "fig2_mixing_a1_calibration",
+        "fig3_bundle_b5_void",
+        "fig4_transient_b7_void",
+        "fig5_steady_dnb_chf",
+        "fig6_transient_dnb_and_summary",
+    ):
+        assert (fig_dir / f"{stem}.png").is_file()
+        assert (fig_dir / f"{stem}.svg").is_file()
+
+
+def test_psbt_v040_frozen_baseline_and_transient_gains() -> None:
+    """Garante integridade da baseline v0.4.0 (Onda 4), regressão zero no estacionário e ganho no 7T."""
+    assert (BASELINE_V040 / "REPORT.md").is_file()
+    assert (BASELINE_V040 / "validation_results.json").is_file()
+
+    s030 = json.loads((BASELINE_V030 / "summary.json").read_text(encoding="utf-8"))
+    s040 = json.loads((BASELINE_V040 / "summary.json").read_text(encoding="utf-8"))
+    assert s040["pysubchannel_version"] == "0.4.0"
+
+    # Conservação exata (estacionário + transiente 7T)
+    cons = s040["conservation"]
+    assert cons["a1_beta006_max_mass_err"] < 1e-12
+    assert cons["a1_beta006_max_energy_err"] < 1e-11
+    assert cons["b5_max_mass_err"] < 1e-12
+    assert cons["b5_max_energy_err"] < 1e-11
+    assert cons["transient_7t_max_mass_err"] < 1e-12
+    assert cons["transient_7t_max_energy_err"] < 1e-11
+
+    # Regressão zero exata nas 7 métricas estacionárias / QS frente à v0.3.0
+    assert s040["sec_31_mean_rmse"]["py_df"] == s030["sec_31_mean_rmse"]["py_df"]
+    assert s040["sec_32_mixing_a1"]["py_beta006_rmse_c"] == s030["sec_32_mixing_a1"]["py_beta006_rmse_c"]
+    assert s040["sec_33_mean_rmse"]["py"] == s030["sec_33_mean_rmse"]["py"]
+    assert s040["ex_i4_dp_7t_initial_kgcm2"]["py"] == s030["ex_i4_dp_7t_initial_kgcm2"]["py"]
+    assert s040["sec_34_transient_b7_mean_rmse"]["py_qs"] == s030["sec_34_transient_b7_mean_rmse"]["py_qs"]
+    assert (
+        s040["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"]
+        == s030["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"]
+    )
+    assert (
+        s040["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"]
+        == s030["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"]
+    )
+
+    # Ganho quantitativo no transiente dinâmico 7T (fechamentos estacionários congelados)
+    s34 = s040["sec_34_transient_b7_mean_rmse"]
+    assert s34["py_trans"] < s34["py_qs"]
+    assert s34["py_trans"] < 0.055
+    assert "py_trans_power_rel_rmse_pct" in s040["sec_36_transient_dnb"]
+
+    fig_dir = BASELINE_V040 / "figures"
     for stem in (
         "fig1_single_subchannel_void",
         "fig2_mixing_a1_calibration",

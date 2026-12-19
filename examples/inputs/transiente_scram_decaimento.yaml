@@ -1,0 +1,68 @@
+# PySubchannel v0.4.0 — Exemplo Transiente 2: SCRAM com Calor de Decaimento (ANSI/ANS-5.1-1979)
+# Execute com:
+#   pysubchannel validate examples/inputs/transiente_scram_decaimento.yaml --check-build
+#   pysubchannel run examples/inputs/transiente_scram_decaimento.yaml
+
+case:
+  name: transiente_scram_decaimento
+  description: "Desligamento rápido (SCRAM) com calor de decaimento ANSI/ANS-5.1 (23 grupos + U-239/Np-239)"
+
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 16
+  boundary_condition: wall
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3000.0
+  t_inlet: 296 C
+  q_rod_avg: 22 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 8
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  chf_model: epri
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+transient:
+  enabled: true
+  t_start: 0.0 s
+  t_end: 10.0 s
+  dt: 0.5 s
+  interpolation: linear
+  power_factor:
+    - [0.0, 1.0]
+    - [0.5, 0.0]
+    - [10.0, 0.0]
+  decay_heat:
+    enabled: true
+    preset: ans51_1979_u235_thermal
+    operating_time_s: 365 d
+    safety_factor: 1.0
+    include_actinides: true
+
+outputs:
+  directory: ../../output_vtk/transiente_scram_decaimento
+  summary_json: true
+  timeseries_csv: true
+  vtk_pvd: false

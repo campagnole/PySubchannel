@@ -553,23 +553,42 @@ def make_fig4(
     ds: dict[str, Any], res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str, str] | None
 ) -> None:
     svg = SVGCanvas(1380, 1040)
+    has_tr4 = any("py_trans" in res["sec_34_transient_b7"].get(k, {}) for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI"))
+    subtitle_txt = (
+        "Reprodução das Figs. 13–16 de Imke & Sanchez (2012): PSBT Experimental vs. SUBCHANFLOW (Trans.) vs. PySubchannel (Transiente Implícito & QS)"
+        if has_tr4
+        else "Reprodução das Figs. 13–16 de Imke & Sanchez (2012): PSBT Experimental vs. SUBCHANFLOW (Transiente) vs. PySubchannel (Avaliação Quase-Estacionária*)"
+    )
     draw_header(
         svg,
         f"Seção 3.4 — Transientes de Fração de Vazio no Feixe B7 (Série 7T | PySubchannel v{ver})",
-        "Reprodução das Figs. 13–16 de Imke & Sanchez (2012): PSBT Experimental vs. SUBCHANFLOW (Transiente) vs. PySubchannel (Avaliação Quase-Estacionária*)",
+        subtitle_txt,
     )
-    ly, lx = 74, 135
+    ly, lx = 74, 80 if has_tr4 else 135
     for name, col in [("Cota Superior (3,177 m)", C_PY), ("Cota Média (2,669 m)", C_GREEN), ("Cota Inferior (2,216 m)", C_WARN)]:
         svg.rect(lx, ly - 5, 16, 10, rx="2", fill=col)
         svg.text(lx + 22, ly + 4, name, font_size="11.5", font_weight="700", fill=col)
-        lx += 195
-    lx += 15
+        lx += 190 if has_tr4 else 195
+    lx += 10
     svg.circle(lx, ly, 4.2, fill="#334155", stroke="#FFFFFF", stroke_width="0.9")
     svg.text(lx + 10, ly + 4, "PSBT Exp.", font_size="11.5", font_weight="600", fill=C_DARK)
-    lx += 100
-    svg.line(lx, ly, lx + 24, ly, stroke="#334155", stroke_width="2.5")
-    svg.text(lx + 30, ly + 4, "PySubchannel (Quase-Estac.)", font_size="11.5", font_weight="600", fill=C_DARK)
-    lx += 205
+    lx += 96
+    svg.line(lx, ly, lx + 24, ly, stroke="#334155", stroke_width="2.6")
+    svg.text(
+        lx + 30,
+        ly + 4,
+        "PySubchannel (Trans.)" if has_tr4 else "PySubchannel (Quase-Estac.)",
+        font_size="11.5",
+        font_weight="600",
+        fill=C_DARK,
+    )
+    if has_tr4:
+        lx += 178
+        svg.line(lx, ly, lx + 24, ly, stroke="#334155", stroke_width="1.6", stroke_dasharray="2,3")
+        svg.text(lx + 30, ly + 4, "PySub (QS)", font_size="11.5", font_weight="600", fill=C_DARK)
+        lx += 116
+    else:
+        lx += 205
     svg.line(lx, ly, lx + 24, ly, stroke="#334155", stroke_width="2.0", stroke_dasharray="6,3")
     svg.text(lx + 30, ly + 4, "SUBCHANFLOW (Trans.)", font_size="11.5", font_weight="600", fill=C_DARK)
 
@@ -602,7 +621,17 @@ def make_fig4(
                 svg.polyline(scf_pts, stroke=col_hex, stroke_width="2.1", stroke_dasharray="6,4", stroke_opacity="0.88")
             py_pts = [(sx(t), sy(a)) for t, a in py_tr["py_quasi_steady"][lvl]]
             if py_pts:
-                svg.polyline(py_pts, stroke=col_hex, stroke_width="2.6", stroke_opacity="0.96")
+                svg.polyline(
+                    py_pts,
+                    stroke=col_hex,
+                    stroke_width="1.6" if "py_trans" in py_tr else "2.6",
+                    stroke_dasharray="2,3" if "py_trans" in py_tr else "",
+                    stroke_opacity="0.72" if "py_trans" in py_tr else "0.96",
+                )
+            if "py_trans" in py_tr:
+                pt_pts = [(sx(t), sy(a)) for t, a in py_tr["py_trans"][lvl]]
+                if pt_pts:
+                    svg.polyline(pt_pts, stroke=col_hex, stroke_width="2.7", stroke_opacity="0.98")
             exp_raw = svg_tr["exp"][lvl]
             step = 1 if len(exp_raw) <= 55 else 2
             for t, a in exp_raw[::step]:
@@ -611,20 +640,29 @@ def make_fig4(
 
         st = py_tr["stats"]
         bx = x0 + 12 if box_pos == "tl" else (x0 + pw - 278)
-        draw_stats_box(
-            svg, bx, y0 + 10, 266,
-            [
-                ("RMSE (Inf / Méd / Sup):", C_DARK, True),
-                (f"PySub (QS): {st['lower']['py_rmse']:.3f} / {st['middle']['py_rmse']:.3f} / {st['upper']['py_rmse']:.3f}".replace(".", ","), C_PY, True),
-                (f"SCF (Trans): {st['lower']['scf_rmse']:.3f} / {st['middle']['scf_rmse']:.3f} / {st['upper']['scf_rmse']:.3f}".replace(".", ","), C_SCF, True),
-            ],
-            font_size=10.1,
+        stats_lines = [
+            ("RMSE (Inf / Méd / Sup):", C_DARK, True),
+            (f"PySub (QS): {st['lower']['py_rmse']:.3f} / {st['middle']['py_rmse']:.3f} / {st['upper']['py_rmse']:.3f}".replace(".", ","), C_PY, False if "py_trans" in py_tr else True),
+        ]
+        if "py_trans_rmse" in st["lower"]:
+            stats_lines.append(
+                (f"PySub (Trans): {st['lower']['py_trans_rmse']:.3f} / {st['middle']['py_trans_rmse']:.3f} / {st['upper']['py_trans_rmse']:.3f}".replace(".", ","), "#0F766E", True)
+            )
+        stats_lines.append(
+            (f"SCF (Trans): {st['lower']['scf_rmse']:.3f} / {st['middle']['scf_rmse']:.3f} / {st['upper']['scf_rmse']:.3f}".replace(".", ","), C_SCF, True)
         )
+        draw_stats_box(svg, bx, y0 + 10, 266, stats_lines, font_size=10.0)
 
+    has_tr4 = any("py_trans" in res["sec_34_transient_b7"].get(k, {}) for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI"))
+    note_txt = (
+        "Curvas sólidas: PySubchannel Transiente Implícito (dt > 0, Inconel-600 + BN). Pontilhadas finas: QS. Tracejadas longas: SUBCHANFLOW."
+        if has_tr4
+        else "*Nota: Quando o solver transiente (dt > 0) ainda não está ativo, curvas sólidas representam sequência quase-estacionária nas condições de contorno instantâneas."
+    )
     svg.text(
         svg.w * 0.5, svg.h - 14,
-        "*Nota: Quando o solver transiente (dt > 0) ainda não está ativo, curvas sólidas representam sequência quase-estacionária nas condições de contorno instantâneas.",
-        text_anchor="middle", font_size="10.8", font_style="italic", fill="#475569",
+        note_txt,
+        text_anchor="middle", font_size="10.6", font_style="italic", fill="#475569",
     )
     save_figure(svg, out_dir, "fig4_transient_b7_void", renderer)
 
@@ -744,7 +782,8 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg.text(x0 + pw * 0.25, y0 + 18, "Conjunto A4 (Série 11T — Típico)", text_anchor="middle", font_size="11", font_weight="700", fill="#475569")
     svg.text(x0 + pw * 0.75, y0 + 18, "Conjunto A8 (Série 12T — Tubo Guia)", text_anchor="middle", font_size="11", font_weight="700", fill="#475569")
 
-    bw = 18.0
+    has_tr6 = bool(tr_dnb and "py_trans_power_mw" in tr_dnb[0])
+    bw = 13.0 if has_tr6 else 18.0
     for i, r in enumerate(tr_dnb):
         xc = sx(i)
         vals = [
@@ -752,21 +791,28 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
             (r["scf_power_mw"], r["scf_time_s"], C_SCF),
             (r["py_qs_power_mw"], r["py_qs_time_s"], C_PY),
         ]
+        if has_tr6:
+            vals.append((r["py_trans_power_mw"], r["py_trans_time_s"], "#0F766E"))
+        n_bars = len(vals)
         for k, (q_mw, t_s, col) in enumerate(vals):
-            bx = xc + (k - 1) * (bw + 2.5) - bw * 0.5
+            bx = xc + (k - 0.5 * (n_bars - 1)) * (bw + (3.2 if has_tr6 else 2.0)) - bw * 0.5
             by = sy(q_mw)
             svg.rect(bx, by, bw, y0 + ph - by, rx="2", fill=col, fill_opacity="0.92")
-            svg.text(bx + bw * 0.5, by - 4, f"{t_s:.0f}s", text_anchor="middle", font_size="8.6", font_weight="600", fill=col)
+            svg.text(bx + bw * 0.5, by - 4, f"{t_s:.0f}s", text_anchor="middle", font_size="6.8" if has_tr6 else "8.6", font_weight="600", fill=col)
         svg.text(xc, y0 + ph + 17, r["case"].replace("_", "-"), text_anchor="middle", font_size="10.8", font_weight="600", fill=C_DARK)
-        dpct = 100.0 * (r["py_qs_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"]
-        svg.text(xc, y0 + ph + 32, f"{dpct:+.1f}%".replace(".", ","), text_anchor="middle", font_size="9.5", font_weight="600", fill=C_PY)
+        p_ref = r["py_trans_power_mw"] if has_tr6 else r["py_qs_power_mw"]
+        dpct = 100.0 * (p_ref - r["exp_power_mw"]) / r["exp_power_mw"]
+        svg.text(xc, y0 + ph + 32, f"{dpct:+.1f}%".replace(".", ","), text_anchor="middle", font_size="9.5", font_weight="600", fill="#0F766E" if has_tr6 else C_PY)
     svg.text(x0 + pw * 0.5, y0 + ph + 50, "Caso Transiente (rótulo no topo = tempo de DNB [s]; abaixo = desvio relativo de potência PySub vs. Exp)", text_anchor="middle", font_size="10.2", fill="#475569")
 
-    lx0, ly0 = x0 + 18, y0 + 28
-    for lbl, col in [("PSBT Experimental", "#334155"), ("SUBCHANFLOW (Trans./EPRI)", C_SCF), (f"PySubchannel v{ver} (QS)", C_PY)]:
+    lx0, ly0 = x0 + 14, y0 + 28
+    leg_items = [("PSBT Exp.", "#334155"), ("SCF (Trans.)", C_SCF), (f"PySub v{ver} (QS)", C_PY)]
+    if has_tr6:
+        leg_items.append((f"PySub v{ver} (Trans.)", "#0F766E"))
+    for lbl, col in leg_items:
         svg.rect(lx0, ly0, 12, 10, rx="2", fill=col)
-        svg.text(lx0 + 16, ly0 + 9, lbl, font_size="10.4", font_weight="600", fill=col)
-        lx0 += 196 if "SUB" in lbl else (142 if "PSBT" in lbl else 160)
+        svg.text(lx0 + 16, ly0 + 9, lbl, font_size="10.0", font_weight="600", fill=col)
+        lx0 += 145 if has_tr6 else 160
 
     # Panel (b) top: Ex I-4 Delta-P
     x1, y1, pw1, ph1_top = 805, 118, 565, 126
@@ -816,9 +862,14 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         rows_cmp.append(("3.3 Feixe B5 (α)", vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
     if "sec_34_transient_b7" in res:
         s34 = res["sec_34_transient_b7"]
-        vp = float(np.mean([s34[k]["stats"][lvl]["py_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
+        if "py_trans_rmse" in s34["7T_PI"]["stats"]["lower"]:
+            vp = float(np.mean([s34[k]["stats"][lvl]["py_trans_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
+            lbl34 = "3.4 Trans. 7T (Trans.) (α)"
+        else:
+            vp = float(np.mean([s34[k]["stats"][lvl]["py_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
+            lbl34 = "3.4 Transiente 7T (α)"
         vs = float(np.mean([s34[k]["stats"][lvl]["scf_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
-        rows_cmp.append(("3.4 Transiente 7T (α)", vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
+        rows_cmp.append((lbl34, vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
     if "sec_35_steady_dnb" in res:
         chf_key = str(res.get("meta", {}).get("chf_model", "w3")).lower()
         ep_all, ep_hi, es_all = [], [], []
@@ -837,9 +888,11 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         else:
             vp = 100.0 * float(np.sqrt(np.mean(np.square(ep_hi))))
             rows_cmp.append(("3.5 DNB Estac. P≥6,9 (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
-    tr_py_q = 100.0 * float(np.sqrt(np.mean([((r["py_qs_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
+    q_key = "py_trans_power_mw" if has_tr6 else "py_qs_power_mw"
+    tr_py_q = 100.0 * float(np.sqrt(np.mean([((r[q_key] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
     tr_scf_q = 100.0 * float(np.sqrt(np.mean([((r["scf_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
-    rows_cmp.append(("3.6 DNB Trans. Q_crit (%)", tr_py_q, tr_scf_q, 10.0, f"{tr_py_q:.1f}%", f"{tr_scf_q:.1f}%"))
+    lbl36 = "3.6 DNB Trans. (Tr.) (%)" if has_tr6 else "3.6 DNB Trans. Q_crit (%)"
+    rows_cmp.append((lbl36, tr_py_q, tr_scf_q, 10.0, f"{tr_py_q:.2f}%", f"{tr_scf_q:.2f}%"))
 
     bar_x0 = x1 + 178
     bar_max = pw1 - 245

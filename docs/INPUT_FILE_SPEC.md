@@ -1,4 +1,4 @@
-# Especificação da Interface por Arquivo Único de Entrada — PySubchannel (`v0.3.1`)
+# Especificação da Interface por Arquivo Único de Entrada — PySubchannel (`v0.4.0`)
 
 Este documento define o contrato normativo da camada de entrada declarativa por arquivo único (**Anel 3 — `src/pysubchannel/io/`**), inspirada na ergonomia declarativa do **OpenMC** e no recurso de diagnóstico **"banana"** do **OpenFOAM**.
 
@@ -68,10 +68,42 @@ outputs:                 # Opcional: exportação automática de resultados
   summary_json: true
   outlet_csv: false
   axial_csv: false
+  timeseries_csv: true   # CSV de KPIs temporais no modo transiente
   vtk: false
+  vtk_pvd: false         # Coleção ParaView .pvd/.vtu no modo transiente
+  vtk_interval: null     # Intervalo opcional entre frames .vtu [s]
+  checkpoint_interval: null # Intervalo opcional de checkpoints .npz [s]
   vtk_binary: true
   vtk_fuel_rods: true
   print_summary: true
+
+transient:               # Opcional: solver transiente implícito pré-CHF (v0.4.0)
+  enabled: true
+  t_start: 0.0 s
+  t_end: 10.0 s
+  dt: 0.25 s
+  dt_min: 1.0e-5 s
+  auto_substep: true
+  interpolation: linear  # "linear" | "step"
+  # Cronogramas: [[t, val], ...], {points|file, interpolation} ou CSV
+  power_factor: null     # exclusivo com power, power_3d_file e kinetics.enabled
+  mass_flow_factor: null # exclusivo com mass_flow
+  t_inlet: null          # exclusivo com h_inlet
+  pressure_out: null
+  spider_position: null  # requer geometry.type: core + nozzles.upper.spider
+  kinetics:
+    enabled: false       # PKE 0D (6 grupos)
+    preset: pwr_uo2_boc
+    alpha_doppler: -3.0 pcm/K
+    alpha_moderator: -10.0 pcm/K
+    alpha_density: 0.0
+    rho_ext: null        # aceita dk/k, pcm, $ / -$ / dollar
+  decay_heat:
+    enabled: false       # ANSI/ANS-5.1-1979 (23 grupos + U-239/Np-239)
+    preset: ans51_1979_u235_thermal
+    operating_time_s: 365 d
+    safety_factor: 1.0
+    include_actinides: true
 ```
 
 ---
@@ -105,7 +137,7 @@ outputs:                 # Opcional: exportação automática de resultados
 - `pysubchannel presets [nome]` — lista todos os arquivos `.yaml` de presets oficiais em `src/pysubchannel/io/presets/` (ou imprime o conteúdo legível de um preset)
 - `pysubchannel init [preset|materials_db|grids_db] [-o arquivo.yaml]` — copia um arquivo de preset legível (ex.: `grade_detalhada_materiais`) ou um template editável de banco de dados customizado (`materials_db` / `grids_db`)
 - `pysubchannel schema [caminho]` (aliases: `banana`, `help-input`)
-- `pysubchannel db [materials|grids|assemblies|benchmarks] [nome] [--db-file arquivo.yaml]` — inspeciona e audita os bancos de dados YAML modulares (materiais de pastilha/revestimento, coeficientes de arrasto Tabela A.1, templates e bancos de grades espaçadoras e elementos padrão)
+- `pysubchannel db [materials|grids|assemblies|kinetics|benchmarks] [nome] [--db-file arquivo.yaml]` — inspeciona e audita os bancos de dados YAML modulares (materiais de pastilha/revestimento/isolante, coeficientes de arrasto Tabela A.1, templates e bancos de grades espaçadoras, cinética pontual 0D / calor de decaimento ANSI/ANS-5.1 e elementos padrão)
 - `pysubchannel --version`
 
 ### 4.2 Presets Legíveis e Templates de Bancos YAML (`src/pysubchannel/io/presets/` e `data/templates/`)

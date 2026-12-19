@@ -13,7 +13,7 @@ flowchart TD
     R3["Anel 3 — Fronteiras Externas<br/>coupling/ | optimization/ | io/ | gui/ | benchmarks/"]
     R2["Anel 2 — Builders, Sessão & Desempenho<br/>core/builders.py | core/grids.py | core/core_map.py | session.py | performance/"]
     R1["Anel 1 — Backends Numéricos<br/>backends/base.py | backends/numba_cpu.py | (futuro C++/Rust)"]
-    R0B["Anel 0B — Fechamentos & Física Local<br/>closures/ | core/fuel.py"]
+    R0B["Anel 0B — Fechamentos & Física Local<br/>closures/ | core/fuel.py | core/kinetics.py"]
     R0A["Anel 0A — Estruturas SoA, Propriedades & Bancos<br/>core/state.py | core/geometry.py | core/properties.py | core/database.py | data/*.yaml"]
 
     R3 --> R2
@@ -32,11 +32,11 @@ flowchart TD
 
 | Anel | Módulos | O que pode conter | Proibições rígidas |
 | :--- | :--- | :--- | :--- |
-| **0A** | `core/state.py`, `core/geometry.py`, `core/properties.py`, `core/database.py`, `data/*.yaml` | Arrays SoA (`float64`, `int32`, `int8`), grafo CSR de subcanais/gaps, `FluidTable2D` (`.npz` + interpoladores `@njit`) e bancos de dados YAML modulares (materiais sólidos `materials.yaml`, grades espaçadoras e coeficientes de arrasto `spacer_grids.yaml`, elementos padrão `assemblies.yaml` e benchmarks `benchmarks_santos2012.yaml`). | Sem física de fechamento, sem solvers, sem objetos de alto nível. `CoolProp` só é permitido em import *lazy* dentro de `build_iapws_table()`. Nenhuma propriedade física de material ou espessura/coeficiente de grade deve ficar fixa em código. |
-| **0B** | `closures/`, `core/fuel.py` | Correlações físicas bifásicas e condução radial 1D na vareta em funções `@njit(cache=True)` puras no SI. | Sem imports de `backends/`, `core/builders.py`, `session.py`, `coupling/` ou dependências externas. |
-| **1** | `backends/` | Protocolo `SolverBackend` e implementações (SIMPLE/Numba CPU, futuro PCG pré-condicionado, C++/Rust). | Recebe exclusivamente `SubchannelGeometry`, `SubchannelState`, `FluidTable2D` e `SolverConfig`. Nunca conhece OpenMC, Dakota, GUI ou geometrias de alto nível. |
-| **2** | `core/builders.py`, `session.py`, futuros `core/grids.py`, `core/core_map.py`, `performance/` | Especificações amigáveis (`PWRAssembly`, `SpacerGridSpec`, `ReactorCoreBuilder`), compilação para SoA, `SubchannelSession` (implementação concreta de `CouplableThermalHydraulics`) e cálculo de KPIs. | Sem imports de adaptadores externos (`openmc`, `pyprecice`, `fmpy`, `dakota`) nem de `gui/` ou `io/`. |
-| **3** | `coupling/`, `optimization/`, `io/`, `gui/`, `benchmarks/` | Adaptadores multifísicos (OpenMC, preCICE, FMI), driver Dakota, interface declarativa por arquivo único YAML com diagnóstico *"banana"* e CLI (`io/input_file.py`, `io/schema.py`, `io/units.py`, `io/runner.py`, `io/cli.py`), exportação VTK/HDF5, interface web e benchmarks PSBT/VERA. | Conversão de unidades não-SI e mapeamentos espaciais vivem exclusivamente aqui; códigos GPL (OpenFOAM/OFFBEAT) acoplam somente *out-of-process* via preCICE. |
+| **0A** | `core/state.py`, `core/geometry.py`, `core/properties.py`, `core/database.py`, `data/*.yaml` | Arrays SoA (`float64`, `int32`, `int8`), grafo CSR de subcanais/gaps, `FluidTable2D` (`.npz` + interpoladores `@njit`) e bancos de dados YAML modulares (materiais sólidos `materials.yaml`, cinética/decaimento `kinetics.yaml`, grades espaçadoras `spacer_grids.yaml`, elementos padrão `assemblies.yaml` e benchmarks `benchmarks_santos2012.yaml`). | Sem física de fechamento, sem solvers, sem objetos de alto nível. `CoolProp` só é permitido em import *lazy* dentro de `build_iapws_table()`. Nenhuma propriedade física de material, coeficiente nuclear ou espessura/coeficiente de grade deve ficar fixa em código. |
+| **0B** | `closures/`, `core/fuel.py`, `core/kinetics.py` | Correlações físicas bifásicas, condução radial 1D transiente/estacionária na vareta (incluindo tubo aquecedor PSBT), cinética pontual 0D e calor de decaimento em funções `@njit(cache=True)` puras no SI. | Sem imports de `backends/`, `core/builders.py`, `session.py`, `coupling/` ou dependências externas. |
+| **1** | `backends/` | Protocolo `SolverBackend` e implementações (SIMPLE/Numba CPU estacionário e transiente, PCG pré-condicionado, futuro C++/Rust). | Recebe exclusivamente `SubchannelGeometry`, `SubchannelState`, `FluidTable2D` e `SolverConfig`. Nunca conhece OpenMC, Dakota, GUI ou geometrias de alto nível. |
+| **2** | `core/builders.py`, `session.py`, `core/grids.py`, `core/core_map.py`, `performance/` | Especificações amigáveis (`PWRAssembly`, `SpacerGridSpec`, `ReactorCoreBuilder`), compilação para SoA, `SubchannelSession` (implementação concreta de `CouplableThermalHydraulics`, checkpoints/rollback e Picard transiente) e cálculo de KPIs. | Sem imports de adaptadores externos (`openmc`, `pyprecice`, `fmpy`, `dakota`) nem de `gui/` ou `io/`. |
+| **3** | `coupling/`, `optimization/`, `io/`, `gui/`, `benchmarks/` | Adaptadores multifísicos (OpenMC, preCICE, FMI), driver Dakota, interface declarativa por arquivo único YAML com diagnóstico *"banana"*, cronogramas/execução transiente e CLI (`io/input_file.py`, `io/schema.py`, `io/units.py`, `io/schedules.py`, `io/transient_runner.py`, `io/runner.py`, `io/cli.py`), exportação VTK/PVD/HDF5, interface web e benchmarks PSBT/VERA. | Conversão de unidades não-SI e mapeamentos espaciais vivem exclusivamente aqui; códigos GPL (OpenFOAM/OFFBEAT) acoplam somente *out-of-process* via preCICE. |
 
 ---
 
@@ -72,12 +72,10 @@ flowchart TD
   3. **Full-Core Pino-a-Pino** (`360°` ou `1/4`, preset Westinghouse 17×17 BEAVRS/VERA + construtor genérico 2D) com PCG matrix-free paralelo (`prange`), pré-condicionador de 2 níveis (`Line-TDMA` axial + espaço grosso agregado) e opção `pyamg` (MIT).
 - Inclui `LowerNozzleSpec` e `UpperNozzleSpec` (bocal inferior/superior, bloqueios locais parciais ou totais na entrada e saída por elemento ou subcanal, e efeito da posição da aranha / RCCA na perda de carga superior), pleno inferior `uniform_pressure`, generalização SoA de `fuel.py`/`grids.py`, VTK 3D binário multi-escala e mapa 2D com drill-down na GUI web.
 
-### Onda 4 — Transiente & Adaptadores Multifísicos (`coupling/`)
-- Extensão transiente `SubchannelSession.solve(dt > 0)` com termos de acumulação em massa, energia e capacitância térmica radial na vareta.
-- `MeshMapper` conservativo (erro relativo de potência `< 1e-12`) + adaptadores isolados:
-  - `coupling/openmc_adapter.py`: tallies de potência ↔ `t_fuel_doppler` (Rowlands) e `rho_cool`/`t_cool` com relaxação de Picard/Robbins-Monro.
-  - `coupling/precice_adapter.py`: OpenFOAM e termo-estrutural (OFFBEAT/FEniCSx) *out-of-process*; exporta `t_clad_outer`, `pressure`, `htc` e recebe deformações para atualizar `SubchannelGeometry`.
-  - `coupling/fmi_adapter.py`: empacotamento FMU Co-Simulation (FMI 2.0/3.0) para códigos de sistema (RELAP5/TRACE/OpenModelica).
+### Onda 4 — Transiente Pré-CHF (`v0.4.0`), Acoplamento Multifísico (`v0.5.0`) e Pós-CHF/Reversão (`v0.6.0`)
+- **`v0.4.0` (Transiente Pré-CHF + Cinética 0D + Decaimento):** `SubchannelSession.solve(dt > 0)` em Backward Euler implícito com condução radial transiente acoplada (vareta PWR e tubo aquecedor PSBT), cinética pontual 0D (6 grupos) e calor de decaimento dinâmico (ANSI/ANS-5.1 + actinídeos), checkpoints/rollback (`SessionCheckpoint`), `TransientRunner`, `.pvd`/`.vtu` decimados, GUI transiente e validação dinâmica PSBT (`7T`, `11T`, `12T`).
+- **`v0.5.0` (Adaptadores Multifísicos `coupling/`):** `MeshMapper` conservativo (`< 1e-12`), `SubchannelGeometry` 2D opcional para deformação axial, `pressure_out` vetorial, `coupling/openmc_adapter.py` (`openmc.lib` + *subprocess*), `coupling/precice_adapter.py` (OpenFOAM, OFFBEAT/FEniCSx *out-of-process*, 3 participantes) e `coupling/fmi_adapter.py` (FMU Co-Simulation FMI 2.0 via `pythonfmu`).
+- **`v0.6.0` (Pós-CHF, Reversão Axial & `FluidTable2D` v2):** curva completa de ebulição pós-CHF com *rewet*, vapor superaquecido 2D em `FluidTable2D` (`format_version = 2`) e *upwind* bidirecional iterativo para `m_dot < 0`.
 
 ---
 

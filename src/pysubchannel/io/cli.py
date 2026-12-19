@@ -18,6 +18,7 @@ from pathlib import Path
 from pysubchannel import __version__
 from pysubchannel.core.database import (
     AssemblyDatabase,
+    KineticsDatabase,
     MaterialDatabase,
     SpacerGridDatabase,
     load_santos2012_benchmark_data,
@@ -154,14 +155,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_db = sub.add_parser(
         "db",
         aliases=["database"],
-        help="Inspeciona os bancos de dados YAML modulares (materials, grids, assemblies, benchmarks).",
+        help="Inspeciona os bancos de dados YAML modulares (materials, grids, assemblies, kinetics, benchmarks).",
     )
     p_db.add_argument(
         "section",
         nargs="?",
         default="summary",
-        choices=["summary", "materials", "grids", "assemblies", "benchmarks"],
-        help="Banco a inspecionar: `materials`, `grids`, `assemblies`, `benchmarks` ou `summary`.",
+        choices=["summary", "materials", "grids", "assemblies", "kinetics", "benchmarks"],
+        help="Banco a inspecionar: `materials`, `grids`, `assemblies`, `kinetics`, `benchmarks` ou `summary`.",
     )
     p_db.add_argument(
         "name",
@@ -185,13 +186,15 @@ def _format_db_output(section: str, name: str | None, db_file: str | None) -> st
         mdb = MaterialDatabase.default()
         gdb = SpacerGridDatabase.default()
         adb = AssemblyDatabase.default()
+        kdb = KineticsDatabase.default()
         lines.append("=== Bancos de Dados Modulares YAML — PySubchannel ===")
         lines.append(f"  • materials  ({len(mdb.list_names())} materiais, {len(mdb.list_fuel_rod_presets())} presets de vareta)")
         lines.append(f"  • grids      ({len(gdb.list_templates())} templates, {len(gdb.list_banks())} bancos axiais, Tabela A.1 Santos 2012)")
         lines.append(f"  • assemblies ({len(adb.list_names())} arranjos PWR / feixes experimentais)")
+        lines.append(f"  • kinetics   ({len(kdb.list_delayed_presets())} presets PKE, {len(kdb.list_decay_presets())} presets calor de decaimento)")
         lines.append("  • benchmarks (Santos 2012 & Karoutas et al. 1995: perda de carga + LDV SF)")
         lines.append("")
-        lines.append("Use `pysubchannel db materials|grids|assemblies|benchmarks [nome]` para auditar os valores.")
+        lines.append("Use `pysubchannel db materials|grids|assemblies|kinetics|benchmarks [nome]` para auditar os valores.")
         return "\n".join(lines)
 
     if section == "materials":
@@ -269,6 +272,52 @@ def _format_db_output(section: str, name: str | None, db_file: str | None) -> st
                 f"  • {aname:<22} {a.n_rods:2d}x{a.n_rods:<2d} P={a.pitch * 1e3:5.2f} mm "
                 f"d={a.rod_diameter * 1e3:5.2f} mm H={a.height:5.3f} m — {a.description}"
             )
+        return "\n".join(lines)
+
+    if section == "kinetics":
+        kdb = KineticsDatabase.load(db_file)
+        if name is not None:
+            if name in kdb.list_delayed_presets():
+                dp = kdb.get_delayed_preset(name)
+                lines.append(f"=== Cinética Pontual (Nêutrons Atrasados): {dp.name} ===")
+                lines.append(f"  Nome      : {dp.display_name}")
+                lines.append(f"  beta_eff  : {dp.beta_total:.6f} ({dp.beta_total * 1e5:.1f} pcm)")
+                lines.append(f"  Lambda    : {dp.lambda_gen:.3e} s")
+                lines.append(f"  Grupos    : {len(dp.beta_i)}")
+                for i, (b, lam) in enumerate(zip(dp.beta_i, dp.lambda_i, strict=True), start=1):
+                    lines.append(f"    g{i}: beta={b:.6e}, lambda={lam:.5f} 1/s")
+                lines.append(f"  Fonte     : {dp.citation}")
+                return "\n".join(lines)
+            dh = kdb.get_decay_preset(name)
+            lines.append(f"=== Calor de Decaimento: {dh.name} ===")
+            lines.append(f"  Nome      : {dh.display_name}")
+            lines.append(f"  Grupos    : {len(dh.lambda_s_inv)} | Q_fiss={dh.q_fission_mev:.1f} MeV")
+            lines.append(f"  Fonte     : {dh.citation}")
+            return "\n".join(lines)
+        lines.append("=== Banco de Cinética 0D e Calor de Decaimento (`kinetics.yaml`) ===")
+        lines.append("Presets de nêutrons atrasados (6 grupos):")
+        for kname in kdb.list_delayed_presets():
+            dp = kdb.get_delayed_preset(kname)
+            lines.append(
+                f"  • {kname:<24} beta_eff={dp.beta_total * 1e5:5.1f} pcm  Lambda={dp.lambda_gen:.2e} s — {dp.display_name}"
+            )
+        lines.append("")
+        lines.append("Presets de calor de decaimento:")
+        for dname in kdb.list_decay_presets():
+            dh = kdb.get_decay_preset(dname)
+            lines.append(
+                f"  • {dname:<28} ({len(dh.lambda_s_inv):2d} grupos) — {dh.display_name}"
+            )
+        lines.append("")
+        lines.append("Actinídeos (captura U-238):")
+        act = kdb.actinides
+        lines.append(
+            f"  • U-239  : lambda={act.lambda_u239:.3e} 1/s, E={act.energy_u239_mev:.3f} MeV"
+        )
+        lines.append(
+            f"  • Np-239 : lambda={act.lambda_np239:.3e} 1/s, E={act.energy_np239_mev:.3f} MeV "
+            f"(R padrão = {act.default_capture_ratio:.2f})"
+        )
         return "\n".join(lines)
 
     bench = load_santos2012_benchmark_data(db_file)

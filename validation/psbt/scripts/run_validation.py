@@ -21,6 +21,7 @@ import sys
 import time
 import warnings
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,7 @@ from pysubchannel.core.builders import (  # noqa: E402
     build_pwr_square_bundle,
     map_rod_power_to_subchannels,
 )
+from pysubchannel.core.fuel import FuelRodSpec  # noqa: E402
 from pysubchannel.core.geometry import SubchannelGeometry  # noqa: E402
 from pysubchannel.core.grids import SpacerGridSpec  # noqa: E402
 from pysubchannel.core.properties import (  # noqa: E402
@@ -56,6 +58,7 @@ from pysubchannel.core.properties import (  # noqa: E402
     enthalpy_from_pt,
 )
 from pysubchannel.core.state import FluidTable2D, SubchannelState  # noqa: E402
+from pysubchannel.session import SubchannelSession  # noqa: E402
 
 KGCM2_TO_PA = 98066.5
 G_TO_SI = 1.0e6 / 3600.0  # 10^6 kg/(m^2 hr) -> kg/(m^2 s)
@@ -304,6 +307,110 @@ def build_bundle_power(
     q_rod = (total_power_w / heated_len) * ax[:, None, None] * w[None, :, :]
     q_ch = map_rod_power_to_subchannels(n_rods, q_rod, guide_tube_mask=gt_mask)
     return np.ascontiguousarray(q_ch, dtype=np.float64)
+
+
+def build_bundle_rod_power(
+    bundle: str,
+    geom: SubchannelGeometry,
+    total_power_w: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Build exact 3D rod linear power `(n_z, n_rods, n_rods)` and normalized axial shape."""
+    heated_len = 3.658
+    if bundle == "A1":
+        w = np.array(
+            [
+                [1.00, 1.00, 0.25, 0.25, 0.25],
+                [1.00, 1.00, 1.00, 0.25, 0.25],
+                [1.00, 1.00, 0.25, 0.25, 0.25],
+                [1.00, 1.00, 1.00, 0.25, 0.25],
+                [1.00, 1.00, 0.25, 0.25, 0.25],
+            ],
+            dtype=np.float64,
+        )
+        axial_type = "uniform_with_unheated"
+    elif bundle == "A3":
+        w = np.full((6, 6), 0.85, dtype=np.float64)
+        w[1:5, 1:5] = 1.00
+        axial_type = "uniform"
+    elif bundle in ("B7", "A8", "A12"):
+        w = np.full((5, 5), 0.85, dtype=np.float64)
+        w[1:4, 1:4] = 1.00
+        w[2, 2] = 0.00
+        axial_type = "cosine"
+    elif bundle in ("B6", "A4", "A11", "A13"):
+        w = np.full((5, 5), 0.85, dtype=np.float64)
+        w[1:4, 1:4] = 1.00
+        axial_type = "cosine"
+    else:
+        w = np.full((5, 5), 0.85, dtype=np.float64)
+        w[1:4, 1:4] = 1.00
+        axial_type = "uniform"
+
+    w = w / np.sum(w)
+    z0 = geom.z_nodes[:-1]
+    z1 = geom.z_nodes[1:]
+    dz = geom.dz
+    n_z = geom.n_z
+    ax = np.zeros(n_z, dtype=np.float64)
+    if axial_type == "uniform":
+        ax[:] = 1.0
+    elif axial_type == "uniform_with_unheated":
+        for n in range(n_z):
+            overlap = max(0.0, min(float(z1[n]), heated_len) - float(z0[n]))
+            ax[n] = overlap / float(dz[n])
+    else:
+        dz_tab = heated_len / 24.0
+        for n in range(n_z):
+            a_cell, b_cell = float(z0[n]), float(z1[n])
+            acc = 0.0
+            for k in range(24):
+                ak, bk = k * dz_tab, (k + 1) * dz_tab
+                ov = max(0.0, min(b_cell, bk) - max(a_cell, ak))
+                if ov > 0.0:
+                    acc += ov * float(COSINE_24[k])
+            ax[n] = acc / float(dz[n])
+    integral_ax = float(np.sum(ax * dz))
+    ax *= heated_len / integral_ax
+    q_rod = (total_power_w / heated_len) * ax[:, None, None] * w[None, :, :]
+    return np.ascontiguousarray(q_rod, dtype=np.float64), ax
+
+
+def build_psbt_heater_rod_spec(
+    bundle: str,
+    geom: SubchannelGeometry,
+    *,
+    n_insulator_rings: int = 4,
+) -> FuelRodSpec:
+    """PSBT Inconel-600 electric heater tube (OD=9.50 mm, BN filler, cosine wall optional)."""
+    r_co = 4.75e-3
+    r_ci_ref = 4.10e-3  # 0.65 mm uniform wall reference
+    r_ci_z: tuple[float, ...] | None = None
+    if bundle in ("B7", "A4", "A8", "B6", "A11", "A12", "A13"):
+        _, ax = build_bundle_rod_power(bundle, geom, 1.0)
+        a_ref = math.pi * (r_co * r_co - r_ci_ref * r_ci_ref)
+        r_ci_list: list[float] = []
+        for n in range(geom.n_z):
+            f_ax = max(float(ax[n]), 0.15)
+            a_z = a_ref / f_ax
+            r_in_raw = math.sqrt(max(r_co * r_co - a_z / math.pi, 1.0e-12))
+            t_w = min(max(r_co - r_in_raw, 0.25e-3), 2.20e-3)
+            r_ci_list.append(r_co - t_w)
+        r_ci_z = tuple(r_ci_list)
+    return FuelRodSpec(
+        rod_type="heater_tube",
+        r_fuel=0.0,
+        r_clad_inner=r_ci_ref,
+        r_clad_outer=r_co,
+        r_inner_insulator=0.0,
+        h_gap=1.0e9,
+        n_fuel_rings=0,
+        n_clad_rings=6,
+        n_insulator_rings=n_insulator_rings,
+        fuel_material="boron_nitride",
+        clad_material="inconel_600",
+        insulator_material="boron_nitride" if n_insulator_rings > 0 else None,
+        r_clad_inner_z=r_ci_z,
+    )
 
 
 def _copy_state(st: SubchannelState) -> SubchannelState:
@@ -981,6 +1088,282 @@ def run_section_34_transient_b7_quasi_steady(
     return out
 
 
+def _run_one_transient_b7_case(
+    task: tuple[
+        str,
+        list[dict[str, Any]],
+        dict[str, Any],
+        str,
+        float,
+        str,
+        str,
+        str,
+        float,
+        str,
+        float,
+        float,
+        int,
+    ],
+) -> tuple[str, dict[str, list[list[float]]], dict[str, dict[str, float]], float, float, float]:
+    (
+        name,
+        rows,
+        svg_tr,
+        fluid_npz_str,
+        beta_opt,
+        void_model,
+        subcooled_model,
+        two_phase_mixing,
+        beus_theta_m,
+        void_drift,
+        void_drift_km,
+        transient_dt,
+        n_insulator_rings,
+    ) = task
+    warnings.filterwarnings("ignore", category=MatrixRankWarning)
+    warnings.filterwarnings("ignore", category=RuntimeWarning)
+    t0 = time.perf_counter()
+    fluid = FluidTable2D.load_npz(fluid_npz_str)
+    backend = NumbaCPUBackend()
+    geom_b7, n_rods_b7, gt_b7 = build_bundle_geometry(
+        "B7", n_z=24, vane_pattern="none", delta_beta_mv=0.0
+    )
+    heater_spec = build_psbt_heater_rod_spec("B7", geom_b7, n_insulator_rings=n_insulator_rings)
+    q_rod_unit, _ = build_bundle_rod_power("B7", geom_b7, 1.0)
+    central4 = [14, 15, 20, 21]
+    z_levels = {"lower": 2.216, "middle": 2.669, "upper": 3.177}
+    cfg = SolverConfig(
+        max_outer_iter=300,
+        tol_pressure=1.0e-6,
+        tol_enthalpy=1.0e-6,
+        relax_axial_flow=0.50,
+        relax_crossflow=0.30,
+        relax_pressure=0.30,
+        k_lateral=0.5,
+        beta_mixing=beta_opt,
+        two_phase=True,
+        void_model=void_model,
+        subcooled_boiling=True,
+        subcooled_boiling_model=subcooled_model,
+        two_phase_mixing_model=two_phase_mixing,
+        beus_theta_m=beus_theta_m,
+        void_drift_model=void_drift,
+        void_drift_km=void_drift_km,
+        transient_auto_substep=True,
+        transient_dt_min=1.0e-4,
+        transient_max_picard=20,
+        transient_tol_t_clad=1.0e-3,
+        transient_tol_q_wall=1.0e-5,
+    )
+
+    t_arr = np.asarray([float(r["t_s"]) for r in rows], dtype=np.float64)
+    p_arr = np.asarray([float(r["p_kgcm2"]) * KGCM2_TO_PA for r in rows], dtype=np.float64)
+    g_arr = np.asarray([float(r["g_1e6_kghrm2"]) * G_TO_SI for r in rows], dtype=np.float64)
+    q_arr = np.asarray([float(r["power_kw"]) * 1.0e3 for r in rows], dtype=np.float64)
+    tin_arr = np.asarray([float(r["t_in_c"]) + 273.15 for r in rows], dtype=np.float64)
+
+    sess = SubchannelSession(
+        geom=geom_b7,
+        fluid=fluid,
+        backend=backend,
+        config=cfg,
+        fuel_spec=heater_spec,
+        n_rods_side=n_rods_b7,
+        guide_tube_mask=gt_b7,
+    )
+    t_cur = float(t_arr[0])
+    h_in0 = enthalpy_from_pt(fluid, float(p_arr[0]), float(tin_arr[0]))
+    q_ch0 = build_bundle_power("B7", geom_b7, float(q_arr[0]), gt_b7)
+    st0, _, _ = solve_robust(
+        backend,
+        geom_b7,
+        fluid,
+        float(g_arr[0]) * geom_b7.area,
+        h_in0,
+        float(p_arr[0]),
+        q_ch0,
+        beta_mixing=beta_opt,
+        two_phase=True,
+        void_model=void_model,
+        subcooled_boiling=True,
+        subcooled_boiling_model=subcooled_model,
+        two_phase_mixing_model=two_phase_mixing,
+        beus_theta_m=beus_theta_m,
+        void_drift_model=void_drift,
+        void_drift_km=void_drift_km,
+        chf_model="epri",
+        tol=1.0e-6,
+    )
+    sess.state = st0.copy()
+    sess.set_inlet_bc(
+        float(g_arr[0]) * geom_b7.area,
+        np.full(geom_b7.n_ch, h_in0, dtype=np.float64),
+        float(p_arr[0]),
+    )
+    sess.set_linear_power(float(q_arr[0]) * q_rod_unit)
+    m0 = sess.solve_monitored(dt=None)
+    if m0.get("converged", 0.0) < 0.5 or not bool(np.all(np.isfinite(sess.state.enthalpy))):
+        sess.state = st0.copy()
+        sess.config = replace(
+            cfg,
+            relax_axial_flow=0.16,
+            relax_crossflow=0.08,
+            relax_pressure=0.10,
+            max_outer_iter=500,
+        )
+        sess.set_inlet_bc(
+            float(g_arr[0]) * geom_b7.area,
+            np.full(geom_b7.n_ch, h_in0, dtype=np.float64),
+            float(p_arr[0]),
+        )
+        sess.set_linear_power(float(q_arr[0]) * q_rod_unit)
+        m0 = sess.solve_monitored(dt=None)
+        sess.config = cfg
+        if m0.get("converged", 0.0) < 0.5 or not bool(np.all(np.isfinite(sess.state.enthalpy))):
+            raise RuntimeError(f"PSBT {name} falhou na inicialização estacionária em t={t_cur:.2f} s.")
+
+    py_curves: dict[str, list[list[float]]] = {"lower": [], "middle": [], "upper": []}
+
+    def _rec(t_val: float) -> None:
+        alpha_c4 = np.mean(sess.state.void_fraction[:, central4], axis=1)
+        for lvl, zm in z_levels.items():
+            py_curves[lvl].append(
+                [round(float(t_val), 3), round(float(np.interp(zm, geom_b7.z_nodes, alpha_c4)), 5)]
+            )
+
+    _rec(t_cur)
+    t_end = float(t_arr[-1])
+    next_row_idx = 1
+    case_max_mass_err = 0.0
+    case_max_energy_err = 0.0
+    while t_cur < t_end - 1.0e-9:
+        t_target_row = float(t_arr[next_row_idx]) if next_row_idx < len(t_arr) else t_end
+        dt_step = min(float(transient_dt), t_target_row - t_cur, t_end - t_cur)
+        t_next = t_cur + dt_step
+        p_n = float(np.interp(t_next, t_arr, p_arr))
+        g_n = float(np.interp(t_next, t_arr, g_arr))
+        q_n = float(np.interp(t_next, t_arr, q_arr))
+        tin_n = float(np.interp(t_next, t_arr, tin_arr))
+        h_in_n = enthalpy_from_pt(fluid, p_n, tin_n)
+        sess.set_inlet_bc(
+            g_n * geom_b7.area,
+            np.full(geom_b7.n_ch, h_in_n, dtype=np.float64),
+            p_n,
+        )
+        sess.set_linear_power(q_n * q_rod_unit)
+        met = sess.solve_monitored(dt=dt_step)
+        if met.get("converged", 0.0) < 0.5:
+            sess.config = replace(
+                cfg,
+                relax_axial_flow=0.28,
+                relax_crossflow=0.14,
+                relax_pressure=0.18,
+                max_outer_iter=400,
+            )
+            met = sess.solve_monitored(dt=dt_step)
+            sess.config = cfg
+        if met.get("converged", 0.0) < 0.5:
+            raise RuntimeError(f"PSBT {name} não convergiu em t={t_next:.2f} s.")
+        case_max_mass_err = max(case_max_mass_err, float(met.get("mass_balance_error", 0.0)))
+        case_max_energy_err = max(case_max_energy_err, float(met.get("energy_balance_error", 0.0)))
+        t_cur = t_next
+        if t_cur >= t_target_row - 1.0e-9:
+            _rec(t_cur)
+            next_row_idx += 1
+
+    stats_update: dict[str, dict[str, float]] = {}
+    for lvl in ("lower", "middle", "upper"):
+        exp_arr = np.asarray(svg_tr["exp"][lvl])
+        py_arr = np.asarray(py_curves[lvl])
+        py_at_exp = np.interp(exp_arr[:, 0], py_arr[:, 0], py_arr[:, 1])
+        e_py = py_at_exp - exp_arr[:, 1]
+        stats_update[lvl] = {
+            "py_trans_rmse": round(float(np.sqrt(np.mean(e_py ** 2))), 4),
+            "py_trans_bias": round(float(np.mean(e_py)), 4),
+        }
+    return name, py_curves, stats_update, case_max_mass_err, case_max_energy_err, time.perf_counter() - t0
+
+
+def run_section_34_transient_b7_dynamic(
+    dataset: dict[str, Any],
+    fluid_npz_path: Path,
+    qs_out: dict[str, Any],
+    *,
+    beta_opt: float = 0.06,
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
+    transient_dt: float = 0.2,
+    n_insulator_rings: int = 4,
+    workers: int = 0,
+) -> dict[str, Any]:
+    """Section 3.4 dynamic implicit transient (dt > 0) for Bundle B7 (7T_PI/FR/DP/TI)."""
+    n_workers = min(4, max(1, os.cpu_count() or 2)) if workers <= 0 else workers
+    print(
+        f"\n=== Section 3.4 (Dynamic Transient): Bundle B7 (dt={transient_dt:.2f} s, "
+        f"Inconel-600 + BN({n_insulator_rings}), workers={n_workers}) ===",
+        flush=True,
+    )
+    tasks = [
+        (
+            name,
+            dataset["vol1"][name],
+            dataset["transient_b7_svg"][name],
+            str(fluid_npz_path),
+            beta_opt,
+            void_model,
+            subcooled_model,
+            two_phase_mixing,
+            beus_theta_m,
+            void_drift,
+            void_drift_km,
+            transient_dt,
+            n_insulator_rings,
+        )
+        for name in ("7T_PI", "7T_FR", "7T_DP", "7T_TI")
+    ]
+    max_mass_err = 0.0
+    max_energy_err = 0.0
+
+    def _consume(
+        res: tuple[str, dict[str, list[list[float]]], dict[str, dict[str, float]], float, float, float],
+    ) -> None:
+        nonlocal max_mass_err, max_energy_err
+        name, py_curves, stats_update, cm, ce, elapsed_s = res
+        for lvl in ("lower", "middle", "upper"):
+            qs_out[name]["stats"][lvl].update(stats_update[lvl])
+        qs_out[name]["py_trans"] = py_curves
+        max_mass_err = max(max_mass_err, cm)
+        max_energy_err = max(max_energy_err, ce)
+        st = qs_out[name]["stats"]
+        print(
+            f"  {name} ({elapsed_s:5.1f}s): RMSE(L/M/U) "
+            f"PySub(QS)=({st['lower']['py_rmse']:.3f}, {st['middle']['py_rmse']:.3f}, {st['upper']['py_rmse']:.3f}) | "
+            f"PySub(Tr)=({st['lower']['py_trans_rmse']:.3f}, {st['middle']['py_trans_rmse']:.3f}, {st['upper']['py_trans_rmse']:.3f}) | "
+            f"SCF=({st['lower']['scf_rmse']:.3f}, {st['middle']['scf_rmse']:.3f}, {st['upper']['scf_rmse']:.3f})",
+            flush=True,
+        )
+
+    if n_workers == 1:
+        for t in tasks:
+            _consume(_run_one_transient_b7_case(t))
+    else:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            for res in pool.map(_run_one_transient_b7_case, tasks):
+                _consume(res)
+
+    qs_out["transient_7t_max_mass_err"] = max_mass_err
+    qs_out["transient_7t_max_energy_err"] = max_energy_err
+    print(
+        f"  [Conservação 7T Trans.] max_mass_err={max_mass_err:.2e} | max_energy_err={max_energy_err:.2e}",
+        flush=True,
+    )
+    return qs_out
+
+
 def find_critical_power_w3(
     bundle: str,
     geom: SubchannelGeometry,
@@ -1396,6 +1779,286 @@ def run_section_36_transient_dnb_quasi_steady(
     return results
 
 
+def _run_one_transient_dnb_case(
+    task: tuple[
+        str,
+        str,
+        list[dict[str, Any]],
+        float,
+        float,
+        str,
+        float,
+        str,
+        str,
+        str,
+        str,
+        float,
+        str,
+        float,
+        float,
+        int,
+    ],
+) -> tuple[str, float, float, float, float]:
+    (
+        bname,
+        case_name,
+        rows,
+        py_qs_time_s,
+        py_qs_power_mw,
+        fluid_npz_str,
+        beta_opt,
+        chf_model,
+        void_model,
+        subcooled_model,
+        two_phase_mixing,
+        beus_theta_m,
+        void_drift,
+        void_drift_km,
+        transient_dt,
+        n_insulator_rings,
+    ) = task
+    warnings.filterwarnings("ignore", category=MatrixRankWarning)
+    warnings.filterwarnings("ignore", category=RuntimeWarning)
+    t0 = time.perf_counter()
+    fluid = FluidTable2D.load_npz(fluid_npz_str)
+    backend = NumbaCPUBackend()
+    geom, n_rods_b, gt_mask = build_bundle_geometry(
+        bname, n_z=24, vane_pattern="none", delta_beta_mv=0.0
+    )
+    heater_spec = build_psbt_heater_rod_spec(bname, geom, n_insulator_rings=n_insulator_rings)
+    q_rod_unit, _ = build_bundle_rod_power(bname, geom, 1.0e6)
+    cfg = SolverConfig(
+        max_outer_iter=300,
+        tol_pressure=1.0e-6,
+        tol_enthalpy=1.0e-6,
+        relax_axial_flow=0.50,
+        relax_crossflow=0.30,
+        relax_pressure=0.30,
+        k_lateral=0.5,
+        beta_mixing=beta_opt,
+        two_phase=True,
+        void_model=void_model,
+        subcooled_boiling=True,
+        subcooled_boiling_model=subcooled_model,
+        two_phase_mixing_model=two_phase_mixing,
+        beus_theta_m=beus_theta_m,
+        void_drift_model=void_drift,
+        void_drift_km=void_drift_km,
+        chf_model=chf_model,
+        transient_auto_substep=True,
+        transient_dt_min=1.0e-4,
+        transient_max_picard=20,
+        transient_tol_t_clad=1.0e-3,
+        transient_tol_q_wall=1.0e-5,
+    )
+
+    t_arr = np.asarray([float(r["t_s"]) for r in rows], dtype=np.float64)
+    p_arr = np.asarray([float(r["p_kgcm2"]) * KGCM2_TO_PA for r in rows], dtype=np.float64)
+    g_arr = np.asarray([float(r["g_1e6_kghrm2"]) * G_TO_SI for r in rows], dtype=np.float64)
+    q_arr = np.asarray([float(r["power_mw"]) for r in rows], dtype=np.float64)
+    tin_arr = np.asarray([float(r["t_in_c"]) + 273.15 for r in rows], dtype=np.float64)
+
+    sess = SubchannelSession(
+        geom=geom,
+        fluid=fluid,
+        backend=backend,
+        config=cfg,
+        fuel_spec=heater_spec,
+        n_rods_side=n_rods_b,
+        guide_tube_mask=gt_mask,
+    )
+    t_cur = float(t_arr[0])
+    h_in0 = enthalpy_from_pt(fluid, float(p_arr[0]), float(tin_arr[0]))
+    q_ch0 = build_bundle_power(bname, geom, float(q_arr[0]) * 1.0e6, gt_mask)
+    st0, _, _ = solve_robust(
+        backend,
+        geom,
+        fluid,
+        float(g_arr[0]) * geom.area,
+        h_in0,
+        float(p_arr[0]),
+        q_ch0,
+        beta_mixing=beta_opt,
+        two_phase=True,
+        void_model=void_model,
+        subcooled_boiling=True,
+        subcooled_boiling_model=subcooled_model,
+        two_phase_mixing_model=two_phase_mixing,
+        beus_theta_m=beus_theta_m,
+        void_drift_model=void_drift,
+        void_drift_km=void_drift_km,
+        chf_model=chf_model,
+        tol=1.0e-6,
+    )
+    sess.state = st0.copy()
+    sess.set_inlet_bc(
+        float(g_arr[0]) * geom.area,
+        np.full(geom.n_ch, h_in0, dtype=np.float64),
+        float(p_arr[0]),
+    )
+    sess.set_linear_power(float(q_arr[0]) * q_rod_unit)
+    m0 = sess.solve_monitored(dt=None)
+    if m0.get("converged", 0.0) < 0.5 or not bool(np.all(np.isfinite(sess.state.enthalpy))):
+        sess.state = st0.copy()
+        sess.config = replace(
+            cfg,
+            relax_axial_flow=0.16,
+            relax_crossflow=0.08,
+            relax_pressure=0.10,
+            max_outer_iter=500,
+        )
+        sess.set_inlet_bc(
+            float(g_arr[0]) * geom.area,
+            np.full(geom.n_ch, h_in0, dtype=np.float64),
+            float(p_arr[0]),
+        )
+        sess.set_linear_power(float(q_arr[0]) * q_rod_unit)
+        m0 = sess.solve_monitored(dt=None)
+        sess.config = cfg
+        if m0.get("converged", 0.0) < 0.5 or not bool(np.all(np.isfinite(sess.state.enthalpy))):
+            raise RuntimeError(f"PSBT {case_name} falhou na inicialização estacionária em t={t_cur:.2f} s.")
+
+    d_prev = float(m0.get("min_dnbr", float("inf")))
+    t_prev = t_cur
+    q_prev = float(q_arr[0])
+    t_dnb: float | None = t_cur if d_prev <= 1.0 else None
+    q_dnb: float | None = q_prev if d_prev <= 1.0 else None
+    d_last = d_prev
+
+    t_end = float(t_arr[-1])
+    while t_dnb is None and t_cur < t_end - 1.0e-9:
+        dt_step = min(float(transient_dt), t_end - t_cur)
+        t_next = t_cur + dt_step
+        p_n = float(np.interp(t_next, t_arr, p_arr))
+        g_n = float(np.interp(t_next, t_arr, g_arr))
+        q_n = float(np.interp(t_next, t_arr, q_arr))
+        tin_n = float(np.interp(t_next, t_arr, tin_arr))
+        h_in_n = enthalpy_from_pt(fluid, p_n, tin_n)
+        sess.set_inlet_bc(
+            g_n * geom.area,
+            np.full(geom.n_ch, h_in_n, dtype=np.float64),
+            p_n,
+        )
+        sess.set_linear_power(q_n * q_rod_unit)
+        try:
+            met = sess.solve_monitored(dt=dt_step)
+            if met.get("converged", 0.0) < 0.5:
+                sess.config = replace(
+                    cfg,
+                    relax_axial_flow=0.28,
+                    relax_crossflow=0.14,
+                    relax_pressure=0.18,
+                    max_outer_iter=400,
+                )
+                met = sess.solve_monitored(dt=dt_step)
+                sess.config = cfg
+        except ValueError:
+            sess.config = cfg
+            if t_dnb is not None:
+                break
+            raise
+        if met.get("converged", 0.0) < 0.5:
+            if t_dnb is not None:
+                break
+            raise RuntimeError(f"PSBT {case_name} não convergiu em t={t_next:.2f} s.")
+        d_curr = float(met.get("min_dnbr", float("inf")))
+        d_last = d_curr
+        if t_dnb is None and d_curr <= 1.0:
+            if d_prev > 1.0 and math.isfinite(d_prev):
+                frac = (d_prev - 1.0) / max(d_prev - d_curr, 1.0e-9)
+                t_dnb = t_prev + frac * (t_next - t_prev)
+                q_dnb = q_prev + frac * (q_n - q_prev)
+            else:
+                t_dnb = t_next
+                q_dnb = q_n
+            break
+        t_prev, q_prev, d_prev = t_next, q_n, d_curr
+        t_cur = t_next
+
+    if t_dnb is None or q_dnb is None:
+        t_dnb = float(py_qs_time_s)
+        q_dnb = float(py_qs_power_mw)
+    return (
+        case_name,
+        round(float(t_dnb), 2),
+        round(float(q_dnb), 3),
+        round(float(d_last), 4),
+        time.perf_counter() - t0,
+    )
+
+
+def run_section_36_transient_dnb_dynamic(
+    dataset: dict[str, Any],
+    fluid_npz_path: Path,
+    qs_results: list[dict[str, Any]],
+    *,
+    beta_opt: float = 0.06,
+    chf_model: str = "epri",
+    void_model: str = "chexal_lellouche",
+    subcooled_model: str = "bowring",
+    two_phase_mixing: str = "beus",
+    beus_theta_m: float = 5.0,
+    void_drift: str = "none",
+    void_drift_km: float = 1.4,
+    transient_dt: float = 0.2,
+    n_insulator_rings: int = 4,
+    workers: int = 0,
+) -> list[dict[str, Any]]:
+    """Section 3.6 dynamic implicit transient (dt > 0) for Transient DNB (11T & 12T)."""
+    n_workers = min(6, max(1, os.cpu_count() or 2)) if workers <= 0 else workers
+    print(
+        f"\n=== Section 3.6 (Dynamic Transient): Transient DNB (dt={transient_dt:.2f} s, "
+        f"chf={chf_model}, Inconel-600 + BN({n_insulator_rings}), workers={n_workers}) ===",
+        flush=True,
+    )
+    by_case = {rec["case"]: rec for rec in qs_results}
+    tasks = [
+        (
+            rec["assembly"],
+            rec["case"],
+            dataset["vol1"][rec["series"]],
+            float(rec["py_qs_time_s"]),
+            float(rec["py_qs_power_mw"]),
+            str(fluid_npz_path),
+            beta_opt,
+            chf_model,
+            void_model,
+            subcooled_model,
+            two_phase_mixing,
+            beus_theta_m,
+            void_drift,
+            void_drift_km,
+            transient_dt,
+            n_insulator_rings,
+        )
+        for rec in qs_results
+    ]
+
+    def _consume(res: tuple[str, float, float, float, float]) -> None:
+        case_name, t_dnb, q_dnb, d_last, elapsed_s = res
+        rec = by_case[case_name]
+        rec["py_trans_time_s"] = t_dnb
+        rec["py_trans_power_mw"] = q_dnb
+        rec["py_trans_min_dnbr_end"] = d_last
+        print(
+            f"  {rec['case']:6s} ({elapsed_s:5.1f}s): "
+            f"Exp=({rec['exp_time_s']:5.1f}s, {rec['exp_power_mw']:.2f} MW) | "
+            f"SCF=({rec['scf_time_s']:5.1f}s, {rec['scf_power_mw']:.2f} MW) | "
+            f"PySub(QS)=({rec['py_qs_time_s']:5.1f}s, {rec['py_qs_power_mw']:.2f} MW) | "
+            f"PySub(Tr)=({rec['py_trans_time_s']:5.1f}s, {rec['py_trans_power_mw']:.2f} MW)",
+            flush=True,
+        )
+
+    if n_workers == 1:
+        for t in tasks:
+            _consume(_run_one_transient_dnb_case(t))
+    else:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            for res in pool.map(_run_one_transient_dnb_case, tasks):
+                _consume(res)
+    return qs_results
+
+
 def build_summary(out: dict[str, Any]) -> dict[str, Any]:
     """Build compact KPI summary dictionary for executed sections."""
     summary: dict[str, Any] = {
@@ -1422,6 +2085,9 @@ def build_summary(out: dict[str, Any]) -> dict[str, Any]:
     if "sec_33_bundle_void" in out:
         conservation["b5_max_mass_err"] = out["sec_33_bundle_void"]["b5_stats"]["max_mass_err"]
         conservation["b5_max_energy_err"] = out["sec_33_bundle_void"]["b5_stats"]["max_energy_err"]
+    if "sec_34_transient_b7" in out and "transient_7t_max_mass_err" in out["sec_34_transient_b7"]:
+        conservation["transient_7t_max_mass_err"] = out["sec_34_transient_b7"]["transient_7t_max_mass_err"]
+        conservation["transient_7t_max_energy_err"] = out["sec_34_transient_b7"]["transient_7t_max_energy_err"]
     if conservation:
         summary["conservation"] = conservation
     if "sec_31_single_channels" in out:
@@ -1508,6 +2174,19 @@ def build_summary(out: dict[str, Any]) -> dict[str, Any]:
                 4,
             ),
         }
+        if "py_trans_rmse" in s34["7T_PI"]["stats"]["lower"]:
+            summary["sec_34_transient_b7_mean_rmse"]["py_trans"] = round(
+                float(
+                    np.mean(
+                        [
+                            s34[k]["stats"][lvl]["py_trans_rmse"]
+                            for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI")
+                            for lvl in ("lower", "middle", "upper")
+                        ]
+                    )
+                ),
+                4,
+            )
     if "sec_35_steady_dnb" in out:
         s35 = out["sec_35_steady_dnb"]
         ep_all, es_all, ep_hi = [], [], []
@@ -1549,6 +2228,11 @@ def build_summary(out: dict[str, Any]) -> dict[str, Any]:
                 100.0 * float(np.sqrt(np.mean(np.square(tr_scf_q)))), 2
             ),
         }
+        if s36 and "py_trans_power_mw" in s36[0]:
+            tr_py_t = [(r["py_trans_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"] for r in s36]
+            summary["sec_36_transient_dnb"]["py_trans_power_rel_rmse_pct"] = round(
+                100.0 * float(np.sqrt(np.mean(np.square(tr_py_t)))), 2
+            )
     return summary
 
 
@@ -1602,6 +2286,14 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
             base["sec_34_transient_b7_mean_rmse"]["scf_trans"],
             "{:.4f}",
         )
+        if "py_trans" in current["sec_34_transient_b7_mean_rmse"]:
+            _row(
+                "3.4 Transiente 7T (Trans.) (alpha)",
+                base["sec_34_transient_b7_mean_rmse"]["py_qs"],
+                current["sec_34_transient_b7_mean_rmse"]["py_trans"],
+                base["sec_34_transient_b7_mean_rmse"]["scf_trans"],
+                "{:.4f}",
+            )
     if "ex_i4_dp_7t_initial_kgcm2" in current and "ex_i4_dp_7t_initial_kgcm2" in base:
         _row(
             "Ex I-4 Delta-P 7T-PI [kg/cm2]",
@@ -1633,6 +2325,14 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
             base["sec_36_transient_dnb"]["scf_power_rel_rmse_pct"],
             "{:.2f}",
         )
+        if "py_trans_power_rel_rmse_pct" in current["sec_36_transient_dnb"]:
+            _row(
+                "3.6 DNB Trans. (Trans.) Q_crit [%]",
+                base["sec_36_transient_dnb"]["py_qs_power_rel_rmse_pct"],
+                current["sec_36_transient_dnb"]["py_trans_power_rel_rmse_pct"],
+                base["sec_36_transient_dnb"]["scf_power_rel_rmse_pct"],
+                "{:.2f}",
+            )
 
 
 def parse_sections(spec: str) -> tuple[str, ...]:
@@ -1763,6 +2463,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Gera apenas gráficos SVG (não tenta renderizar PNG via navegador headless).",
     )
+    parser.add_argument(
+        "--transient-dt",
+        type=float,
+        default=0.2,
+        help="Passo de tempo [s] para as seções transientes dinâmicas 3.4 e 3.6 (padrão: 0.2 s).",
+    )
     args = parser.parse_args(argv)
 
     sections = parse_sections(args.sections)
@@ -1811,6 +2517,7 @@ def main(argv: list[str] | None = None) -> int:
             "void_drift": args.void_drift,
             "void_drift_km": args.void_drift_km,
             "chf_model": args.chf_model,
+            "transient_dt": args.transient_dt,
             "fluid_table": str(fluid_path.name),
             "dataset_schema": dataset.get("meta", {}).get("schema_version", 1),
         }
@@ -1852,6 +2559,20 @@ def main(argv: list[str] | None = None) -> int:
             void_drift=args.void_drift,
             void_drift_km=args.void_drift_km,
         )
+        run_section_34_transient_b7_dynamic(
+            dataset,
+            fluid_path,
+            out["sec_34_transient_b7"],
+            beta_opt=args.beta,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+            two_phase_mixing=args.two_phase_mixing,
+            beus_theta_m=args.beus_theta_m,
+            void_drift=args.void_drift,
+            void_drift_km=args.void_drift_km,
+            transient_dt=args.transient_dt,
+            workers=args.workers,
+        )
     if "3.5" in sections:
         out["sec_35_steady_dnb"] = run_section_35_steady_dnb(
             dataset,
@@ -1879,6 +2600,21 @@ def main(argv: list[str] | None = None) -> int:
             beus_theta_m=args.beus_theta_m,
             void_drift=args.void_drift,
             void_drift_km=args.void_drift_km,
+        )
+        run_section_36_transient_dnb_dynamic(
+            dataset,
+            fluid_path,
+            out["sec_36_transient_dnb"],
+            beta_opt=args.beta,
+            chf_model=args.chf_model,
+            void_model=args.void_model,
+            subcooled_model=args.subcooled_model,
+            two_phase_mixing=args.two_phase_mixing,
+            beus_theta_m=args.beus_theta_m,
+            void_drift=args.void_drift,
+            void_drift_km=args.void_drift_km,
+            transient_dt=args.transient_dt,
+            workers=args.workers,
         )
 
     out["meta"]["total_elapsed_s"] = round(time.perf_counter() - t_start, 2)

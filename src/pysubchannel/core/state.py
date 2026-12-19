@@ -210,3 +210,33 @@ class SubchannelState:
             loss_coeff_cum=np.zeros((n_z + 1, n_ch), dtype=np.float64),
             k_grid_eff=np.zeros((n_z, n_ch), dtype=np.float64),
         )
+
+    def copy(self) -> SubchannelState:
+        """Retorna cópia profunda e contígua de todos os campos SoA do estado."""
+        return SubchannelState(
+            pressure=np.ascontiguousarray(self.pressure, dtype=np.float64).copy(),
+            enthalpy=np.ascontiguousarray(self.enthalpy, dtype=np.float64).copy(),
+            mass_flow=np.ascontiguousarray(self.mass_flow, dtype=np.float64).copy(),
+            density=np.ascontiguousarray(self.density, dtype=np.float64).copy(),
+            temperature=np.ascontiguousarray(self.temperature, dtype=np.float64).copy(),
+            quality_eq=np.ascontiguousarray(self.quality_eq, dtype=np.float64).copy(),
+            quality_flow=np.ascontiguousarray(self.quality_flow, dtype=np.float64).copy(),
+            void_fraction=np.ascontiguousarray(self.void_fraction, dtype=np.float64).copy(),
+            cross_flow=np.ascontiguousarray(self.cross_flow, dtype=np.float64).copy(),
+            linear_power=np.ascontiguousarray(self.linear_power, dtype=np.float64).copy(),
+            t_clad_outer=np.ascontiguousarray(self.t_clad_outer, dtype=np.float64).copy(),
+            t_fuel_avg=np.ascontiguousarray(self.t_fuel_avg, dtype=np.float64).copy(),
+            chf=np.ascontiguousarray(self.chf, dtype=np.float64).copy(),
+            dnbr=np.ascontiguousarray(self.dnbr, dtype=np.float64).copy(),
+            f_chf_grid=np.ascontiguousarray(self.f_chf_grid, dtype=np.float64).copy(),
+            f_delta_h=np.ascontiguousarray(self.f_delta_h, dtype=np.float64).copy(),
+            f_q=np.ascontiguousarray(self.f_q, dtype=np.float64).copy(),
+            f_radial=np.ascontiguousarray(self.f_radial, dtype=np.float64).copy(),
+            axial_velocity=np.ascontiguousarray(self.axial_velocity, dtype=np.float64).copy(),
+            pressure_drop_total=np.ascontiguousarray(self.pressure_drop_total, dtype=np.float64).copy(),
+            pressure_drop_local=np.ascontiguousarray(self.pressure_drop_local, dtype=np.float64).copy(),
+            pressure_drop_friction=np.ascontiguousarray(self.pressure_drop_friction, dtype=np.float64).copy(),
+            loss_coeff_local=np.ascontiguousarray(self.loss_coeff_local, dtype=np.float64).copy(),
+            loss_coeff_cum=np.ascontiguousarray(self.loss_coeff_cum, dtype=np.float64).copy(),
+            k_grid_eff=np.ascontiguousarray(self.k_grid_eff, dtype=np.float64).copy(),
+        )

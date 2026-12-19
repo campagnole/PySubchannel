@@ -236,6 +236,74 @@ QUANTITIES: dict[str, QuantitySpec] = {
             }
         ),
     ),
+    "time": QuantitySpec(
+        name="tempo",
+        unit_si="s",
+        display_units=("s", "ms", "min", "h", "d", "yr"),
+        converters=_linear_map(
+            {
+                "s": 1.0,
+                "sec": 1.0,
+                "ms": 1.0e-3,
+                "min": 60.0,
+                "h": 3600.0,
+                "hr": 3600.0,
+                "d": 86400.0,
+                "day": 86400.0,
+                "yr": 3.1536e7,
+                "year": 3.1536e7,
+                "ano": 3.1536e7,
+            }
+        ),
+    ),
+    "inv_time": QuantitySpec(
+        name="taxa / inverso do tempo",
+        unit_si="1/s",
+        display_units=("1/s", "s^-1", "s-1"),
+        converters=_linear_map({"1/s": 1.0, "s^-1": 1.0, "s-1": 1.0, "Hz": 1.0}),
+    ),
+    "reactivity": QuantitySpec(
+        name="reatividade",
+        unit_si="dk/k",
+        display_units=("dk/k", "pcm"),
+        converters=_linear_map(
+            {
+                "dk/k": 1.0,
+                "1": 1.0,
+                "pcm": 1.0e-5,
+                "PCM": 1.0e-5,
+            }
+        ),
+    ),
+    "reactivity_per_temp": QuantitySpec(
+        name="coeficiente de reatividade por temperatura",
+        unit_si="dk/(k·K)",
+        display_units=("dk/k/K", "pcm/K", "pcm/C"),
+        converters=_linear_map(
+            {
+                "dk/k/K": 1.0,
+                "dk/(k*K)": 1.0,
+                "1/K": 1.0,
+                "pcm/K": 1.0e-5,
+                "pcm/C": 1.0e-5,
+                "pcm/°C": 1.0e-5,
+            }
+        ),
+    ),
+    "reactivity_per_density": QuantitySpec(
+        name="coeficiente de reatividade por densidade",
+        unit_si="dk/(k·kg/m³)",
+        display_units=("dk/k/(kg/m^3)", "pcm/(kg/m^3)"),
+        converters=_linear_map(
+            {
+                "dk/k/(kg/m^3)": 1.0,
+                "dk/k/(kg/m3)": 1.0,
+                "m^3/kg": 1.0,
+                "pcm/(kg/m^3)": 1.0e-5,
+                "pcm/(kg/m3)": 1.0e-5,
+            }
+        ),
+    ),
 }
 
 

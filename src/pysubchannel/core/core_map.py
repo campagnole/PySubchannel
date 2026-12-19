@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -628,6 +628,72 @@ class CoreModel:
     type_fuel_specs: tuple[FuelRodSpec | None, ...] = (None,)
     slot_has_axial_blockage: tuple[bool, ...] = ()
     is_heterogeneous: bool = False
+    # Metadados base de bocal superior e aranha RCCA para atualizacao dinamica (v0.4.0)
+    channel_outlet_k_base: NDArray[np.float64] | None = None
+    channel_outlet_eps_base: NDArray[np.float64] | None = None
+    channel_spider_weight: NDArray[np.float64] | None = None
+
+    def with_spider_insertion(
+        self,
+        insertion: float | Mapping[tuple[int, int], float],
+    ) -> SubchannelGeometry:
+        """Recomputa `outlet_k_loss` e `outlet_blocked` para nova insercao da aranha RCCA."""
+        if self.upper_nozzle is None or self.upper_nozzle.spider is None:
+            raise ValueError(
+                "with_spider_insertion requer `upper_nozzle.spider` configurado no CoreModel."
+            )
+        if (
+            self.channel_outlet_k_base is None
+            or self.channel_outlet_eps_base is None
+            or self.channel_spider_weight is None
+        ):
+            raise ValueError("Metadados base de aranha ausentes neste CoreModel.")
+
+        spider = self.upper_nozzle.spider
+        n_ch = self.geometry.n_ch
+        outlet_k = self.geometry.outlet_k_loss.copy()
+        outlet_blk = self.geometry.outlet_blocked.copy()
+
+        ins_map: dict[tuple[int, int], float] | None = None
+        ins_scalar = 0.0
+        if isinstance(insertion, Mapping):
+            ins_map = {(int(k[0]), int(k[1])): float(v) for k, v in insertion.items()}
+        else:
+            ins_scalar = float(insertion)
+
+        slot_ins: list[float] = []
+        for slot in self.assembly_slots:
+            if ins_map is not None:
+                val = ins_map.get((slot.ay, slot.ax), slot.spider_insertion)
+            else:
+                val = ins_scalar
+            slot_ins.append(min(1.0, max(0.0, float(val))))
+
+        for i in range(n_ch):
+            if bool(self.channel_is_bypass[i]):
+                continue
+            s_idx = int(self.channel_assembly_idx[i])
+            sp_factor = 0.0
+            if s_idx >= 0:
+                sp_factor = float(spider_proximity_factor(slot_ins[s_idx], spider.decay_fraction))
+            sp_w = float(self.channel_spider_weight[i])
+            sp_eps = sp_factor * sp_w * spider.blockage_seated
+            sp_k = sp_factor * sp_w * spider.k_seated
+            eps_raw = min(1.0, max(0.0, float(self.channel_outlet_eps_base[i])))
+            eps_tot = min(1.0, eps_raw + sp_eps)
+            if eps_raw >= 1.0 - 1.0e-6 or eps_tot >= 1.0 - 1.0e-6:
+                outlet_blk[i] = 1
+                outlet_k[i] = 0.0
+            else:
+                outlet_blk[i] = 0
+                outlet_k[i] = max(
+                    0.0,
+                    float(self.channel_outlet_k_base[i])
+                    + float(blockage_loss_coefficient(eps_tot))
+                    + sp_k,
+                )
+
+        return replace(self.geometry, outlet_k_loss=outlet_k, outlet_blocked=outlet_blk)
 
     def resolve_rod_fuel_arrays(
         self, default_spec: FuelRodSpec
@@ -718,23 +784,33 @@ class CoreModel:
         has_custom_specs = any(fs is not None for fs in self.type_fuel_specs)
         if not has_custom_specs:
             return (
-                default_spec.resolve_material_bank(),
+                default_spec.resolve_full_material_bank(),
                 np.zeros(n_rods, dtype=np.int32),
                 np.ones(n_rods, dtype=np.int32),
             )
 
         specs_list: list[ThermalConductivitySpec] = []
+        dens_list: list[float] = []
+        cp_list: list[ThermalConductivitySpec] = []
         key_to_id: dict[tuple[object, ...], int] = {}
 
         def _register(fs: FuelRodSpec, is_fuel: bool) -> int:
             db_path = fs.materials_db_path or default_spec.materials_db_path
             if fs.constant_k:
                 k_val = fs.k_fuel_const if is_fuel else fs.k_clad_const
-                key: tuple[object, ...] = ("const", float(k_val))
+                k_key: tuple[object, ...] = ("const", float(k_val))
             else:
                 mat_name = fs.fuel_material if is_fuel else fs.clad_material
                 por = fs.fuel_porosity if is_fuel else None
-                key = ("db", db_path or "", mat_name.strip().lower(), por)
+                k_key = ("db", db_path or "", mat_name.strip().lower(), por)
+            if fs.constant_rho_cp:
+                rho_c = fs.rho_fuel_const if is_fuel else fs.rho_clad_const
+                cp_c = fs.cp_fuel_const if is_fuel else fs.cp_clad_const
+                c_key: tuple[object, ...] = ("const_rc", float(rho_c), float(cp_c))
+            else:
+                mat_name = fs.fuel_material if is_fuel else fs.clad_material
+                c_key = ("db_rc", db_path or "", mat_name.strip().lower())
+            key = k_key + c_key
             if key in key_to_id:
                 return key_to_id[key]
             db = MaterialDatabase.load(db_path)
@@ -745,14 +821,32 @@ class CoreModel:
                     constant_k=fs.constant_k,
                     k_const=fs.k_fuel_const,
                 )
+                if fs.constant_rho_cp:
+                    rho_v = float(fs.rho_fuel_const)
+                    cp_spec = ThermalConductivitySpec(
+                        law="constant", k_const=float(fs.cp_fuel_const)
+                    )
+                else:
+                    rho_v = db.get(fs.fuel_material).density_ref
+                    cp_spec = db.resolve_cp_spec(fs.fuel_material)
             else:
                 tc = db.resolve_conductivity_spec(
                     fs.clad_material,
                     constant_k=fs.constant_k,
                     k_const=fs.k_clad_const,
                 )
+                if fs.constant_rho_cp:
+                    rho_v = float(fs.rho_clad_const)
+                    cp_spec = ThermalConductivitySpec(
+                        law="constant", k_const=float(fs.cp_clad_const)
+                    )
+                else:
+                    rho_v = db.get(fs.clad_material).density_ref
+                    cp_spec = db.resolve_cp_spec(fs.clad_material)
             mid = len(specs_list)
             specs_list.append(tc)
+            dens_list.append(rho_v)
+            cp_list.append(cp_spec)
             key_to_id[key] = mid
             return mid
 
@@ -776,7 +870,7 @@ class CoreModel:
                 if 0 <= t_id < len(type_ids_map):
                     rod_fuel_ids[r], rod_clad_ids[r] = type_ids_map[t_id]
 
-        bank = MaterialDatabase.default().compile_specs(specs_list)
+        bank = MaterialDatabase.default().compile_thermal_specs(specs_list, dens_list, cp_list)
         return bank, rod_fuel_ids, rod_clad_ids
 
     @property
@@ -2757,6 +2851,10 @@ class ReactorCoreBuilder:
             dtype=np.float64,
         )
 
+        ch_out_k_base = np.zeros(n_ch, dtype=np.float64)
+        ch_out_eps_base = np.zeros(n_ch, dtype=np.float64)
+        ch_spider_w = np.zeros(n_ch, dtype=np.float64)
+
         for i, c in enumerate(final_cells):
             area_arr[i] = c.area
             pw_arr[i] = c.wetted_perim
@@ -2773,6 +2871,7 @@ class ReactorCoreBuilder:
 
             if c.is_bypass:
                 outlet_k[i] = un.bypass_k_loss if un is not None else 0.0
+                ch_out_k_base[i] = outlet_k[i]
                 continue
 
             wt_i = ch_type_weights[i, :]
@@ -2780,6 +2879,9 @@ class ReactorCoreBuilder:
             eps_in_base_i = float(np.dot(wt_i, type_eps_in))
             k_out_base_i = float(np.dot(wt_i, type_k_out))
             eps_out_base_i = float(np.dot(wt_i, type_eps_out))
+            ch_out_k_base[i] = k_out_base_i + c.outlet_k_extra
+            ch_out_eps_base[i] = min(1.0, max(0.0, eps_out_base_i + c.outlet_eps))
+            ch_spider_w[i] = c.spider_weight
 
             eps_in_tot = min(1.0, max(0.0, eps_in_base_i + c.inlet_eps))
             if eps_in_tot >= 1.0 - 1.0e-6:
@@ -3140,4 +3242,7 @@ class ReactorCoreBuilder:
             type_fuel_specs=tuple(ct.spec.fuel_spec for ct in compiled_types),
             slot_has_axial_blockage=tuple(slot_has_ax_blk),
             is_heterogeneous=is_heterogeneous,
+            channel_outlet_k_base=ch_out_k_base,
+            channel_outlet_eps_base=ch_out_eps_base,
+            channel_spider_weight=ch_spider_w,
         )

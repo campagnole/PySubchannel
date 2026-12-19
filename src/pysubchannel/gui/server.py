@@ -22,6 +22,7 @@ from pysubchannel.gui.service import (
     get_optimization_variables_catalog,
     get_presets_catalog,
     get_spacer_grid_presets_catalog,
+    get_transient_presets_catalog,
     get_yaml_presets_catalog,
     is_coolprop_available,
     is_pyamg_available,
@@ -122,6 +123,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     "default_heterogeneous_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
                     "guide_tube_arrangements": get_guide_tube_arrangements_catalog(),
                     "spacer_grid_presets": get_spacer_grid_presets_catalog(),
+                    "transient_presets": get_transient_presets_catalog(),
                     "optimization_variables": get_optimization_variables_catalog(),
                 },
             )
@@ -129,6 +131,54 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
 
         if path == "/api/databases":
             self._send_json(HTTPStatus.OK, get_databases_catalog())
+            return
+
+        if path == "/api/transient/presets":
+            self._send_json(HTTPStatus.OK, {"presets": get_transient_presets_catalog()})
+            return
+
+        if path.startswith("/api/transient/frame/"):
+            raw_idx = unquote(path.removeprefix("/api/transient/frame/")).strip()
+            try:
+                idx = int(raw_idx)
+                frame = self.server.service.get_transient_frame(idx)
+                self._send_json(HTTPStatus.OK, frame)
+            except (ValueError, RuntimeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/download-transient/"):
+            raw_name = unquote(path.removeprefix("/api/download-transient/"))
+            allowed_ext = (".csv", ".zip", ".pvd", ".vtu")
+            if (
+                not raw_name
+                or "/" in raw_name
+                or "\\" in raw_name
+                or ".." in raw_name
+                or not raw_name.lower().endswith(allowed_ext)
+            ):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": "Nome de arquivo transiente inválido."}
+                )
+                return
+            out_root = self.server.service.output_dir.resolve()
+            fpath = (out_root / raw_name).resolve()
+            if not fpath.is_file() or fpath.parent != out_root:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND, {"error": "Arquivo transiente não encontrado."}
+                )
+                return
+            ctype = (
+                "text/csv; charset=utf-8"
+                if raw_name.lower().endswith(".csv")
+                else ("application/zip" if raw_name.lower().endswith(".zip") else "application/xml; charset=utf-8")
+            )
+            self._send_bytes(
+                HTTPStatus.OK,
+                fpath.read_bytes(),
+                ctype,
+                extra_headers={"Content-Disposition": f'attachment; filename="{raw_name}"'},
+            )
             return
 
         if path == "/api/yaml/presets":
@@ -402,6 +452,20 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
                     {"error": f"Falha ao exportar VTK: {exc}"},
+                )
+            return
+
+        if path == "/api/export-transient":
+            try:
+                inc_pvd = bool(body_dict.get("include_pvd", True))
+                exported = self.server.service.export_transient_artifacts(include_pvd=inc_pvd)
+                self._send_json(HTTPStatus.OK, exported)
+            except (ValueError, RuntimeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Falha ao exportar artefatos transientes: {exc}"},
                 )
             return
 

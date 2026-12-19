@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import math
 import struct
+from collections.abc import Sequence
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 import numpy as np
 from numpy.typing import NDArray
@@ -498,3 +500,33 @@ def export_core_vtu(
     out_path = Path(filepath)
     _write_vtu_hexahedra(out_path, points, conn, cell_data, binary=binary)
     return out_path
+
+
+def export_pvd_collection(
+    entries: Sequence[tuple[float, str | Path]],
+    out_path: str | Path,
+) -> Path:
+    """Exporta um índice temporal ParaView `.pvd` referenciando arquivos `.vtu` decimados."""
+    target = Path(out_path)
+    if target.suffix.lower() != ".pvd":
+        target = target.with_suffix(".pvd")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    base_dir = target.parent.resolve()
+
+    lines = [
+        '<?xml version="1.0"?>',
+        '<VTKFile type="Collection" version="0.1" byte_order="LittleEndian">',
+        "  <Collection>",
+    ]
+    for t_val, vtu_path in entries:
+        vp = Path(vtu_path)
+        try:
+            rel = vp.resolve().relative_to(base_dir).as_posix()
+        except ValueError:
+            rel = vp.as_posix()
+        lines.append(
+            f'    <DataSet timestep="{float(t_val):.8g}" group="" part="0" file={quoteattr(rel)}/>'
+        )
+    lines.extend(["  </Collection>", "</VTKFile>", ""])
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return target

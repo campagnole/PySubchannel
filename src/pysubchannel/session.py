@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import json
+import math
+import os
 import threading
-from collections.abc import Callable
+import uuid
+import warnings
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -18,20 +25,284 @@ from pysubchannel.core.core_map import CoreModel
 from pysubchannel.core.fuel import (
     FuelRodSpec,
     FuelRodState,
+    compute_rod_stored_energy_j,
     solve_bundle_fuel_rods,
+    solve_bundle_fuel_rods_transient,
     solve_core_fuel_rods,
+    solve_core_fuel_rods_transient,
 )
 from pysubchannel.core.geometry import SubchannelGeometry
+from pysubchannel.core.kinetics import (
+    KineticsSpec,
+    KineticsState,
+    advance_kinetics,
+    initialize_kinetics_state,
+)
 from pysubchannel.core.state import FluidTable2D, SubchannelState
+
+_CHECKPOINT_FORMAT_VERSION = 1
+
+_STATE_ARRAY_FIELDS: tuple[str, ...] = (
+    "pressure",
+    "enthalpy",
+    "mass_flow",
+    "density",
+    "temperature",
+    "quality_eq",
+    "quality_flow",
+    "void_fraction",
+    "cross_flow",
+    "linear_power",
+    "t_clad_outer",
+    "t_fuel_avg",
+    "chf",
+    "dnbr",
+    "f_chf_grid",
+    "f_delta_h",
+    "f_q",
+    "f_radial",
+    "axial_velocity",
+    "pressure_drop_total",
+    "pressure_drop_local",
+    "pressure_drop_friction",
+    "loss_coeff_local",
+    "loss_coeff_cum",
+    "k_grid_eff",
+)
+
+
+@dataclass(frozen=True)
+class SessionCheckpoint:
+    """Snapshot imutável do estado completo da `SubchannelSession` para rollback/restart/FMI."""
+
+    n_z: int
+    n_ch: int
+    n_gap: int
+    time: float
+    initialized: bool
+    state: SubchannelState
+    fuel_state: FuelRodState | None
+    kinetics_state: KineticsState | None
+    q_rod: NDArray[np.float64] | None
+    q_ch_gen: NDArray[np.float64]
+    q_gamma: NDArray[np.float64]
+    q_rod_ref: NDArray[np.float64] | None
+    q_ch_ref: NDArray[np.float64] | None
+    q_gamma_ref: NDArray[np.float64] | None
+    outlet_k_loss: NDArray[np.float64]
+    outlet_blocked: NDArray[np.int8]
+    rho_ext: float
+    fission_power_factor: float
+    last_metrics: dict[str, float]
+
+    def save_npz(self, path: str | Path, *, compressed: bool = True) -> Path:
+        """Serializa o checkpoint em `.npz` (`allow_pickle=False`) com escrita atômica."""
+        target = Path(path)
+        if target.suffix.lower() != ".npz":
+            target = target.with_suffix(".npz")
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        meta = {
+            "format_version": _CHECKPOINT_FORMAT_VERSION,
+            "n_z": int(self.n_z),
+            "n_ch": int(self.n_ch),
+            "n_gap": int(self.n_gap),
+            "time": float(self.time),
+            "initialized": bool(self.initialized),
+            "rho_ext": float(self.rho_ext),
+            "fission_power_factor": float(self.fission_power_factor),
+            "has_fuel": self.fuel_state is not None,
+            "has_kinetics": self.kinetics_state is not None,
+            "last_metrics": {k: float(v) for k, v in self.last_metrics.items() if np.isfinite(v)},
+        }
+        payload: dict[str, np.ndarray] = {
+            "meta_json": np.array(json.dumps(meta), dtype="U"),
+            "q_ch_gen": np.ascontiguousarray(self.q_ch_gen, dtype=np.float64),
+            "q_gamma": np.ascontiguousarray(self.q_gamma, dtype=np.float64),
+            "outlet_k_loss": np.ascontiguousarray(self.outlet_k_loss, dtype=np.float64),
+            "outlet_blocked": np.ascontiguousarray(self.outlet_blocked, dtype=np.int8),
+        }
+        for name in _STATE_ARRAY_FIELDS:
+            payload[f"state_{name}"] = np.ascontiguousarray(getattr(self.state, name), dtype=np.float64)
+
+        for opt_name, arr in (
+            ("q_rod", self.q_rod),
+            ("q_rod_ref", self.q_rod_ref),
+            ("q_ch_ref", self.q_ch_ref),
+            ("q_gamma_ref", self.q_gamma_ref),
+        ):
+            if arr is not None:
+                payload[opt_name] = np.ascontiguousarray(arr, dtype=np.float64)
+
+        if self.fuel_state is not None:
+            fs = self.fuel_state
+            for fname in (
+                "t_radial",
+                "t_fuel_centerline",
+                "t_fuel_surface",
+                "t_fuel_avg",
+                "t_fuel_doppler",
+                "t_clad_inner",
+                "t_clad_outer",
+                "htc",
+                "linear_power",
+            ):
+                payload[f"fuel_{fname}"] = np.ascontiguousarray(getattr(fs, fname), dtype=np.float64)
+            if fs.is_guide_tube is not None:
+                payload["fuel_is_guide_tube"] = np.ascontiguousarray(fs.is_guide_tube, dtype=np.bool_)
+            if fs.wall_linear_power is not None:
+                payload["fuel_wall_linear_power"] = np.ascontiguousarray(
+                    fs.wall_linear_power, dtype=np.float64
+                )
+
+        if self.kinetics_state is not None:
+            ks = self.kinetics_state
+            kmeta = {
+                "n_rel": float(ks.n_rel),
+                "a_u239_w": float(ks.a_u239_w),
+                "a_np239_w": float(ks.a_np239_w),
+                "reactivity_total": float(ks.reactivity_total),
+                "reactivity_ext": float(ks.reactivity_ext),
+                "power_imm_w": float(ks.power_imm_w),
+                "power_decay_w": float(ks.power_decay_w),
+                "power_total_w": float(ks.power_total_w),
+                "power_total_rel": float(ks.power_total_rel),
+                "t_doppler_ref": float(ks.t_doppler_ref),
+                "t_mod_ref": float(ks.t_mod_ref),
+                "rho_mod_ref": float(ks.rho_mod_ref),
+                "p_total_0_w": float(ks.p_total_0_w),
+                "p_imm_0_w": float(ks.p_imm_0_w),
+                "q_prompt_mev": float(ks.q_prompt_mev),
+            }
+            payload["kin_meta_json"] = np.array(json.dumps(kmeta), dtype="U")
+            payload["kin_precursors"] = np.ascontiguousarray(ks.precursors, dtype=np.float64)
+            payload["kin_decay_groups"] = np.ascontiguousarray(
+                ks.decay_power_groups, dtype=np.float64
+            )
+
+        tmp_path = target.with_name(f".{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz")
+        saver = np.savez_compressed if compressed else np.savez
+        with tmp_path.open("wb") as fh:
+            saver(fh, **payload)  # type: ignore[arg-type]
+        try:
+            tmp_path.replace(target)
+        except PermissionError:
+            if target.exists():
+                tmp_path.unlink(missing_ok=True)
+            else:
+                raise
+        return target
+
+    @classmethod
+    def load_npz(cls, path: str | Path) -> SessionCheckpoint:
+        """Carrega um `SessionCheckpoint` a partir de arquivo `.npz` (`allow_pickle=False`)."""
+        src = Path(path)
+        if not src.exists():
+            raise FileNotFoundError(f"Checkpoint não encontrado: {src}")
+        with np.load(src, allow_pickle=False) as data:
+            if "meta_json" not in data:
+                raise ValueError(f"Checkpoint `.npz` inválido (sem meta_json): {src}")
+            meta = json.loads(str(data["meta_json"].item()))
+            ver = int(meta.get("format_version", -1))
+            if ver != _CHECKPOINT_FORMAT_VERSION:
+                raise ValueError(
+                    f"Versão de checkpoint não suportada: {ver} (esperado {_CHECKPOINT_FORMAT_VERSION})."
+                )
+            st_kwargs = {
+                name: np.ascontiguousarray(data[f"state_{name}"], dtype=np.float64)
+                for name in _STATE_ARRAY_FIELDS
+            }
+            state = SubchannelState(**st_kwargs)
+
+            fuel_state: FuelRodState | None = None
+            if bool(meta.get("has_fuel", False)):
+                fuel_state = FuelRodState(
+                    t_radial=np.ascontiguousarray(data["fuel_t_radial"], dtype=np.float64),
+                    t_fuel_centerline=np.ascontiguousarray(
+                        data["fuel_t_fuel_centerline"], dtype=np.float64
+                    ),
+                    t_fuel_surface=np.ascontiguousarray(
+                        data["fuel_t_fuel_surface"], dtype=np.float64
+                    ),
+                    t_fuel_avg=np.ascontiguousarray(data["fuel_t_fuel_avg"], dtype=np.float64),
+                    t_fuel_doppler=np.ascontiguousarray(
+                        data["fuel_t_fuel_doppler"], dtype=np.float64
+                    ),
+                    t_clad_inner=np.ascontiguousarray(data["fuel_t_clad_inner"], dtype=np.float64),
+                    t_clad_outer=np.ascontiguousarray(data["fuel_t_clad_outer"], dtype=np.float64),
+                    htc=np.ascontiguousarray(data["fuel_htc"], dtype=np.float64),
+                    linear_power=np.ascontiguousarray(data["fuel_linear_power"], dtype=np.float64),
+                    is_guide_tube=(
+                        np.ascontiguousarray(data["fuel_is_guide_tube"], dtype=np.bool_)
+                        if "fuel_is_guide_tube" in data
+                        else None
+                    ),
+                    wall_linear_power=(
+                        np.ascontiguousarray(data["fuel_wall_linear_power"], dtype=np.float64)
+                        if "fuel_wall_linear_power" in data
+                        else None
+                    ),
+                )
+
+            kinetics_state: KineticsState | None = None
+            if bool(meta.get("has_kinetics", False)) and "kin_meta_json" in data:
+                km = json.loads(str(data["kin_meta_json"].item()))
+                kinetics_state = KineticsState(
+                    n_rel=float(km["n_rel"]),
+                    precursors=np.ascontiguousarray(data["kin_precursors"], dtype=np.float64),
+                    decay_power_groups=np.ascontiguousarray(
+                        data["kin_decay_groups"], dtype=np.float64
+                    ),
+                    a_u239_w=float(km["a_u239_w"]),
+                    a_np239_w=float(km["a_np239_w"]),
+                    reactivity_total=float(km["reactivity_total"]),
+                    reactivity_ext=float(km["reactivity_ext"]),
+                    power_imm_w=float(km["power_imm_w"]),
+                    power_decay_w=float(km["power_decay_w"]),
+                    power_total_w=float(km["power_total_w"]),
+                    power_total_rel=float(km["power_total_rel"]),
+                    t_doppler_ref=float(km["t_doppler_ref"]),
+                    t_mod_ref=float(km["t_mod_ref"]),
+                    rho_mod_ref=float(km["rho_mod_ref"]),
+                    p_total_0_w=float(km["p_total_0_w"]),
+                    p_imm_0_w=float(km["p_imm_0_w"]),
+                    q_prompt_mev=float(km["q_prompt_mev"]),
+                )
+
+            def _opt_f64(key: str) -> NDArray[np.float64] | None:
+                return (
+                    np.ascontiguousarray(data[key], dtype=np.float64) if key in data else None
+                )
+
+            return cls(
+                n_z=int(meta["n_z"]),
+                n_ch=int(meta["n_ch"]),
+                n_gap=int(meta["n_gap"]),
+                time=float(meta["time"]),
+                initialized=bool(meta["initialized"]),
+                state=state,
+                fuel_state=fuel_state,
+                kinetics_state=kinetics_state,
+                q_rod=_opt_f64("q_rod"),
+                q_ch_gen=np.ascontiguousarray(data["q_ch_gen"], dtype=np.float64),
+                q_gamma=np.ascontiguousarray(data["q_gamma"], dtype=np.float64),
+                q_rod_ref=_opt_f64("q_rod_ref"),
+                q_ch_ref=_opt_f64("q_ch_ref"),
+                q_gamma_ref=_opt_f64("q_gamma_ref"),
+                outlet_k_loss=np.ascontiguousarray(data["outlet_k_loss"], dtype=np.float64),
+                outlet_blocked=np.ascontiguousarray(data["outlet_blocked"], dtype=np.int8),
+                rho_ext=float(meta.get("rho_ext", 0.0)),
+                fission_power_factor=float(meta.get("fission_power_factor", 1.0)),
+                last_metrics={k: float(v) for k, v in meta.get("last_metrics", {}).items()},
+            )
 
 
 class SubchannelSession:
     """Sessão de execução que implementa o contrato `CouplableThermalHydraulics`.
 
     Encapsula geometria SoA, estado termohidráulico, tabela de propriedades,
-    backend numérico e (opcionalmente) o solver radial 1D de varetas combustíveis,
-    expondo uma interface limpa em SI para acoplamento multifísico (OpenMC,
-    preCICE/OpenFOAM/OFFBEAT, FMI) e drivers de otimização (Dakota).
+    backend numérico, solver radial 1D de varetas (estacionário e transiente) e,
+    opcionalmente, cinética pontual 0D e calor de decaimento ANSI/ANS-5.1.
     """
 
     def __init__(
@@ -45,6 +316,7 @@ class SubchannelSession:
         n_rods_side: int | None = None,
         guide_tube_mask: NDArray[np.bool_] | None = None,
         core_model: CoreModel | None = None,
+        kinetics_spec: KineticsSpec | None = None,
     ) -> None:
         self.geom = geom
         self.fluid = fluid
@@ -53,6 +325,7 @@ class SubchannelSession:
         self.fuel_spec = fuel_spec
         self.n_rods_side = n_rods_side
         self.core_model = core_model
+        self.kinetics_spec = kinetics_spec
 
         if guide_tube_mask is not None:
             if n_rods_side is None:
@@ -65,8 +338,19 @@ class SubchannelSession:
 
         self.state = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
         self.fuel_state: FuelRodState | None = None
+        self.kinetics_state: KineticsState | None = None
+        self.time: float = 0.0
         self.last_metrics: dict[str, float] = {}
+        self.last_failure_reason: str = ""
+        self._initialized: bool = False
         self._q_rod: NDArray[np.float64] | None = None
+        self._q_ch_gen: NDArray[np.float64] = np.zeros((geom.n_z, geom.n_ch), dtype=np.float64)
+        self._q_gamma: NDArray[np.float64] = np.zeros((geom.n_z, geom.n_ch), dtype=np.float64)
+        self._q_rod_ref: NDArray[np.float64] | None = None
+        self._q_ch_ref: NDArray[np.float64] | None = None
+        self._q_gamma_ref: NDArray[np.float64] | None = None
+        self._rho_ext: float = 0.0
+        self._fission_power_factor: float = 1.0
 
     @classmethod
     def from_assembly(
@@ -77,6 +361,7 @@ class SubchannelSession:
         backend: SolverBackend | None = None,
         config: SolverConfig | None = None,
         fuel_spec: FuelRodSpec | None = None,
+        kinetics_spec: KineticsSpec | None = None,
     ) -> SubchannelSession:
         """Constrói uma sessão a partir de um `PWRAssembly` de alto nível."""
         geom = assembly.build_geometry()
@@ -88,6 +373,7 @@ class SubchannelSession:
             fuel_spec=fuel_spec,
             n_rods_side=assembly.n_rods,
             guide_tube_mask=assembly.guide_tube_mask(),
+            kinetics_spec=kinetics_spec,
         )
 
     @classmethod
@@ -99,6 +385,7 @@ class SubchannelSession:
         backend: SolverBackend | None = None,
         config: SolverConfig | None = None,
         fuel_spec: FuelRodSpec | None = None,
+        kinetics_spec: KineticsSpec | None = None,
     ) -> SubchannelSession:
         """Constrói uma sessão a partir de um `CoreModel` multi-escala (Onda 3)."""
         return cls(
@@ -108,14 +395,105 @@ class SubchannelSession:
             config=config,
             fuel_spec=fuel_spec,
             core_model=core_model,
+            kinetics_spec=kinetics_spec,
         )
 
     def reset_state(self) -> None:
         """Reinicializa os campos SoA da sessão para partida a frio."""
         self.state = SubchannelState.allocate(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)
         self.fuel_state = None
+        self.kinetics_state = None
+        self.time = 0.0
         self.last_metrics = {}
+        self.last_failure_reason = ""
+        self._initialized = False
         self._q_rod = None
+        self._q_ch_gen = np.zeros((self.geom.n_z, self.geom.n_ch), dtype=np.float64)
+        self._q_gamma = np.zeros((self.geom.n_z, self.geom.n_ch), dtype=np.float64)
+        self._q_rod_ref = None
+        self._q_ch_ref = None
+        self._q_gamma_ref = None
+        self._rho_ext = 0.0
+        self._fission_power_factor = 1.0
+
+    def save_checkpoint(self) -> SessionCheckpoint:
+        """Captura um `SessionCheckpoint` imutável em memória para rollback/restart/FMI."""
+        return SessionCheckpoint(
+            n_z=self.geom.n_z,
+            n_ch=self.geom.n_ch,
+            n_gap=self.geom.n_gap,
+            time=float(self.time),
+            initialized=bool(self._initialized),
+            state=self.state.copy(),
+            fuel_state=self.fuel_state.copy() if self.fuel_state is not None else None,
+            kinetics_state=self.kinetics_state.copy() if self.kinetics_state is not None else None,
+            q_rod=self._q_rod.copy() if self._q_rod is not None else None,
+            q_ch_gen=self._q_ch_gen.copy(),
+            q_gamma=self._q_gamma.copy(),
+            q_rod_ref=self._q_rod_ref.copy() if self._q_rod_ref is not None else None,
+            q_ch_ref=self._q_ch_ref.copy() if self._q_ch_ref is not None else None,
+            q_gamma_ref=self._q_gamma_ref.copy() if self._q_gamma_ref is not None else None,
+            outlet_k_loss=self.geom.outlet_k_loss.copy(),
+            outlet_blocked=self.geom.outlet_blocked.copy(),
+            rho_ext=float(self._rho_ext),
+            fission_power_factor=float(self._fission_power_factor),
+            last_metrics=dict(self.last_metrics),
+        )
+
+    def restore_checkpoint(self, checkpoint: SessionCheckpoint) -> None:
+        """Restaura integralmente a sessão a partir de um `SessionCheckpoint` compatível."""
+        if (checkpoint.n_z, checkpoint.n_ch, checkpoint.n_gap) != (
+            self.geom.n_z,
+            self.geom.n_ch,
+            self.geom.n_gap,
+        ):
+            raise ValueError(
+                f"Dimensões do checkpoint {(checkpoint.n_z, checkpoint.n_ch, checkpoint.n_gap)} "
+                f"incompatíveis com a sessão {(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)}."
+            )
+        self.state = checkpoint.state.copy()
+        self.fuel_state = checkpoint.fuel_state.copy() if checkpoint.fuel_state is not None else None
+        self.kinetics_state = (
+            checkpoint.kinetics_state.copy() if checkpoint.kinetics_state is not None else None
+        )
+        self.time = float(checkpoint.time)
+        self._initialized = bool(checkpoint.initialized)
+        self._q_rod = checkpoint.q_rod.copy() if checkpoint.q_rod is not None else None
+        self._q_ch_gen = checkpoint.q_ch_gen.copy()
+        self._q_gamma = checkpoint.q_gamma.copy()
+        self._q_rod_ref = checkpoint.q_rod_ref.copy() if checkpoint.q_rod_ref is not None else None
+        self._q_ch_ref = checkpoint.q_ch_ref.copy() if checkpoint.q_ch_ref is not None else None
+        self._q_gamma_ref = (
+            checkpoint.q_gamma_ref.copy() if checkpoint.q_gamma_ref is not None else None
+        )
+        self.geom = replace(
+            self.geom,
+            outlet_k_loss=checkpoint.outlet_k_loss.copy(),
+            outlet_blocked=checkpoint.outlet_blocked.copy(),
+        )
+        self._rho_ext = float(checkpoint.rho_ext)
+        self._fission_power_factor = float(checkpoint.fission_power_factor)
+        self.last_metrics = dict(checkpoint.last_metrics)
+
+    def set_reactivity_external(self, rho_ext: float) -> None:
+        """Define reatividade externa `rho_ext` [dk/k] para cinética pontual 0D."""
+        val = float(rho_ext)
+        if not np.isfinite(val):
+            raise ValueError(f"rho_ext deve ser finito, recebido {rho_ext}.")
+        self._rho_ext = val
+
+    def set_fission_power_factor(self, factor: float) -> None:
+        """Define fator multiplicativo de potência de fissão imediata (quando PKE desligada)."""
+        val = float(factor)
+        if not np.isfinite(val) or val < 0.0:
+            raise ValueError(f"fission_power_factor deve ser finito e >= 0, recebido {factor}.")
+        self._fission_power_factor = val
+
+    def set_spider_insertion(self, insertion: float | Mapping[tuple[int, int], float]) -> None:
+        """Atualiza dinamicamente a inserção da aranha RCCA no bocal superior do núcleo."""
+        if self.core_model is None:
+            raise ValueError("set_spider_insertion requer sessão criada via `from_core(...)`.")
+        self.geom = self.core_model.with_spider_insertion(insertion)
 
     def set_linear_power(self, q_prime: NDArray[np.float64]) -> None:
         """Define potência linear [W/m] por subcanal `(n_z, n_ch)` ou por vareta `(n_z, n, n)`."""
@@ -134,11 +512,17 @@ class SubchannelSession:
             q_rod_core = np.ascontiguousarray(arr, dtype=np.float64).copy()
             q_rod_core[:, self.core_model.rod_topology.rod_is_guide_tube] = 0.0
             self._q_rod = q_rod_core
-            self.state.linear_power[:, :] = self.core_model.map_rod_power_to_subchannels(q_rod_core)
+            self._q_gamma[:, :] = 0.0
+            mapped = self.core_model.map_rod_power_to_subchannels(q_rod_core)
+            self._q_ch_gen[:, :] = mapped
+            self.state.linear_power[:, :] = mapped
             return
 
         if arr.ndim == 2 and arr.shape == (self.geom.n_z, self.geom.n_ch):
-            self.state.linear_power[:, :] = np.ascontiguousarray(arr, dtype=np.float64)
+            arr_c = np.ascontiguousarray(arr, dtype=np.float64)
+            self.state.linear_power[:, :] = arr_c
+            self._q_ch_gen[:, :] = arr_c
+            self._q_gamma[:, :] = 0.0
             self._q_rod = None
             return
 
@@ -151,11 +535,14 @@ class SubchannelSession:
             if self.guide_tube_mask is not None:
                 q_rod[:, self.guide_tube_mask] = 0.0
             self._q_rod = q_rod
-            self.state.linear_power[:, :] = map_rod_power_to_subchannels(
+            self._q_gamma[:, :] = 0.0
+            mapped = map_rod_power_to_subchannels(
                 self.n_rods_side,
                 q_rod,
                 guide_tube_mask=self.guide_tube_mask,
             )
+            self._q_ch_gen[:, :] = mapped
+            self.state.linear_power[:, :] = mapped
             return
 
         expected = f"({self.geom.n_z}, {self.geom.n_ch})"
@@ -178,14 +565,22 @@ class SubchannelSession:
             )
         if not np.all(np.isfinite(arr_ch)) or np.any(arr_ch < 0.0):
             raise ValueError("q_ch deve ser finito e não negativo.")
-        self.state.linear_power[:, :] = np.ascontiguousarray(arr_ch, dtype=np.float64)
+        arr_ch_c = np.ascontiguousarray(arr_ch, dtype=np.float64)
+        self.state.linear_power[:, :] = arr_ch_c
+        self._q_ch_gen[:, :] = arr_ch_c
         if q_rod_physical is not None:
             arr_r = np.asarray(q_rod_physical, dtype=np.float64)
             if not np.all(np.isfinite(arr_r)) or np.any(arr_r < 0.0):
                 raise ValueError("q_rod_physical deve ser finito e não negativo.")
             self._q_rod = np.ascontiguousarray(arr_r, dtype=np.float64).copy()
+            if self.core_model is not None:
+                mapped = self.core_model.map_rod_power_to_subchannels(self._q_rod)
+                self._q_gamma[:, :] = arr_ch_c - mapped
+            else:
+                self._q_gamma[:, :] = 0.0
         else:
             self._q_rod = None
+            self._q_gamma[:, :] = 0.0
 
     def set_inlet_bc(
         self,
@@ -222,7 +617,7 @@ class SubchannelSession:
         self.state.pressure[-1, :] = p_out
 
     def compute_conservation_errors(self) -> tuple[float, float]:
-        """Calcula os erros relativos globais de conservação de massa e energia."""
+        """Calcula os erros relativos globais de conservação de massa e energia (estacionário)."""
         m_in_tot = float(np.sum(self.state.mass_flow[0, :]))
         m_out_tot = float(np.sum(self.state.mass_flow[-1, :]))
         mass_err = abs(m_out_tot - m_in_tot) / max(abs(m_in_tot), 1e-30)
@@ -233,6 +628,408 @@ class SubchannelSession:
         energy_scale = max(abs(q_tot), abs(e_in), 1e-30)
         energy_err = abs((e_out - e_in) - q_tot) / energy_scale
         return mass_err, energy_err
+
+    def _compute_feedback_averages(self) -> tuple[float, float, float]:
+        """Calcula `(T_doppler, T_cool, rho_cool)` médios para feedback da cinética pontual 0D."""
+        fb = self.get_neutronics_feedback()
+        t_cool_avg = float(np.mean(fb["t_cool"]))
+        rho_cool_avg = float(np.mean(fb["rho_cool"]))
+        if self.core_model is not None and bool(np.any(~self.core_model.channel_is_bypass)):
+            act = ~self.core_model.channel_is_bypass
+            t_cool_avg = float(np.mean(fb["t_cool"][:, act]))
+            rho_cool_avg = float(np.mean(fb["rho_cool"][:, act]))
+        if self.fuel_state is not None:
+            if self.fuel_state.is_guide_tube is not None and bool(
+                np.any(~self.fuel_state.is_guide_tube)
+            ):
+                cols = ~self.fuel_state.is_guide_tube
+                t_doppler_avg = float(np.mean(self.fuel_state.t_fuel_doppler[:, cols]))
+            else:
+                t_doppler_avg = float(np.mean(self.fuel_state.t_fuel_doppler))
+        else:
+            t_doppler_avg = t_cool_avg
+        return t_doppler_avg, t_cool_avg, rho_cool_avg
+
+    def _map_rod_wall_power_to_subchannels(
+        self, q_wall_rod: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        if self.core_model is not None:
+            return self.core_model.map_rod_power_to_subchannels(q_wall_rod)
+        if self.n_rods_side is not None:
+            n_r = self.n_rods_side
+            return map_rod_power_to_subchannels(
+                n_r,
+                q_wall_rod.reshape(self.geom.n_z, n_r, n_r),
+                guide_tube_mask=self.guide_tube_mask,
+            )
+        raise ValueError("Mapeamento de potência das varetas requer n_rods_side ou core_model.")
+
+    def compute_transient_conservation_errors(
+        self,
+        state_old: SubchannelState,
+        fuel_old: FuelRodState | None,
+        q_rod_gen: NDArray[np.float64] | None,
+        q_gamma: NDArray[np.float64],
+        q_ch_gen: NDArray[np.float64],
+        dt: float,
+    ) -> tuple[float, float, float, float]:
+        """Calcula `(mass_err, energy_total_err, energy_fluid_err, energy_rod_err)` no passo `dt`."""
+        inv_dt = 1.0 / float(dt)
+        vol = self.geom.dz[:, None] * self.geom.area[None, :]
+        m_acc_tot = float(
+            np.sum(vol * (self.state.density[1:, :] - state_old.density[1:, :]) * inv_dt)
+        )
+        m_in_tot = float(np.sum(self.state.mass_flow[0, :]))
+        m_out_tot = float(np.sum(self.state.mass_flow[-1, :]))
+        mass_err = abs(m_acc_tot + m_out_tot - m_in_tot) / max(abs(m_in_tot), 1.0e-30)
+
+        u_acc_fl = float(
+            np.sum(
+                vol
+                * (
+                    self.state.density[1:, :] * self.state.enthalpy[1:, :]
+                    - state_old.density[1:, :] * state_old.enthalpy[1:, :]
+                )
+                * inv_dt
+            )
+        )
+        vp_fl = float(
+            np.sum(vol * (self.state.pressure[:-1, :] - state_old.pressure[:-1, :]) * inv_dt)
+        )
+        e_in = float(np.sum(self.state.mass_flow[0, :] * self.state.enthalpy[0, :]))
+        e_out = float(np.sum(self.state.mass_flow[-1, :] * self.state.enthalpy[-1, :]))
+        q_wall_ch = float(np.sum(self.state.linear_power * self.geom.dz[:, None]))
+        scale_fl = max(abs(q_wall_ch), abs(e_in), 1.0e-30)
+        e_fl_err = abs(u_acc_fl + (e_out - e_in) - vp_fl - q_wall_ch) / scale_fl
+
+        if (
+            self.fuel_spec is not None
+            and self.fuel_state is not None
+            and fuel_old is not None
+            and q_rod_gen is not None
+        ):
+            if self.core_model is not None:
+                topo = self.core_model.rod_topology
+                rf, rci, rco, _ = self.core_model.resolve_rod_fuel_arrays(self.fuel_spec)
+                mb, fid, cid = self.core_model.resolve_rod_material_arrays(self.fuel_spec)
+                u_rod_0 = compute_rod_stored_energy_j(
+                    self.geom, self.fuel_spec, fuel_old,
+                    rod_multiplicity=topo.rod_power_scale,
+                    rod_r_fuel=rf, rod_r_clad_inner=rci, rod_r_clad_outer=rco,
+                    material_bank=mb, rod_fuel_mat_id=fid, rod_clad_mat_id=cid,
+                )
+                u_rod_1 = compute_rod_stored_energy_j(
+                    self.geom, self.fuel_spec, self.fuel_state,
+                    rod_multiplicity=topo.rod_power_scale,
+                    rod_r_fuel=rf, rod_r_clad_inner=rci, rod_r_clad_outer=rco,
+                    material_bank=mb, rod_fuel_mat_id=fid, rod_clad_mat_id=cid,
+                )
+                q_gen_rod_tot = float(
+                    np.sum(
+                        q_rod_gen
+                        * self.geom.dz[:, None]
+                        * topo.rod_power_scale[None, :]
+                    )
+                )
+                q_wall_rod_arr = (
+                    self.fuel_state.wall_linear_power
+                    if self.fuel_state.wall_linear_power is not None
+                    else q_rod_gen
+                )
+                q_wall_rod_tot = float(
+                    np.sum(
+                        q_wall_rod_arr
+                        * self.geom.dz[:, None]
+                        * topo.rod_power_scale[None, :]
+                    )
+                )
+            else:
+                q_gen_flat = q_rod_gen.reshape(self.geom.n_z, -1)
+                u_rod_0 = compute_rod_stored_energy_j(self.geom, self.fuel_spec, fuel_old)
+                u_rod_1 = compute_rod_stored_energy_j(self.geom, self.fuel_spec, self.fuel_state)
+                q_gen_rod_tot = float(np.sum(q_gen_flat * self.geom.dz[:, None]))
+                q_wall_rod_arr = (
+                    self.fuel_state.wall_linear_power
+                    if self.fuel_state.wall_linear_power is not None
+                    else q_gen_flat
+                )
+                q_wall_rod_tot = float(np.sum(q_wall_rod_arr * self.geom.dz[:, None]))
+
+            q_gamma_tot = float(np.sum(q_gamma * self.geom.dz[:, None]))
+            q_gen_tot = q_gen_rod_tot + q_gamma_tot
+            u_acc_rod = (u_rod_1 - u_rod_0) * inv_dt
+            e_rod_err = abs(u_acc_rod + q_wall_rod_tot - q_gen_rod_tot) / max(
+                abs(q_gen_rod_tot), abs(q_wall_rod_tot), 1.0e-30
+            )
+            e_tot_err = abs(u_acc_fl + u_acc_rod + (e_out - e_in) - vp_fl - q_gen_tot) / max(
+                abs(q_gen_tot), abs(e_in), 1.0e-30
+            )
+        else:
+            q_gen_tot = float(np.sum(q_ch_gen * self.geom.dz[:, None]))
+            e_rod_err = 0.0
+            e_tot_err = abs(u_acc_fl + (e_out - e_in) - vp_fl - q_gen_tot) / max(
+                abs(q_gen_tot), abs(e_in), 1.0e-30
+            )
+
+        return mass_err, e_tot_err, e_fl_err, e_rod_err
+
+    def _solve_single_transient_step(
+        self,
+        dt_s: float,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, float]:
+        state_old = self.state.copy()
+        fuel_old = self.fuel_state.copy() if self.fuel_state is not None else None
+        kin_old = self.kinetics_state.copy() if self.kinetics_state is not None else None
+        has_kin = bool(
+            self.kinetics_spec is not None
+            and self.kinetics_spec.is_active
+            and kin_old is not None
+        )
+        has_fuel = bool(
+            self.fuel_spec is not None
+            and fuel_old is not None
+            and (self._q_rod is not None or self._q_rod_ref is not None)
+        )
+
+        q_rod_gen = self._q_rod.copy() if self._q_rod is not None else None
+        q_gamma = self._q_gamma.copy()
+        q_ch_gen = self._q_ch_gen.copy()
+
+        # Pre-resolve core rod arrays fora do laço Picard
+        core_rod_args: tuple[Any, ...] | None = None
+        if has_fuel and self.core_model is not None and self.fuel_spec is not None:
+            topo = self.core_model.rod_topology
+            rf, rci, rco, hg = self.core_model.resolve_rod_fuel_arrays(self.fuel_spec)
+            mb, fid, cid = self.core_model.resolve_rod_material_arrays(self.fuel_spec)
+            core_rod_args = (topo, rf, rci, rco, hg, mb, fid, cid)
+
+        t_clad_prev: NDArray[np.float64] | None = None
+        q_wall_prev: NDArray[np.float64] | None = None
+        n_rel_prev = kin_old.n_rel if kin_old is not None else 1.0
+        td_eff: float | None = None
+        tm_eff: float | None = None
+        rm_eff: float | None = None
+        fb_err = 0.0
+        has_pke = bool(
+            has_kin and self.kinetics_spec is not None and self.kinetics_spec.pke.enabled
+        )
+        max_pic = max(1, int(self.config.transient_max_picard)) if (has_fuel or has_kin) else 1
+        pic_it = 0
+        pic_converged = not (has_fuel or has_kin)
+        metrics: dict[str, float] = {}
+        kin_new = kin_old
+
+        for pic_it in range(1, max_pic + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise SimulationCancelledError("Simulação transiente cancelada no laço Picard.")
+
+            # 1. Cinética pontual 0D e/ou calor de decaimento
+            if has_kin and self.kinetics_spec is not None and kin_old is not None:
+                td_raw, tm_raw, rm_raw = self._compute_feedback_averages()
+                if has_pke and pic_it >= 2 and td_eff is not None and tm_eff is not None and rm_eff is not None:
+                    w_fb = 0.5
+                    td_next = (1.0 - w_fb) * td_eff + w_fb * td_raw
+                    tm_next = (1.0 - w_fb) * tm_eff + w_fb * tm_raw
+                    rm_next = (1.0 - w_fb) * rm_eff + w_fb * rm_raw
+                    fb_err = max(abs(td_raw - td_eff), abs(tm_raw - tm_eff))
+                    td_eff, tm_eff, rm_eff = td_next, tm_next, rm_next
+                else:
+                    td_eff, tm_eff, rm_eff = td_raw, tm_raw, rm_raw
+                    fb_err = float("inf") if has_pke else 0.0
+                kin_new = advance_kinetics(
+                    self.kinetics_spec,
+                    kin_old,
+                    dt=dt_s,
+                    rho_ext=self._rho_ext,
+                    t_doppler=td_eff,
+                    t_mod=tm_eff,
+                    rho_mod=rm_eff,
+                    fission_power_factor=self._fission_power_factor,
+                )
+                self.kinetics_state = kin_new
+                p_rel = kin_new.power_total_rel
+                if not (math.isfinite(p_rel) and 0.0 <= p_rel <= 1.0e6):
+                    raise ValueError(
+                        f"Potência relativa inválida ou extrema na cinética pontual (p_rel={p_rel}). "
+                        "Verifique a magnitude/unidade de rho_ext ou reduza dt."
+                    )
+                if self._q_rod_ref is not None:
+                    q_rod_gen = p_rel * self._q_rod_ref
+                    self._q_rod = q_rod_gen.copy()
+                if self._q_gamma_ref is not None:
+                    q_gamma = p_rel * self._q_gamma_ref
+                    self._q_gamma[:, :] = q_gamma
+                if self._q_ch_ref is not None:
+                    q_ch_gen = p_rel * self._q_ch_ref
+                    self._q_ch_gen[:, :] = q_ch_gen
+
+            # 2. Condução radial 1D transiente na vareta -> fluxo real q'_wall
+            q_wall_ch_new: NDArray[np.float64]
+            if has_fuel and self.fuel_spec is not None and q_rod_gen is not None and fuel_old is not None:
+                if core_rod_args is not None:
+                    topo, rf, rci, rco, hg, mb, fid, cid = core_rod_args
+                    self.fuel_state = solve_core_fuel_rods_transient(
+                        self.geom,
+                        self.state,
+                        self.fluid,
+                        self.fuel_spec,
+                        q_rod_gen,
+                        fuel_old,
+                        dt_s,
+                        topo.rod_ch_ptr,
+                        topo.rod_ch_indices,
+                        topo.rod_ch_weights,
+                        is_guide_tube=topo.rod_is_guide_tube,
+                        rod_multiplicity=topo.rod_power_scale,
+                        rod_r_fuel=rf,
+                        rod_r_clad_inner=rci,
+                        rod_r_clad_outer=rco,
+                        rod_h_gap=hg,
+                        material_bank=mb,
+                        rod_fuel_mat_id=fid,
+                        rod_clad_mat_id=cid,
+                        parallel=self.config.parallel,
+                        two_phase=self.config.two_phase,
+                    )
+                else:
+                    assert self.n_rods_side is not None
+                    self.fuel_state = solve_bundle_fuel_rods_transient(
+                        self.geom,
+                        self.state,
+                        self.fluid,
+                        self.fuel_spec,
+                        q_rod_gen,
+                        fuel_old,
+                        dt_s,
+                        n_rods_side=self.n_rods_side,
+                        guide_tube_mask=self.guide_tube_mask,
+                        two_phase=self.config.two_phase,
+                    )
+                q_wall_rod = (
+                    self.fuel_state.wall_linear_power
+                    if self.fuel_state.wall_linear_power is not None
+                    else q_rod_gen.reshape(self.geom.n_z, -1)
+                )
+                q_wall_ch_new = self._map_rod_wall_power_to_subchannels(q_wall_rod) + q_gamma
+                if pic_it > 1 and q_wall_prev is not None and self.config.transient_relax_q_wall < 1.0:
+                    rw = float(self.config.transient_relax_q_wall)
+                    q_wall_eff = (1.0 - rw) * q_wall_prev + rw * q_wall_ch_new
+                else:
+                    q_wall_eff = q_wall_ch_new
+                self.state.linear_power[:, :] = q_wall_eff
+            else:
+                q_wall_ch_new = q_ch_gen
+                self.state.linear_power[:, :] = q_ch_gen
+
+            # 3. Solver SIMPLE transiente do fluido
+            metrics = dict(
+                self.backend.solve_transient_step(
+                    self.geom,
+                    self.state,
+                    state_old,
+                    self.fluid,
+                    self.config,
+                    dt_s,
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                )
+            )
+            if metrics.get("converged", 0.0) < 0.5:
+                rp_m = metrics.get("res_pressure", float("nan"))
+                rh_m = metrics.get("res_enthalpy", float("nan"))
+                it_m = int(metrics.get("iterations", 0.0))
+                if not (math.isfinite(rp_m) and math.isfinite(rh_m)):
+                    self.last_failure_reason = (
+                        f"Divergência numérica (campos não finitos) no passo dt={dt_s:.4g} s "
+                        f"(iter {it_m})."
+                    )
+                else:
+                    self.last_failure_reason = (
+                        f"Solver SIMPLE transiente não convergiu em dt={dt_s:.4g} s após {it_m} "
+                        f"iterações (res_P={rp_m:.2e}, res_H={rh_m:.2e})."
+                    )
+                return metrics
+
+            if not (has_fuel or has_kin):
+                break
+
+            # 4. Critério de convergência Picard
+            max_dt_clad = 0.0
+            rel_dq_wall = 0.0
+            if has_fuel and self.fuel_state is not None:
+                if t_clad_prev is not None and q_wall_prev is not None:
+                    max_dt_clad = float(np.max(np.abs(self.fuel_state.t_clad_outer - t_clad_prev)))
+                    q_scale = np.maximum(np.abs(q_wall_ch_new), 1.0)
+                    rel_dq_wall = float(np.max(np.abs(q_wall_ch_new - q_wall_prev) / q_scale))
+                else:
+                    max_dt_clad = float("inf")
+                    rel_dq_wall = float("inf")
+                t_clad_prev = self.fuel_state.t_clad_outer.copy()
+                q_wall_prev = q_wall_ch_new.copy()
+
+            dn_rel = abs(kin_new.n_rel - n_rel_prev) if (has_kin and kin_new is not None) else 0.0
+            if has_kin and kin_new is not None:
+                n_rel_prev = kin_new.n_rel
+
+            fb_tol = max(self.config.transient_tol_t_clad, 1.0e-3)
+            if (
+                pic_it >= 2
+                and max_dt_clad <= self.config.transient_tol_t_clad
+                and rel_dq_wall <= self.config.transient_tol_q_wall
+                and dn_rel <= 1.0e-7
+                and (not has_pke or fb_err <= fb_tol)
+            ):
+                pic_converged = True
+                break
+
+        metrics["picard_converged"] = 1.0 if pic_converged else 0.0
+        if not pic_converged:
+            metrics["converged"] = 0.0
+            self.last_failure_reason = (
+                f"Acoplamento Picard não convergiu em {max_pic} iterações (dt={dt_s:.4g} s, "
+                f"Δn_rel={dn_rel:.2e}, ΔT_fb={fb_err:.2e} K)."
+            )
+
+        mass_err, e_tot_err, e_fl_err, e_rod_err = self.compute_transient_conservation_errors(
+            state_old, fuel_old, q_rod_gen, q_gamma, q_ch_gen, dt_s
+        )
+        metrics["mass_balance_error"] = mass_err
+        metrics["energy_balance_error"] = e_tot_err
+        metrics["fluid_energy_balance_error"] = e_fl_err
+        metrics["rod_energy_balance_error"] = e_rod_err
+        metrics["picard_iterations"] = float(pic_it)
+        metrics["power_wall_to_fluid_w"] = float(
+            np.sum(self.state.linear_power * self.geom.dz[:, None])
+        )
+        if self.fuel_state is not None:
+            if self.fuel_state.is_guide_tube is not None and np.any(~self.fuel_state.is_guide_tube):
+                cols = ~self.fuel_state.is_guide_tube
+                metrics["max_t_fuel_centerline"] = float(
+                    np.max(self.fuel_state.t_fuel_centerline[:, cols])
+                )
+                metrics["max_t_clad_outer"] = float(
+                    np.max(self.fuel_state.t_clad_outer[:, cols])
+                )
+            else:
+                metrics["max_t_fuel_centerline"] = float(np.max(self.fuel_state.t_fuel_centerline))
+                metrics["max_t_clad_outer"] = float(np.max(self.fuel_state.t_clad_outer))
+        if kin_new is not None:
+            metrics["power_total_w"] = kin_new.power_total_w
+            metrics["power_imm_w"] = kin_new.power_imm_w
+            metrics["power_decay_w"] = kin_new.power_decay_w
+            metrics["power_rel"] = kin_new.power_total_rel
+            metrics["n_rel"] = kin_new.n_rel
+            metrics["reactivity_total"] = kin_new.reactivity_total
+            metrics["reactivity_ext"] = kin_new.reactivity_ext
+        else:
+            p_tot_w = float(np.sum(q_ch_gen * self.geom.dz[:, None]))
+            metrics["power_total_w"] = p_tot_w
+            metrics["power_imm_w"] = p_tot_w
+            metrics["power_decay_w"] = 0.0
+        return metrics
 
     def solve(self, dt: float | None = None) -> dict[str, float]:
         """Executa solução estacionária (`dt=None`) ou passo transiente (`dt > 0`)."""
@@ -245,13 +1042,9 @@ class SubchannelSession:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, float]:
-        """Executa solução estacionária com callbacks de progresso e evento de cancelamento."""
-        if dt is not None:
-            if dt <= 0.0 or not np.isfinite(dt):
-                raise ValueError(f"Passo de tempo dt deve ser positivo e finito, recebido {dt}.")
-            raise NotImplementedError(
-                "O modo transiente (dt > 0) ainda não está implementado (previsto na Onda 4)."
-            )
+        """Executa solução estacionária ou passo transiente com monitoramento e cancelamento."""
+        if dt is not None and (dt <= 0.0 or not np.isfinite(dt)):
+            raise ValueError(f"Passo de tempo dt deve ser positivo e finito, recebido {dt}.")
 
         if float(np.sum(self.state.mass_flow[0, :])) <= 0.0 or np.any(
             self.state.pressure[-1, :] <= 0.0
@@ -261,79 +1054,190 @@ class SubchannelSession:
                 "`solve()`."
             )
 
-        metrics = dict(
-            self.backend.solve_steady_state(
-                self.geom,
-                self.state,
-                self.fluid,
-                self.config,
-                progress_callback=progress_callback,
-                cancel_event=cancel_event,
+        self.last_failure_reason = ""
+        if dt is None:
+            metrics = dict(
+                self.backend.solve_steady_state(
+                    self.geom,
+                    self.state,
+                    self.fluid,
+                    self.config,
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                )
             )
+            if cancel_event is not None and cancel_event.is_set():
+                raise SimulationCancelledError(
+                    "Simulação interrompida pelo usuário antes da condução 1D."
+                )
+            mass_err, energy_err = self.compute_conservation_errors()
+            metrics["mass_balance_error"] = mass_err
+            metrics["energy_balance_error"] = energy_err
+
+            if self.fuel_spec is not None and self.core_model is not None and self._q_rod is not None:
+                topo = self.core_model.rod_topology
+                r_fuel_arr, r_ci_arr, r_co_arr, h_gap_arr = self.core_model.resolve_rod_fuel_arrays(
+                    self.fuel_spec
+                )
+                mat_bank, rod_f_mid, rod_c_mid = self.core_model.resolve_rod_material_arrays(
+                    self.fuel_spec
+                )
+                self.fuel_state = solve_core_fuel_rods(
+                    self.geom,
+                    self.state,
+                    self.fluid,
+                    self.fuel_spec,
+                    self._q_rod,
+                    topo.rod_ch_ptr,
+                    topo.rod_ch_indices,
+                    topo.rod_ch_weights,
+                    is_guide_tube=topo.rod_is_guide_tube,
+                    rod_multiplicity=topo.rod_power_scale,
+                    rod_r_fuel=r_fuel_arr,
+                    rod_r_clad_inner=r_ci_arr,
+                    rod_r_clad_outer=r_co_arr,
+                    rod_h_gap=h_gap_arr,
+                    material_bank=mat_bank,
+                    rod_fuel_mat_id=rod_f_mid,
+                    rod_clad_mat_id=rod_c_mid,
+                    parallel=self.config.parallel,
+                    two_phase=self.config.two_phase,
+                )
+                fuel_cols = ~topo.rod_is_guide_tube
+                if np.any(fuel_cols):
+                    metrics["max_t_fuel_centerline"] = float(
+                        np.max(self.fuel_state.t_fuel_centerline[:, fuel_cols])
+                    )
+                    metrics["max_t_clad_outer"] = float(
+                        np.max(self.fuel_state.t_clad_outer[:, fuel_cols])
+                    )
+            elif (
+                self.fuel_spec is not None
+                and self.n_rods_side is not None
+                and self._q_rod is not None
+            ):
+                self.fuel_state = solve_bundle_fuel_rods(
+                    self.geom,
+                    self.state,
+                    self.fluid,
+                    self.fuel_spec,
+                    self._q_rod,
+                    n_rods_side=self.n_rods_side,
+                    guide_tube_mask=self.guide_tube_mask,
+                    two_phase=self.config.two_phase,
+                )
+                metrics["max_t_fuel_centerline"] = float(np.max(self.fuel_state.t_fuel_centerline))
+                metrics["max_t_clad_outer"] = float(np.max(self.fuel_state.t_clad_outer))
+            else:
+                self.fuel_state = None
+
+            self._q_ch_ref = self._q_ch_gen.copy()
+            self._q_gamma_ref = self._q_gamma.copy()
+            self._q_rod_ref = self._q_rod.copy() if self._q_rod is not None else None
+
+            if self.kinetics_spec is not None and self.kinetics_spec.is_active:
+                p0_w = float(np.sum(self._q_ch_ref * self.geom.dz[:, None]))
+                td_ref, tm_ref, rm_ref = self._compute_feedback_averages()
+                self.kinetics_state = initialize_kinetics_state(
+                    self.kinetics_spec, p0_w, td_ref, tm_ref, rm_ref
+                )
+                metrics["power_total_w"] = self.kinetics_state.power_total_w
+                metrics["power_imm_w"] = self.kinetics_state.power_imm_w
+                metrics["power_decay_w"] = self.kinetics_state.power_decay_w
+                metrics["power_rel"] = 1.0
+                metrics["n_rel"] = 1.0
+                metrics["reactivity_total"] = 0.0
+            else:
+                self.kinetics_state = None
+
+            self.time = 0.0
+            self._initialized = True
+            self.last_metrics = metrics
+            return dict(metrics)
+
+        # ---- Modo Transiente (dt > 0) ----
+        auto_init = 0.0
+        if not self._initialized:
+            warnings.warn(
+                "SubchannelSession.solve(dt > 0) chamado em estado frio; "
+                "executando solução estacionária inicial com as BCs atuais.",
+                UserWarning,
+                stacklevel=2,
+            )
+            self.solve_monitored(
+                dt=None, progress_callback=progress_callback, cancel_event=cancel_event
+            )
+            auto_init = 1.0
+
+        cp_outer = self.save_checkpoint()
+        t_rem = float(dt)
+        dt_max = (
+            float(self.config.transient_dt_max)
+            if self.config.transient_dt_max is not None
+            else t_rem
         )
-        if cancel_event is not None and cancel_event.is_set():
-            raise SimulationCancelledError("Simulação interrompida pelo usuário antes da condução 1D.")
-        mass_err, energy_err = self.compute_conservation_errors()
-        metrics["mass_balance_error"] = mass_err
-        metrics["energy_balance_error"] = energy_err
+        dt_min = max(float(self.config.transient_dt_min), 1.0e-12)
+        dt_try = min(t_rem, dt_max)
+        substeps = 0
+        last_m: dict[str, float] = {}
 
-        if self.fuel_spec is not None and self.core_model is not None and self._q_rod is not None:
-            topo = self.core_model.rod_topology
-            r_fuel_arr, r_ci_arr, r_co_arr, h_gap_arr = self.core_model.resolve_rod_fuel_arrays(
-                self.fuel_spec
-            )
-            mat_bank, rod_f_mid, rod_c_mid = self.core_model.resolve_rod_material_arrays(
-                self.fuel_spec
-            )
-            self.fuel_state = solve_core_fuel_rods(
-                self.geom,
-                self.state,
-                self.fluid,
-                self.fuel_spec,
-                self._q_rod,
-                topo.rod_ch_ptr,
-                topo.rod_ch_indices,
-                topo.rod_ch_weights,
-                is_guide_tube=topo.rod_is_guide_tube,
-                rod_multiplicity=topo.rod_power_scale,
-                rod_r_fuel=r_fuel_arr,
-                rod_r_clad_inner=r_ci_arr,
-                rod_r_clad_outer=r_co_arr,
-                rod_h_gap=h_gap_arr,
-                material_bank=mat_bank,
-                rod_fuel_mat_id=rod_f_mid,
-                rod_clad_mat_id=rod_c_mid,
-                parallel=self.config.parallel,
-            )
-            fuel_cols = ~topo.rod_is_guide_tube
-            if np.any(fuel_cols):
-                metrics["max_t_fuel_centerline"] = float(
-                    np.max(self.fuel_state.t_fuel_centerline[:, fuel_cols])
+        while t_rem > 1.0e-12 * max(float(dt), 1.0):
+            dt_s = min(dt_try, t_rem)
+            cp_sub = self.save_checkpoint()
+            try:
+                last_m = self._solve_single_transient_step(
+                    dt_s, progress_callback=progress_callback, cancel_event=cancel_event
                 )
-                metrics["max_t_clad_outer"] = float(
-                    np.max(self.fuel_state.t_clad_outer[:, fuel_cols])
-                )
-        elif (
-            self.fuel_spec is not None
-            and self.n_rods_side is not None
-            and self._q_rod is not None
-        ):
-            self.fuel_state = solve_bundle_fuel_rods(
-                self.geom,
-                self.state,
-                self.fluid,
-                self.fuel_spec,
-                self._q_rod,
-                n_rods_side=self.n_rods_side,
-                guide_tube_mask=self.guide_tube_mask,
-            )
-            metrics["max_t_fuel_centerline"] = float(np.max(self.fuel_state.t_fuel_centerline))
-            metrics["max_t_clad_outer"] = float(np.max(self.fuel_state.t_clad_outer))
-        else:
-            self.fuel_state = None
+            except SimulationCancelledError:
+                self.restore_checkpoint(cp_outer)
+                raise
+            except ValueError as exc:
+                # Violação física (ex.: reversão / superaquecimento) durante sub-stepping
+                self.last_failure_reason = str(exc)
+                if self.config.transient_auto_substep and dt_s > dt_min * (1.0 + 1.0e-9):
+                    self.restore_checkpoint(cp_sub)
+                    dt_try = max(0.5 * dt_s, dt_min)
+                    continue
+                self.restore_checkpoint(cp_outer)
+                raise
 
-        self.last_metrics = metrics
-        return dict(metrics)
+            if last_m.get("converged", 0.0) >= 0.5:
+                self.time += dt_s
+                t_rem -= dt_s
+                substeps += 1
+                if t_rem <= 1.0e-12 * max(float(dt), 1.0):
+                    break
+                # Recuperação suave de dt após sucesso
+                dt_try = min(dt_max, dt_try * 1.25)
+                continue
+
+            # Não convergiu neste subpasso
+            if self.config.transient_auto_substep and dt_s > dt_min * (1.0 + 1.0e-9):
+                self.restore_checkpoint(cp_sub)
+                dt_try = max(0.5 * dt_s, dt_min)
+                continue
+
+            self.restore_checkpoint(cp_outer)
+            if not self.last_failure_reason:
+                self.last_failure_reason = (
+                    f"Não convergência no passo transiente em t={self.time:.3f} s "
+                    f"(dt_min={dt_min:.3g} s)."
+                )
+            last_m["converged"] = 0.0
+            last_m["rolled_back"] = 1.0
+            last_m["substeps"] = float(substeps)
+            last_m["time_s"] = float(self.time)
+            last_m["auto_initialized_steady"] = auto_init
+            self.last_metrics = last_m
+            return dict(last_m)
+
+        last_m["substeps"] = float(substeps)
+        last_m["time_s"] = float(self.time)
+        last_m["dt_s"] = float(dt)
+        last_m["rolled_back"] = 0.0
+        last_m["auto_initialized_steady"] = auto_init
+        self.last_metrics = last_m
+        return dict(last_m)
 
     def get_neutronics_feedback(self) -> dict[str, NDArray[np.float64]]:
         """Retorna campos centrados no volume `{'t_fuel', 't_cool', 'rho_cool'}` em SI."""

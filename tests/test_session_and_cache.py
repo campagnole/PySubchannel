@@ -176,7 +176,7 @@ def test_session_validation_and_transient_guard() -> None:
     with pytest.raises(ValueError, match="positivo"):
         session.solve(dt=0.0)
 
-    with pytest.raises(NotImplementedError, match="transiente"):
+    with pytest.raises(ValueError, match="Condições de contorno"):
         session.solve(dt=0.01)
 
     with pytest.raises(ValueError, match="não negativo"):

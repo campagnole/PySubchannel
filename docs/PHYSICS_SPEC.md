@@ -375,22 +375,98 @@ O construtor multi-escala (`ReactorCoreBuilder`) suporta opcionalmente um **cat�
 
 ---
 
-## 11. Referências Bibliográficas
-1. **Beus, S. G. (1970).** *Two-Phase Turbulent Mixing Model for Flow in Rod Bundles*, WAPD-T-2438, Bettis Atomic Power Laboratory.
-2. **Boone, M. L., King, S. J., Pulver, E. F., Jeon, K.-L., Esteves, R., & Kurinčič, B. (2004).** *Development of an Advanced 16x16 Westinghouse Type PWR Fuel Assembly for Slovenia*, Proc. 5th International Conference on Nuclear Option in Countries with Small and Medium Electricity Grids, Dubrovnik, Croatia, May 16–20, 2004, pp. 1–11.
-3. **Bowring, R. W. (1962).** *Physical Model, Based on Bubble Detachment, and Calculation of Steam Voidage in the Sub-Cooled Region of a Heated Channel*, OECD Halden Reactor Project Report HPR-10.
-4. **Chexal, B., Lellouche, G., Horowitz, J., & Healzer, J. (1992).** *A Void Fraction Correlation for Generalized Applications*, Prog. Nucl. Energy, 27(4), 255–295.
-5. **Chun, T. H., & Oh, D. S. (1998).** *A Pressure Drop Model for Spacer Grids With and Without Flow Mixing Vanes*, J. Nucl. Sci. Technol., 35(7), 508–510.
-6. **Faria, E. F., & Sadde, L. M. (2011).** *Optimum Moderation in Criticality Safety Evaluations at Nuclear Fuel Fabrication Facility*, Proc. 2011 International Nuclear Atlantic Conference — INAC 2011, Belo Horizonte, MG, Brazil, Oct. 24–28, 2011, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tabela 8, p. 8).
-7. **Fink, J. K. (2000).** *Thermophysical Properties of Uranium Dioxide*, J. Nucl. Mater., 279(1), 1–18.
-8. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
-9. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
-10. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
-11. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
-12. **OECD/NEA (2012).** *International Benchmark on Pressurized Water Reactor Sub-Channel and Bundle Tests (PSBT)*, Vol. I–III, NEA/NSC/DOC(2012)1.
-13. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
-14. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
-15. **Santos, A. A. C. dos (2012).** *Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR*, Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Nov. 2012 (Anexo A, pp. 178–180; Cap. 3–4).
-16. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
-17. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
-18. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.
+## 11. Formulação Transiente Implícita, Cinética Pontual 0D e Calor de Decaimento (Onda 4, `v0.4.0`)
+
+Esta seção especifica as equações governantes do solver transiente pré-CHF (`dt > 0`) introduzido na versão **`v0.4.0`**. Todas as grandezas utilizam exclusivamente unidades SI (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`) e precisão `float64`.
+
+### 11.1 Equações de Conservação no Fluido (Backward Euler Implícito)
+
+Sobre o volume de controle axial $n \in \{0, \dots, N_z-1\}$ do subcanal $i$, de volume $V_{n,i} = A_i \Delta z_n$, adotando o mesmo alinhamento da malha deslocada da Seção 3 ($\rho_{i,n+1}, h_{i,n+1}, P_{i,n}$), a discretização temporal **Backward Euler** do passo $t^k \to t^{k+1} = t^k + \Delta t$ é:
+
+- **Conservação de Massa:**
+  $$V_{n,i}\frac{\rho_{i,n+1}^{k+1} - \rho_{i,n+1}^{k}}{\Delta t} + \dot{m}_{i,n+1}^{k+1} - \dot{m}_{i,n}^{k+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} w'^{k+1}_{g,n+1} = 0$$
+
+- **Conservação de Energia (forma de continuidade subtraída / Patankar-CTF):**
+  $$V_{n,i}\frac{\rho_{i,n+1}^{k+1} h_{i,n+1}^{k+1} - \rho_{i,n+1}^{k} h_{i,n+1}^{k}}{\Delta t} - V_{n,i}\frac{P_{i,n}^{k+1} - P_{i,n}^{k}}{\Delta t} + \dot{m}_{i,n+1}^{k+1} h_{i,n+1}^{k+1} - \dot{m}_{i,n}^{k+1} h_{i,n}^{k+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g}\left(w'^{k+1}_{g,n+1} h^{*,k+1}_{g,n+1} + q'^{T,k+1}_{g,n+1}\right) = q'_{\text{wall},i,n}\,\Delta z_n$$
+  onde $q'_{\text{wall},i,n}$ [$\text{W/m}$] é o fluxo térmico linear efetivamente transferido da superfície das varetas ao refrigerante (somado a eventual aquecimento gama direto $q'_{\gamma,i,n}$). Para preservar a propriedade de matriz M e impedir que resíduos intermediários de continuidade ($R_{\text{mass}} h_{i,n+1}$) sejam amplificados durante iterações externas SIMPLE com compressibilidade estabilizada (especialmente em $\Delta t$ pequeno), subtrai-se $h_{i,n+1}^{k+1}$ vezes a equação discreta de continuidade no kernel Gauss-Seidel implícito, resultando na diagonal estritamente não negativa:
+  $$D_{n,i} = \max\!\left(\dot{m}_{i,n}^{k+1}, 0\right) + \frac{V_{n,i}\rho_{i,n+1}^k}{\Delta t} + \Delta z_n \sum_{g \in \mathcal{G}(i)} \left(w'^{T,\text{eff}}_{g,n+1} + \max\!\left(-S_{i,g} w'^{k+1}_{g,n+1}, 0\right)\right)$$
+  Na convergência ($\varepsilon_{\text{massa}} < 10^{-12}$), essa forma é algebricamente idêntica à equação conservativa à precisão de máquina ($\varepsilon_{\text{energia}} < 10^{-11}$).
+
+- **Conservação de Momento Axial:** acrescenta-se ao lado esquerdo da Eq. 3.3 o termo inercial temporal:
+  $$\Delta z_n \frac{\dot{m}_{i,n+1}^{k+1} - \dot{m}_{i,n+1}^{k}}{\Delta t} \quad [\text{N}]$$
+  correspondendo a $a_m \mathrel{+}= \Delta z_n / \Delta t$ e $\text{RHS}_m \mathrel{+}= (\Delta z_n / \Delta t)\dot{m}_{i,n+1}^{k}$.
+
+- **Conservação de Momento Lateral (Gap $g$):** acrescenta-se ao lado esquerdo da Eq. 3.4 o termo inercial temporal:
+  $$\frac{w'^{k+1}_{g,n+1} - w'^{k}_{g,n+1}}{\Delta t} \quad [\text{Pa}]$$
+  correspondendo a $a_w \mathrel{+}= 1 / \Delta t$ e $\text{RHS}_w \mathrel{+}= w'^{k}_{g,n+1} / \Delta t$.
+
+- **Estabilização por Compressibilidade em $P'$:** nas iterações externas do esquema SIMPLE transiente (especialmente em despressurizações bifásicas e $\Delta t$ pequeno), adiciona-se à diagonal da matriz SPD de correção de pressão $P'$ o termo:
+  $$d_{\text{comp},n,i} = V_{n,i}\,\frac{\max(\partial\rho/\partial P,\,0)}{\Delta t}$$
+  Em regime de ebulição sub-resfriada ($\alpha > 10^{-6}$ com $h < h_f$), adota-se o *fallback* seguro $\partial\rho/\partial P = \max\!\left((\partial\rho/\partial P)_{\text{líq}},\,(\partial\rho/\partial P)_{2\phi}\right)$, evitando zerar $d_{\text{comp},n,i}$. O polimento final ocorre em dois estágios: primeiro aperta-se a tolerância linear PCG para $10^{-12}$ e, somente quando os resíduos de pressão, entalpia e densidade já estão abaixo de $10^{-8}$, zera-se $d_{\text{comp},n,i}$ para assegurar conservação discreta exata de massa ($\varepsilon_{\text{massa}} < 10^{-12}$). A sub-relaxação de densidade bifásica permanece contínua (sem descontinuidade em limiares de resíduo), e guardas explícitos de finitude e singularidade abortam imediatamente iterações divergentes sem propagar `NaN`/`Inf` ao solver linear.
+
+### 11.2 Condução Radial 1D Transiente e Tubo Aquecedor (PSBT)
+
+Para cada fatia axial $n$ de cada vareta $r$, a equação radial cilíndrica transiente é:
+$$\rho_m \frac{\partial u_m(T)}{\partial t} = \frac{1}{r}\frac{\partial}{\partial r}\left(r\,k_m(T)\frac{\partial T}{\partial r}\right) + q'''(r, z_n, t)$$
+onde $u_m(T) = \int_0^T c_{p,m}(s)\,ds$ [$\text{J/kg}$] é a entalpia específica exata do sólido (avaliada analiticamente para leis `constant`, `polynomial` e `tabulated` de `materials.yaml`). No esquema Backward Euler, define-se o calor específico efetivo de passo:
+$$c_{p,\text{eff}}(T^{k+1}, T^{k}) = \frac{u_m(T^{k+1}) - u_m(T^{k})}{T^{k+1} - T^{k}}$$
+garantindo conservação discreta exata de energia sólida mesmo sob $c_p(T)$ variável.
+
+Dois perfis geométricos são suportados sobre um **único sistema TDMA radial acoplado**:
+1. **Vareta PWR (`pwr_pellet`):** pastilha ($r \in [0, r_f]$) com geração uniforme $q''' = q'_{\text{gen}}/(\pi r_f^2)$, *gap* de gás acoplado via condutância equivalente $G_{\text{gap}}$ e revestimento ($r \in [r_{\text{ci}}, r_{\text{co}}]$) sem geração interna.
+2. **Tubo aquecedor oco ou isolado (`heater_tube`):** usado em seções de teste elétricas (como OECD/NEA PSBT em Inconel 600), com geração Joule na parede metálica $q''' = q'_{\text{gen}}/[\pi(r_{\text{co}}^2 - r_{\text{ci},n}^2)]$, raio interno opcionalmente variável axialmente $r_{\text{ci},n}$ (perfil cossenoidal) e núcleo isolante interno opcional (`boron_nitride` / `alumina`, $q''' = 0$).
+
+A condição de contorno externa em $r = r_{\text{co}}$ é do tipo Robin não-linear linearizada por Newton/Picard:
+$$q''_{\text{wall}}(T_{\text{co}}) = \max\!\left[h_{\text{DB}}(T_{\text{co}} - T_{\text{bulk}}),\; C_{\text{Thom}}(P)\,(T_{\text{co}} - T_{\text{sat}})^2\right], \qquad C_{\text{Thom}}(P) = \frac{10^6}{\left[22.65\,e^{-P / 8.7\times 10^6}\right]^2}$$
+com derivada exata $\partial q''_{\text{wall}}/\partial T_{\text{co}}$ eliminando $T_{\text{co}}$ diretamente na última linha do TDMA (com gancho `mode` reservado para a curva pós-CHF em `v0.6.0`).
+
+### 11.3 Acoplamento Picard *Tight* e Conservação Global Combinada
+
+Em cada passo $\Delta t$, `SubchannelSession` executa iteração implícita de Picard entre cinética/decaimento $\leftrightarrow$ condução radial das varetas $\leftrightarrow$ solver SIMPLE do fluido até convergência simultânea de $\max |\Delta T_{\text{clad}}|$, erro relativo de $q'_{\text{wall}}$ e $|\Delta n_{\text{rel}}|$:
+- A potência gerada $q'_{\text{gen}}$ permanece em `fuel_state.linear_power`, enquanto o fluxo efetivo na superfície da parede $q'_{\text{wall}}$ (somado a eventual $q'_\gamma$) alimenta `state.linear_power`, a energia do fluido e o cálculo de **DNBR**.
+- Os invariantes obrigatórios de conservação transiente são:
+  $$\varepsilon_{\text{massa}} = \frac{\left|\frac{M^{k+1}-M^k}{\Delta t} + \sum_i \dot{m}_{i,N_z}^{k+1} - \sum_i \dot{m}_{i,0}^{k+1}\right|}{\max\!\left(\sum_i \dot{m}_{i,0}^{k+1}, 10^{-30}\right)} < 10^{-12}$$
+  $$\varepsilon_{\text{energia}} = \frac{\left|\frac{U_{\text{fluido}}^{k+1}-U_{\text{fluido}}^k}{\Delta t} + \frac{U_{\text{varetas}}^{k+1}-U_{\text{varetas}}^k}{\Delta t} + E_{\text{out}} - E_{\text{in}} - \sum_{n,i} V_{n,i}\frac{P_{i,n}^{k+1}-P_{i,n}^k}{\Delta t} - Q_{\text{gen}}\right|}{\max(|Q_{\text{gen}}|, |E_{\text{in}}|, 10^{-30})} < 10^{-11}$$
+
+### 11.4 Cinética Pontual 0D (6 Grupos) e Calor de Decaimento Dinâmico
+
+Todos os parâmetros nucleares residem exclusivamente em `src/pysubchannel/data/kinetics.yaml`:
+- **Cinética Pontual 0D (PKE):**
+  $$\frac{dn_{\text{rel}}}{dt} = \frac{\rho(t) - \beta}{\Lambda} n_{\text{rel}}(t) + \sum_{g=1}^{G} \lambda_g C_g(t), \qquad \frac{dC_g}{dt} = \frac{\beta_g}{\Lambda} n_{\text{rel}}(t) - \lambda_g C_g(t)$$
+  $$\rho(t) = \rho_{\text{ext}}(t) + \alpha_D (T_D - T_{D,\text{ref}}) + \alpha_M (T_M - T_{M,\text{ref}}) + \alpha_\rho (\rho_{\text{cool}} - \rho_{\text{cool,ref}})$$
+  Integrado em Backward Euler com eliminação escalar exata de $C_g^{k+1}$ ($O(G)$ por subpasso) e sub-stepping interno adaptativo mantendo $|(\rho - \beta) h / \Lambda| \le 0.25$ para estabilidade e positividade mesmo em excursões pronto-críticas ($\rho > \beta$). Guardas estritos exigem denominador positivo (`denom > 1e-12`) e amplitude finita ($0 \le n_{\text{rel}} \le 10^{12}$) em cada subpasso, abortando explicitamente com erro claro em caso de reatividade excessiva ou passo $\Delta t$ incompatível (evitando *overflow* para `inf` ou inversão espúria de sinal).
+
+- **Calor de Decaimento Dinâmico (ANSI/ANS-5.1-1979 / ANS-73 + Actinídeos $^{239}\text{U}\to{}^{239}\text{Np}$):**
+  $$\frac{dD_j}{dt} = \frac{\alpha_j}{Q_{\text{fiss}}} P_{\text{imm}}(t) - \lambda_j D_j(t)$$
+  Integrado analiticamente via função exponencial exata $1 - e^{-\lambda_j \Delta t} = -\text{expm1}(-\lambda_j \Delta t)$ para cada grupo $j$ (garantindo positividade e precisão independente de $\Delta t$). A cadeia de captura de $^{238}\text{U}$ ($^{239}\text{U} \to {}^{239}\text{Np}$) é integrada pela solução analítica exata de Bateman em 2 estágios (em potência térmica $A_U, A_{Np}$ [$\text{W}$]), com constante de decaimento e energia recuperável de `kinetics.yaml`.
+  - **Normalização em $t = 0$:** a potência nominal total informada em `operating` satisfaz $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$ em equilíbrio para o tempo de operação prévio $T_{\text{op}}$ (`operating_time_s`, padrão $3.1536\times 10^7\text{ s}$ = 1 ano), com $P_{\text{decay},0} = F_s \sum_j D_{j,0} + F_s(A_{U,0} + A_{Np,0})$.
+
+### 11.5 Envelope de Validade (`v0.4.0`)
+
+A versão `v0.4.0` cobre regime **pré-CHF** ($h \le h_g(P)$) e **escoamento axial ascendente** ($\dot{m} \ge 0$). Tentativas de entrada persistente em vapor superaquecido ou reversão axial emitem erro explícito; a curva pós-CHF com *rewet*, `FluidTable2D` `v2` e reversão axial estão planejadas para `v0.6.0` (após os adaptadores multifísicos de `v0.5.0`).
+
+---
+
+## 12. Referências Bibliográficas
+1. **ANSI/ANS-5.1-1979.** *American National Standard for Decay Heat Power in Light Water Reactors*, American Nuclear Society (reproduzido em NUREG/CR-5535 / RELAP5; também versão preliminar ANS-73 11 grupos).
+2. **Beus, S. G. (1970).** *Two-Phase Turbulent Mixing Model for Flow in Rod Bundles*, WAPD-T-2438, Bettis Atomic Power Laboratory.
+3. **Boone, M. L., King, S. J., Pulver, E. F., Jeon, K.-L., Esteves, R., & Kurinčič, B. (2004).** *Development of an Advanced 16x16 Westinghouse Type PWR Fuel Assembly for Slovenia*, Proc. 5th International Conference on Nuclear Option in Countries with Small and Medium Electricity Grids, Dubrovnik, Croatia, May 16–20, 2004, pp. 1–11.
+4. **Bowring, R. W. (1962).** *Physical Model, Based on Bubble Detachment, and Calculation of Steam Voidage in the Sub-Cooled Region of a Heated Channel*, OECD Halden Reactor Project Report HPR-10.
+5. **Chexal, B., Lellouche, G., Horowitz, J., & Healzer, J. (1992).** *A Void Fraction Correlation for Generalized Applications*, Prog. Nucl. Energy, 27(4), 255–295.
+6. **Chun, T. H., & Oh, D. S. (1998).** *A Pressure Drop Model for Spacer Grids With and Without Flow Mixing Vanes*, J. Nucl. Sci. Technol., 35(7), 508–510.
+7. **Faria, E. F., & Sadde, L. M. (2011).** *Optimum Moderation in Criticality Safety Evaluations at Nuclear Fuel Fabrication Facility*, Proc. 2011 International Nuclear Atlantic Conference — INAC 2011, Belo Horizonte, MG, Brazil, Oct. 24–28, 2011, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tabela 8, p. 8).
+8. **Fink, J. K. (2000).** *Thermophysical Properties of Uranium Dioxide*, J. Nucl. Mater., 279(1), 1–18.
+9. **Imke, U., & Sanchez, V. H. (2012).** *Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, Sci. Technol. Nucl. Install., 2012, Article ID 465059.
+10. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
+11. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
+12. **Keepin, G. R. (1965).** *Physics of Nuclear Kinetics*, Addison-Wesley, Reading, MA (parâmetros de 6 grupos de nêutrons atrasados para $^{235}\text{U}$ e $^{239}\text{Pu}$).
+13. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
+14. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
+15. **OECD/NEA (2012).** *International Benchmark on Pressurized Water Reactor Sub-Channel and Bundle Tests (PSBT)*, Vol. I–III, NEA/NSC/DOC(2012)1.
+16. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
+17. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
+18. **Santos, A. A. C. dos (2012).** *Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR*, Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Nov. 2012 (Anexo A, pp. 178–180; Cap. 3–4).
+19. **Special Metals Corporation (2008).** *INCONEL alloy 600 — Technical Bulletin SMC-027* (densidade, calor específico e condutividade térmica).
+20. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
+21. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
+22. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.

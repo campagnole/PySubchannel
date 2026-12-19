@@ -20,7 +20,7 @@ from pysubchannel.backends.base import SolverConfig
 from pysubchannel.benchmarks.psbt import PSBT_B5_RUN_5_1121, PSBT_S1_CASES
 from pysubchannel.core.builders import get_standard_guide_tube_positions
 from pysubchannel.core.core_map import VALID_FIDELITIES
-from pysubchannel.core.database import MaterialDatabase, SpacerGridDatabase
+from pysubchannel.core.database import KineticsDatabase, MaterialDatabase, SpacerGridDatabase
 from pysubchannel.core.grids import LocalAxialBlockageSpec, SpacerGridSpec
 from pysubchannel.io.presets import (
     deep_merge_input_dicts,
@@ -33,6 +33,7 @@ from pysubchannel.io.presets import (
     resolve_db_template_path,
     resolve_preset_path,
 )
+from pysubchannel.io.schedules import TimeSchedule
 from pysubchannel.io.schema import (
     BUNDLE_GEOMETRY_FIELDS,
     BYPASS_FIELDS,
@@ -40,8 +41,10 @@ from pysubchannel.io.schema import (
     CORE_ASSEMBLY_FIELDS,
     CORE_ASSEMBLY_TYPE_FIELDS,
     CORE_GEOMETRY_FIELDS,
+    DECAY_HEAT_FIELDS,
     FLUID_FIELDS,
     FUEL_FIELDS,
+    KINETICS_FIELDS,
     LIMITS_FIELDS,
     LOCAL_BLOCKAGE_ITEM_FIELDS,
     LOWER_NOZZLE_FIELDS,
@@ -57,6 +60,7 @@ from pysubchannel.io.schema import (
     SPACER_GRIDS_FIELDS,
     SPIDER_FIELDS,
     TOP_LEVEL_SCHEMA,
+    TRANSIENT_FIELDS,
     UPPER_NOZZLE_FIELDS,
     FieldSpec,
     InputIssue,
@@ -266,6 +270,72 @@ class FuelInput:
     clad_material: str = "zircaloy_4"
     fuel_porosity: float | None = None
     materials_db: str | None = None
+    rod_type: str = "pwr_pellet"
+    insulator_material: str | None = None
+    n_insulator_rings: int = 0
+    r_inner_insulator: float = 0.0
+    wall_thickness_z: tuple[float, ...] | None = None
+
+
+@dataclass(frozen=True)
+class DecayHeatInput:
+    enabled: bool = False
+    preset: str = "ans51_1979_u235_thermal"
+    operating_time_s: float = 3.1536e7
+    safety_factor: float = 1.0
+    include_actinides: bool = True
+    capture_ratio: float | None = None
+
+
+@dataclass(frozen=True)
+class PointKineticsInput:
+    enabled: bool = False
+    preset: str = "pwr_uo2_boc"
+    lambda_gen: float | None = None
+    alpha_doppler: float = 0.0
+    alpha_moderator: float = 0.0
+    alpha_density: float = 0.0
+    rho_ext: tuple[tuple[float, float], ...] | None = None
+    rho_ext_interpolation: str = "linear"
+
+
+@dataclass(frozen=True)
+class TransientInput:
+    enabled: bool = True
+    t_start: float = 0.0
+    t_end: float = 10.0
+    dt: float = 0.25
+    dt_min: float = 1.0e-5
+    dt_max: float | None = None
+    auto_substep: bool = True
+    max_picard: int = 20
+    tol_t_clad: float = 1.0e-4
+    tol_q_wall: float = 1.0e-6
+    relax_q_wall: float = 1.0
+    relax_rho: float = 0.7
+    compressibility_stab: bool = True
+    init_checkpoint: str | None = None
+    interpolation: str = "linear"
+    power: tuple[tuple[float, float], ...] | None = None
+    power_interpolation: str = "linear"
+    power_factor: tuple[tuple[float, float], ...] | None = None
+    power_factor_interpolation: str = "linear"
+    power_3d_file: str | None = None
+    power_3d_interpolation: str = "linear"
+    mass_flow: tuple[tuple[float, float], ...] | None = None
+    mass_flow_interpolation: str = "linear"
+    mass_flow_factor: tuple[tuple[float, float], ...] | None = None
+    mass_flow_factor_interpolation: str = "linear"
+    t_inlet: tuple[tuple[float, float], ...] | None = None
+    t_inlet_interpolation: str = "linear"
+    h_inlet: tuple[tuple[float, float], ...] | None = None
+    h_inlet_interpolation: str = "linear"
+    pressure_out: tuple[tuple[float, float], ...] | None = None
+    pressure_out_interpolation: str = "linear"
+    spider_position: tuple[tuple[float, float], ...] | None = None
+    spider_position_interpolation: str = "linear"
+    kinetics: PointKineticsInput = field(default_factory=PointKineticsInput)
+    decay_heat: DecayHeatInput = field(default_factory=DecayHeatInput)
 
 
 @dataclass(frozen=True)
@@ -289,6 +359,10 @@ class OutputsInput:
     vtk_binary: bool = True
     vtk_fuel_rods: bool = True
     print_summary: bool = True
+    timeseries_csv: bool = True
+    vtk_pvd: bool = False
+    vtk_interval: float | None = None
+    checkpoint_interval: float | None = None
 
 
 @dataclass(frozen=True)
@@ -307,6 +381,7 @@ class SimulationInput:
     solver: SolverConfig = field(default_factory=SolverConfig)
     limits: LimitsInput = field(default_factory=LimitsInput)
     outputs: OutputsInput = field(default_factory=OutputsInput)
+    transient: TransientInput | None = None
     source_path: Path | None = None
     base_dir: Path | None = None
 
@@ -3432,6 +3507,41 @@ def _parse_fuel(
     f_mat = _validate_string(sec, "fuel_material", FUEL_FIELDS["fuel_material"], "fuel.fuel_material", line_map, issues, default="uo2_95td")
     c_mat = _validate_string(sec, "clad_material", FUEL_FIELDS["clad_material"], "fuel.clad_material", line_map, issues, default="zircaloy_4")
     f_por = _validate_float(sec, "fuel_porosity", FUEL_FIELDS["fuel_porosity"], "fuel.fuel_porosity", line_map, issues, default=None)
+    rod_type = _validate_enum(sec, "rod_type", FUEL_FIELDS["rod_type"], "fuel.rod_type", line_map, issues, default="pwr_pellet")
+    ins_mat = _validate_string(sec, "insulator_material", FUEL_FIELDS["insulator_material"], "fuel.insulator_material", line_map, issues, default=None)
+    n_ins = _validate_int(sec, "n_insulator_rings", FUEL_FIELDS["n_insulator_rings"], "fuel.n_insulator_rings", line_map, issues, default=0)
+    r_in_ins = _validate_float(sec, "r_inner_insulator", FUEL_FIELDS["r_inner_insulator"], "fuel.r_inner_insulator", line_map, issues, default=0.0)
+    wt_z_tuple: tuple[float, ...] | None = None
+    if "wall_thickness_z" in sec and sec["wall_thickness_z"] is not None:
+        raw_wt = sec["wall_thickness_z"]
+        if is_banana_token(raw_wt) or not isinstance(raw_wt, Sequence) or isinstance(raw_wt, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    FUEL_FIELDS["wall_thickness_z"],
+                    "fuel.wall_thickness_z",
+                    raw_wt,
+                    "wall_thickness_z deve ser uma lista de espessuras (em m ou com unidade de comprimento).",
+                    line_map,
+                )
+            )
+        else:
+            parsed_wt: list[float] = []
+            for idx, item in enumerate(raw_wt):
+                v_wt, err_wt = parse_quantity(item, "length")
+                if v_wt is None or v_wt <= 0.0:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            FUEL_FIELDS["wall_thickness_z"],
+                            f"fuel.wall_thickness_z[{idx}]",
+                            item,
+                            err_wt or "Espessura de parede deve ser estritamente positiva.",
+                            line_map,
+                        )
+                    )
+                else:
+                    parsed_wt.append(float(v_wt))
+            if parsed_wt and len(parsed_wt) == len(raw_wt):
+                wt_z_tuple = tuple(parsed_wt)
 
     # Valida nomes de materiais e preset contra o banco modular (quando não usa materials_db relativo inexistente ainda)
     mat_db_obj: MaterialDatabase | None = None
@@ -3460,14 +3570,23 @@ def _parse_fuel(
                     f_mat = p_rec.fuel_material
                 if "clad_material" not in sec:
                     c_mat = p_rec.clad_material
+                if "rod_type" not in sec and p_rec.rod_type:
+                    rod_type = p_rec.rod_type
+                if "insulator_material" not in sec and ins_mat is None:
+                    ins_mat = p_rec.insulator_material
+                if "n_insulator_rings" not in sec and p_rec.n_insulator_rings > 0:
+                    n_ins = p_rec.n_insulator_rings
+                if "r_inner_insulator" not in sec and p_rec.r_inner_insulator > 0.0:
+                    r_in_ins = p_rec.r_inner_insulator
             except KeyError as exc:
                 issues.append(
                     _make_banana_or_invalid_issue(
                         FUEL_FIELDS["preset"], "fuel.preset", f_preset, str(exc), line_map
                     )
                 )
+        eff_rt = (rod_type or "pwr_pellet").strip().lower()
         if not ck:
-            if f_mat is not None:
+            if eff_rt != "heater_tube" and f_mat is not None:
                 try:
                     mat_db_obj.get(f_mat)
                 except KeyError as exc:
@@ -3485,25 +3604,69 @@ def _parse_fuel(
                             FUEL_FIELDS["clad_material"], "fuel.clad_material", c_mat, str(exc), line_map
                         )
                     )
+            if eff_rt == "heater_tube" and ins_mat is not None:
+                try:
+                    mat_db_obj.get(ins_mat)
+                except KeyError as exc:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            FUEL_FIELDS["insulator_material"], "fuel.insulator_material", ins_mat, str(exc), line_map
+                        )
+                    )
 
-    # Verifica hierarquia radial r_fuel < r_clad_inner < r_clad_outer
+    # Verifica hierarquia radial
     if enabled:
         rd = rod_diameter if rod_diameter is not None else 9.50e-3
         sc = rd / 9.50e-3
-        rf_eff = 4.095e-3 * sc if rf is None else rf
+        eff_rt = (rod_type or "pwr_pellet").strip().lower()
         rci_eff = 4.180e-3 * sc if rci is None else rci
         rco_eff = 0.5 * rd if rco is None else rco
-        if not (rf_eff < rci_eff < rco_eff):
-            issues.append(
-                _make_banana_or_invalid_issue(
-                    FUEL_FIELDS["r_fuel"],
-                    "fuel.r_fuel",
-                    sec.get("r_fuel", rf_eff),
-                    f"Os raios da vareta devem obedecer 0 < r_fuel ({rf_eff * 1e3:.3f} mm) < "
-                    f"r_clad_inner ({rci_eff * 1e3:.3f} mm) < r_clad_outer ({rco_eff * 1e3:.3f} mm).",
-                    line_map,
+        if eff_rt == "heater_tube":
+            if not (0.0 < rci_eff < rco_eff):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        FUEL_FIELDS["r_clad_inner"],
+                        "fuel.r_clad_inner",
+                        sec.get("r_clad_inner", rci_eff),
+                        f"Em heater_tube, 0 < r_clad_inner ({rci_eff * 1e3:.3f} mm) < "
+                        f"r_clad_outer ({rco_eff * 1e3:.3f} mm).",
+                        line_map,
+                    )
                 )
-            )
+            if wt_z_tuple is not None and any(w >= rco_eff for w in wt_z_tuple):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        FUEL_FIELDS["wall_thickness_z"],
+                        "fuel.wall_thickness_z",
+                        sec.get("wall_thickness_z"),
+                        f"Toda espessura em wall_thickness_z deve ser < r_clad_outer ({rco_eff * 1e3:.3f} mm).",
+                        line_map,
+                    )
+                )
+            if (n_ins or 0) > 0 and ins_mat is None and not ck:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        FUEL_FIELDS["insulator_material"],
+                        "fuel.insulator_material",
+                        sec.get("insulator_material"),
+                        "heater_tube com n_insulator_rings > 0 requer insulator_material "
+                        "(ex.: `boron_nitride`, `alumina`).",
+                        line_map,
+                    )
+                )
+        else:
+            rf_eff = 4.095e-3 * sc if rf is None else rf
+            if not (rf_eff < rci_eff < rco_eff):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        FUEL_FIELDS["r_fuel"],
+                        "fuel.r_fuel",
+                        sec.get("r_fuel", rf_eff),
+                        f"Os raios da vareta devem obedecer 0 < r_fuel ({rf_eff * 1e3:.3f} mm) < "
+                        f"r_clad_inner ({rci_eff * 1e3:.3f} mm) < r_clad_outer ({rco_eff * 1e3:.3f} mm).",
+                        line_map,
+                    )
+                )
 
     return FuelInput(
         enabled=default_enabled if enabled is None else enabled,
@@ -3521,6 +3684,11 @@ def _parse_fuel(
         clad_material="zircaloy_4" if c_mat is None else c_mat,
         fuel_porosity=f_por,
         materials_db=f_mat_db,
+        rod_type="pwr_pellet" if rod_type is None else rod_type,
+        insulator_material=ins_mat,
+        n_insulator_rings=0 if n_ins is None else n_ins,
+        r_inner_insulator=0.0 if r_in_ins is None else r_in_ins,
+        wall_thickness_z=wt_z_tuple,
     )
 
 
@@ -3629,6 +3797,10 @@ def _parse_outputs(
     vtk_bin = _validate_bool(sec, "vtk_binary", OUTPUTS_FIELDS["vtk_binary"], "outputs.vtk_binary", line_map, issues, default=True)
     vtk_rods = _validate_bool(sec, "vtk_fuel_rods", OUTPUTS_FIELDS["vtk_fuel_rods"], "outputs.vtk_fuel_rods", line_map, issues, default=True)
     ps = _validate_bool(sec, "print_summary", OUTPUTS_FIELDS["print_summary"], "outputs.print_summary", line_map, issues, default=True)
+    ts_csv = _validate_bool(sec, "timeseries_csv", OUTPUTS_FIELDS["timeseries_csv"], "outputs.timeseries_csv", line_map, issues, default=True)
+    vtk_pvd = _validate_bool(sec, "vtk_pvd", OUTPUTS_FIELDS["vtk_pvd"], "outputs.vtk_pvd", line_map, issues, default=False)
+    vtk_iv = _validate_float(sec, "vtk_interval", OUTPUTS_FIELDS["vtk_interval"], "outputs.vtk_interval", line_map, issues, default=None)
+    ckpt_iv = _validate_float(sec, "checkpoint_interval", OUTPUTS_FIELDS["checkpoint_interval"], "outputs.checkpoint_interval", line_map, issues, default=None)
     return OutputsInput(
         directory="results" if directory is None else directory,
         prefix=prefix,
@@ -3639,6 +3811,304 @@ def _parse_outputs(
         vtk_binary=True if vtk_bin is None else vtk_bin,
         vtk_fuel_rods=True if vtk_rods is None else vtk_rods,
         print_summary=True if ps is None else ps,
+        timeseries_csv=True if ts_csv is None else ts_csv,
+        vtk_pvd=False if vtk_pvd is None else vtk_pvd,
+        vtk_interval=vtk_iv,
+        checkpoint_interval=ckpt_iv,
+    )
+
+
+def _parse_schedule_field(
+    sec: Mapping[str, Any],
+    key: str,
+    spec: FieldSpec,
+    path: str,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+    *,
+    default_interp: str = "linear",
+    value_quantity: str | None = None,
+    beta_eff: float | None = None,
+    base_dir: Path | None = None,
+) -> tuple[tuple[tuple[float, float], ...] | None, str]:
+    if key not in sec or sec[key] is None:
+        return None, default_interp
+    raw = sec[key]
+    if is_banana_token(raw):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                spec, path, raw, f'Consulta "banana" em `{path}`.', line_map
+            )
+        )
+        return None, default_interp
+    interp = default_interp
+    try:
+        if isinstance(raw, Mapping):
+            bad_k = [k for k in raw if k not in ("points", "file", "interpolation")]
+            if bad_k:
+                raise ValueError(f"Chaves desconhecidas em `{path}`: {bad_k}. Use 'points', 'file' e 'interpolation'.")
+            if "interpolation" in raw and raw["interpolation"] is not None:
+                interp = str(raw["interpolation"]).strip().lower()
+            if "file" in raw and raw["file"] is not None:
+                fp = Path(str(raw["file"]))
+                if not fp.is_absolute() and base_dir is not None:
+                    fp = (base_dir / fp).resolve()
+                sched = TimeSchedule.from_csv(
+                    fp, interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
+                )
+            elif "points" in raw and raw["points"] is not None:
+                sched = TimeSchedule.from_pairs(
+                    raw["points"], interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
+                )
+            else:
+                raise ValueError(f"Informe 'points' ou 'file' em `{path}`.")
+        elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+            sched = TimeSchedule.from_pairs(
+                raw, interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
+            )
+        elif isinstance(raw, str) and (
+            raw.strip().lower().endswith(".csv") or "/" in raw or "\\" in raw
+        ):
+            fp = Path(raw.strip())
+            if not fp.is_absolute() and base_dir is not None:
+                fp = (base_dir / fp).resolve()
+            sched = TimeSchedule.from_csv(
+                fp, interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
+            )
+        else:
+            sched = TimeSchedule.from_pairs(
+                [[0.0, raw]], interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
+            )
+        pairs = tuple((float(t), float(v)) for t, v in zip(sched.times, sched.values, strict=True))
+        return pairs, sched.interpolation
+    except Exception as exc:
+        issues.append(_make_banana_or_invalid_issue(spec, path, raw, str(exc), line_map))
+        return None, default_interp
+
+
+def _parse_transient(
+    root: Mapping[str, Any],
+    mode: str,
+    core_in: CoreGeometryInput | None,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+    *,
+    base_dir: Path | None = None,
+) -> TransientInput | None:
+    if "transient" not in root or root["transient"] is None:
+        return None
+    sec = _extract_section(
+        root, "transient", TOP_LEVEL_SCHEMA["transient"], "transient", line_map, issues
+    )
+    if not sec:
+        return None
+
+    enabled = _validate_bool(sec, "enabled", TRANSIENT_FIELDS["enabled"], "transient.enabled", line_map, issues, default=True)
+    t_start = _validate_float(sec, "t_start", TRANSIENT_FIELDS["t_start"], "transient.t_start", line_map, issues, default=0.0)
+    t_end = _validate_float(sec, "t_end", TRANSIENT_FIELDS["t_end"], "transient.t_end", line_map, issues, default=10.0)
+    dt = _validate_float(sec, "dt", TRANSIENT_FIELDS["dt"], "transient.dt", line_map, issues, default=0.25)
+    dt_min = _validate_float(sec, "dt_min", TRANSIENT_FIELDS["dt_min"], "transient.dt_min", line_map, issues, default=1.0e-5)
+    dt_max = _validate_float(sec, "dt_max", TRANSIENT_FIELDS["dt_max"], "transient.dt_max", line_map, issues, default=None)
+    auto_sub = _validate_bool(sec, "auto_substep", TRANSIENT_FIELDS["auto_substep"], "transient.auto_substep", line_map, issues, default=True)
+    max_pic = _validate_int(sec, "max_picard", TRANSIENT_FIELDS["max_picard"], "transient.max_picard", line_map, issues, default=20)
+    tol_tc = _validate_float(sec, "tol_t_clad", TRANSIENT_FIELDS["tol_t_clad"], "transient.tol_t_clad", line_map, issues, default=1.0e-4)
+    tol_qw = _validate_float(sec, "tol_q_wall", TRANSIENT_FIELDS["tol_q_wall"], "transient.tol_q_wall", line_map, issues, default=1.0e-6)
+    rel_qw = _validate_float(sec, "relax_q_wall", TRANSIENT_FIELDS["relax_q_wall"], "transient.relax_q_wall", line_map, issues, default=1.0)
+    rel_rho = _validate_float(sec, "relax_rho", TRANSIENT_FIELDS["relax_rho"], "transient.relax_rho", line_map, issues, default=0.7)
+    comp_stab = _validate_bool(sec, "compressibility_stab", TRANSIENT_FIELDS["compressibility_stab"], "transient.compressibility_stab", line_map, issues, default=True)
+    init_ckpt = _validate_string(sec, "init_checkpoint", TRANSIENT_FIELDS["init_checkpoint"], "transient.init_checkpoint", line_map, issues, default=None)
+    interp = _validate_enum(sec, "interpolation", TRANSIENT_FIELDS["interpolation"], "transient.interpolation", line_map, issues, default="linear") or "linear"
+    p3d_file = _validate_string(sec, "power_3d_file", TRANSIENT_FIELDS["power_3d_file"], "transient.power_3d_file", line_map, issues, default=None)
+
+    kdb = KineticsDatabase.default()
+
+    # Decay heat
+    dh_in = DecayHeatInput()
+    dh_sec = _extract_section(
+        sec, "decay_heat", TRANSIENT_FIELDS["decay_heat"], "transient.decay_heat", line_map, issues
+    )
+    if dh_sec:
+        dh_en = _validate_bool(dh_sec, "enabled", DECAY_HEAT_FIELDS["enabled"], "transient.decay_heat.enabled", line_map, issues, default=False)
+        dh_preset = _validate_string(dh_sec, "preset", DECAY_HEAT_FIELDS["preset"], "transient.decay_heat.preset", line_map, issues, default="ans51_1979_u235_thermal") or "ans51_1979_u235_thermal"
+        dh_top: float | None = 3.1536e7
+        if "operating_time_s" in dh_sec and dh_sec["operating_time_s"] is not None:
+            raw_top = dh_sec["operating_time_s"]
+            if isinstance(raw_top, str) and raw_top.strip().lower() in ("inf", "infinity", "+inf"):
+                dh_top = math.inf
+            elif isinstance(raw_top, (int, float)) and math.isinf(float(raw_top)) and float(raw_top) > 0:
+                dh_top = math.inf
+            else:
+                dh_top = _validate_float(dh_sec, "operating_time_s", DECAY_HEAT_FIELDS["operating_time_s"], "transient.decay_heat.operating_time_s", line_map, issues, default=3.1536e7)
+        dh_sf = _validate_float(dh_sec, "safety_factor", DECAY_HEAT_FIELDS["safety_factor"], "transient.decay_heat.safety_factor", line_map, issues, default=1.0)
+        dh_act = _validate_bool(dh_sec, "include_actinides", DECAY_HEAT_FIELDS["include_actinides"], "transient.decay_heat.include_actinides", line_map, issues, default=True)
+        dh_cr = _validate_float(dh_sec, "capture_ratio", DECAY_HEAT_FIELDS["capture_ratio"], "transient.decay_heat.capture_ratio", line_map, issues, default=None)
+        if dh_en:
+            try:
+                kdb.get_decay_preset(dh_preset)
+            except KeyError as exc:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        DECAY_HEAT_FIELDS["preset"], "transient.decay_heat.preset", dh_preset, str(exc), line_map
+                    )
+                )
+        dh_in = DecayHeatInput(
+            enabled=bool(dh_en),
+            preset=dh_preset,
+            operating_time_s=3.1536e7 if dh_top is None else dh_top,
+            safety_factor=1.0 if dh_sf is None else dh_sf,
+            include_actinides=True if dh_act is None else dh_act,
+            capture_ratio=dh_cr,
+        )
+
+    # Point kinetics 0D
+    kin_in = PointKineticsInput()
+    beta_eff_val: float | None = None
+    kin_sec = _extract_section(
+        sec, "kinetics", TRANSIENT_FIELDS["kinetics"], "transient.kinetics", line_map, issues
+    )
+    if kin_sec:
+        k_en = _validate_bool(kin_sec, "enabled", KINETICS_FIELDS["enabled"], "transient.kinetics.enabled", line_map, issues, default=False)
+        k_preset = _validate_string(kin_sec, "preset", KINETICS_FIELDS["preset"], "transient.kinetics.preset", line_map, issues, default="pwr_uo2_boc") or "pwr_uo2_boc"
+        k_lam = _validate_float(kin_sec, "lambda_gen", KINETICS_FIELDS["lambda_gen"], "transient.kinetics.lambda_gen", line_map, issues, default=None)
+        k_ad = _validate_float(kin_sec, "alpha_doppler", KINETICS_FIELDS["alpha_doppler"], "transient.kinetics.alpha_doppler", line_map, issues, default=0.0)
+        k_am = _validate_float(kin_sec, "alpha_moderator", KINETICS_FIELDS["alpha_moderator"], "transient.kinetics.alpha_moderator", line_map, issues, default=0.0)
+        k_ar = _validate_float(kin_sec, "alpha_density", KINETICS_FIELDS["alpha_density"], "transient.kinetics.alpha_density", line_map, issues, default=0.0)
+        try:
+            dp = kdb.get_delayed_preset(k_preset)
+            beta_eff_val = float(dp.beta_total)
+        except KeyError as exc:
+            if k_en:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        KINETICS_FIELDS["preset"], "transient.kinetics.preset", k_preset, str(exc), line_map
+                    )
+                )
+        rho_pairs, rho_interp = _parse_schedule_field(
+            kin_sec,
+            "rho_ext",
+            KINETICS_FIELDS["rho_ext"],
+            "transient.kinetics.rho_ext",
+            line_map,
+            issues,
+            default_interp=interp,
+            value_quantity="reactivity",
+            beta_eff=beta_eff_val,
+            base_dir=base_dir,
+        )
+        kin_in = PointKineticsInput(
+            enabled=bool(k_en),
+            preset=k_preset,
+            lambda_gen=k_lam,
+            alpha_doppler=0.0 if k_ad is None else k_ad,
+            alpha_moderator=0.0 if k_am is None else k_am,
+            alpha_density=0.0 if k_ar is None else k_ar,
+            rho_ext=rho_pairs,
+            rho_ext_interpolation=rho_interp,
+        )
+
+    pow_pairs, pow_interp = _parse_schedule_field(sec, "power", TRANSIENT_FIELDS["power"], "transient.power", line_map, issues, default_interp=interp, value_quantity="power", base_dir=base_dir)
+    pf_pairs, pf_interp = _parse_schedule_field(sec, "power_factor", TRANSIENT_FIELDS["power_factor"], "transient.power_factor", line_map, issues, default_interp=interp, base_dir=base_dir)
+    mf_pairs, mf_interp = _parse_schedule_field(sec, "mass_flow", TRANSIENT_FIELDS["mass_flow"], "transient.mass_flow", line_map, issues, default_interp=interp, value_quantity="mass_flow", base_dir=base_dir)
+    mff_pairs, mff_interp = _parse_schedule_field(sec, "mass_flow_factor", TRANSIENT_FIELDS["mass_flow_factor"], "transient.mass_flow_factor", line_map, issues, default_interp=interp, base_dir=base_dir)
+    tin_pairs, tin_interp = _parse_schedule_field(sec, "t_inlet", TRANSIENT_FIELDS["t_inlet"], "transient.t_inlet", line_map, issues, default_interp=interp, value_quantity="temperature", base_dir=base_dir)
+    hin_pairs, hin_interp = _parse_schedule_field(sec, "h_inlet", TRANSIENT_FIELDS["h_inlet"], "transient.h_inlet", line_map, issues, default_interp=interp, value_quantity="enthalpy", base_dir=base_dir)
+    pout_pairs, pout_interp = _parse_schedule_field(sec, "pressure_out", TRANSIENT_FIELDS["pressure_out"], "transient.pressure_out", line_map, issues, default_interp=interp, value_quantity="pressure", base_dir=base_dir)
+    sp_pairs, sp_interp = _parse_schedule_field(sec, "spider_position", TRANSIENT_FIELDS["spider_position"], "transient.spider_position", line_map, issues, default_interp=interp, base_dir=base_dir)
+
+    ts_v = 0.0 if t_start is None else t_start
+    te_v = 10.0 if t_end is None else t_end
+    dt_v = 0.25 if dt is None else dt
+    dmin_v = 1.0e-5 if dt_min is None else dt_min
+
+    if enabled:
+        if te_v <= ts_v:
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["t_end"], "transient.t_end", te_v, f"t_end ({te_v}) deve ser > t_start ({ts_v}).", line_map))
+        if dt_max is not None and dt_max < dmin_v:
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["dt_max"], "transient.dt_max", dt_max, f"dt_max ({dt_max}) deve ser >= dt_min ({dmin_v}).", line_map))
+        if kin_in.enabled:
+            for bad_k in ("power", "power_factor", "power_3d_file"):
+                if bad_k in sec and sec[bad_k] is not None:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            TRANSIENT_FIELDS[bad_k],
+                            f"transient.{bad_k}",
+                            sec[bad_k],
+                            "Exclusividade mútua: com `kinetics.enabled: true`, não use "
+                            "`power`, `power_factor` nem `power_3d_file` (use `kinetics.rho_ext`).",
+                            line_map,
+                        )
+                    )
+        elif dh_in.enabled and p3d_file is not None:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    TRANSIENT_FIELDS["power_3d_file"],
+                    "transient.power_3d_file",
+                    p3d_file,
+                    "Com `decay_heat.enabled: true` e `kinetics.enabled: false`, use `power` ou "
+                    "`power_factor` para escalar o perfil espacial fixo (não `power_3d_file`).",
+                    line_map,
+                )
+            )
+        if pow_pairs is not None and pf_pairs is not None:
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["power"], "transient.power", sec.get("power"), "Informe apenas `power` OU `power_factor`.", line_map))
+        if mf_pairs is not None and mff_pairs is not None:
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["mass_flow"], "transient.mass_flow", sec.get("mass_flow"), "Informe apenas `mass_flow` OU `mass_flow_factor`.", line_map))
+        if tin_pairs is not None and hin_pairs is not None:
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["t_inlet"], "transient.t_inlet", sec.get("t_inlet"), "Informe apenas `t_inlet` OU `h_inlet`.", line_map))
+        if sp_pairs is not None:
+            has_spider = (
+                mode == "core"
+                and core_in is not None
+                and core_in.upper_nozzle is not None
+                and core_in.upper_nozzle.spider is not None
+            )
+            if not has_spider:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        TRANSIENT_FIELDS["spider_position"],
+                        "transient.spider_position",
+                        sec.get("spider_position"),
+                        "`spider_position` requer `geometry.type: core` com `geometry.nozzles.upper.spider` configurado.",
+                        line_map,
+                    )
+                )
+
+    return TransientInput(
+        enabled=True if enabled is None else enabled,
+        t_start=ts_v,
+        t_end=te_v,
+        dt=dt_v,
+        dt_min=dmin_v,
+        dt_max=dt_max,
+        auto_substep=True if auto_sub is None else auto_sub,
+        max_picard=20 if max_pic is None else max_pic,
+        tol_t_clad=1.0e-4 if tol_tc is None else tol_tc,
+        tol_q_wall=1.0e-6 if tol_qw is None else tol_qw,
+        relax_q_wall=1.0 if rel_qw is None else rel_qw,
+        relax_rho=0.7 if rel_rho is None else rel_rho,
+        compressibility_stab=True if comp_stab is None else comp_stab,
+        init_checkpoint=init_ckpt,
+        interpolation=interp,
+        power=pow_pairs,
+        power_interpolation=pow_interp,
+        power_factor=pf_pairs,
+        power_factor_interpolation=pf_interp,
+        power_3d_file=p3d_file,
+        power_3d_interpolation=interp,
+        mass_flow=mf_pairs,
+        mass_flow_interpolation=mf_interp,
+        mass_flow_factor=mff_pairs,
+        mass_flow_factor_interpolation=mff_interp,
+        t_inlet=tin_pairs,
+        t_inlet_interpolation=tin_interp,
+        h_inlet=hin_pairs,
+        h_inlet_interpolation=hin_interp,
+        pressure_out=pout_pairs,
+        pressure_out_interpolation=pout_interp,
+        spider_position=sp_pairs,
+        spider_position_interpolation=sp_interp,
+        kinetics=kin_in,
+        decay_heat=dh_in,
     )
 
 
@@ -3818,6 +4288,7 @@ def _parse_and_validate_input(
     solver_cfg = _parse_solver(data, eff_mode, line_map, issues)
     limits_in = _parse_limits(data, line_map, issues)
     outputs_in = _parse_outputs(data, line_map, issues)
+    transient_in = _parse_transient(data, eff_mode, core_in, line_map, issues, base_dir=base_dir)
 
     if issues or mode is None or operating_in is None:
         has_missing = any(i.is_missing for i in issues)
@@ -3841,6 +4312,7 @@ def _parse_and_validate_input(
         solver=solver_cfg,
         limits=limits_in,
         outputs=outputs_in,
+        transient=transient_in,
         source_path=source_path,
         base_dir=base_dir,
     )
@@ -4272,6 +4744,16 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         fu_d["r_clad_inner"] = fu.r_clad_inner
     if fu.r_clad_outer is not None:
         fu_d["r_clad_outer"] = fu.r_clad_outer
+    if fu.rod_type != "pwr_pellet":
+        fu_d["rod_type"] = fu.rod_type
+    if fu.insulator_material is not None:
+        fu_d["insulator_material"] = fu.insulator_material
+    if fu.n_insulator_rings > 0:
+        fu_d["n_insulator_rings"] = fu.n_insulator_rings
+    if fu.r_inner_insulator > 0.0:
+        fu_d["r_inner_insulator"] = fu.r_inner_insulator
+    if fu.wall_thickness_z is not None:
+        fu_d["wall_thickness_z"] = list(fu.wall_thickness_z)
     doc["fuel"] = fu_d
 
     # Solver
@@ -4331,7 +4813,84 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
     }
     if o.prefix is not None:
         o_d["prefix"] = o.prefix
+    if not o.timeseries_csv:
+        o_d["timeseries_csv"] = o.timeseries_csv
+    if o.vtk_pvd:
+        o_d["vtk_pvd"] = o.vtk_pvd
+    if o.vtk_interval is not None:
+        o_d["vtk_interval"] = o.vtk_interval
+    if o.checkpoint_interval is not None:
+        o_d["checkpoint_interval"] = o.checkpoint_interval
     doc["outputs"] = o_d
+
+    if sim.transient is not None:
+        tr = sim.transient
+        tr_d: dict[str, Any] = {
+            "enabled": tr.enabled,
+            "t_start": tr.t_start,
+            "t_end": tr.t_end,
+            "dt": tr.dt,
+            "dt_min": tr.dt_min,
+            "auto_substep": tr.auto_substep,
+            "max_picard": tr.max_picard,
+            "tol_t_clad": tr.tol_t_clad,
+            "tol_q_wall": tr.tol_q_wall,
+            "relax_q_wall": tr.relax_q_wall,
+            "relax_rho": tr.relax_rho,
+            "compressibility_stab": tr.compressibility_stab,
+            "interpolation": tr.interpolation,
+        }
+        if tr.dt_max is not None:
+            tr_d["dt_max"] = tr.dt_max
+        if tr.init_checkpoint is not None:
+            tr_d["init_checkpoint"] = tr.init_checkpoint
+        if tr.power_3d_file is not None:
+            tr_d["power_3d_file"] = tr.power_3d_file
+        for name, pairs, ip in (
+            ("power", tr.power, tr.power_interpolation),
+            ("power_factor", tr.power_factor, tr.power_factor_interpolation),
+            ("mass_flow", tr.mass_flow, tr.mass_flow_interpolation),
+            ("mass_flow_factor", tr.mass_flow_factor, tr.mass_flow_factor_interpolation),
+            ("t_inlet", tr.t_inlet, tr.t_inlet_interpolation),
+            ("h_inlet", tr.h_inlet, tr.h_inlet_interpolation),
+            ("pressure_out", tr.pressure_out, tr.pressure_out_interpolation),
+            ("spider_position", tr.spider_position, tr.spider_position_interpolation),
+        ):
+            if pairs is not None:
+                pts = [[t, v] for t, v in pairs]
+                tr_d[name] = pts if ip == tr.interpolation else {"points": pts, "interpolation": ip}
+        if tr.kinetics.enabled or tr.kinetics.rho_ext is not None:
+            k = tr.kinetics
+            kd: dict[str, Any] = {
+                "enabled": k.enabled,
+                "preset": k.preset,
+                "alpha_doppler": k.alpha_doppler,
+                "alpha_moderator": k.alpha_moderator,
+                "alpha_density": k.alpha_density,
+            }
+            if k.lambda_gen is not None:
+                kd["lambda_gen"] = k.lambda_gen
+            if k.rho_ext is not None:
+                rpts = [[t, v] for t, v in k.rho_ext]
+                kd["rho_ext"] = (
+                    rpts
+                    if k.rho_ext_interpolation == tr.interpolation
+                    else {"points": rpts, "interpolation": k.rho_ext_interpolation}
+                )
+            tr_d["kinetics"] = kd
+        if tr.decay_heat.enabled:
+            dh = tr.decay_heat
+            dhd: dict[str, Any] = {
+                "enabled": dh.enabled,
+                "preset": dh.preset,
+                "operating_time_s": "inf" if math.isinf(dh.operating_time_s) else dh.operating_time_s,
+                "safety_factor": dh.safety_factor,
+                "include_actinides": dh.include_actinides,
+            }
+            if dh.capture_ratio is not None:
+                dhd["capture_ratio"] = dh.capture_ratio
+            tr_d["decay_heat"] = dhd
+        doc["transient"] = tr_d
 
     return doc
 

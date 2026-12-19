@@ -4,13 +4,43 @@ Todas as mudanças relevantes de física, solver numérico, arquitetura e valida
 
 ---
 
-## [Unreleased] — Próxima Versão (`0.4.0+`)
+## [Unreleased] — Próxima Versão (`0.5.0+`)
 
-> **Fronteira de versão:** A tag **`v0.3.0`** consolida a **Onda 3 (Análise Multi-Escala de Núcleo Completo, Bocais, Bloqueios & Aranha RCCA)** com verificação completa de regressão zero na campanha OECD/NEA PSBT (`validation/psbt/results/v0.3.0/`), preservando intocadas as linhas de base **`v0.2.5`** (`validation/psbt/results/v0.2.5/`) e **`v0.2.0`** (`validation/psbt/results/v0.2.0/`). As versões **`v0.3.1`** (interface declarativa YAML + diagnóstico *banana*) e **`v0.3.2`** (núcleos heterogêneos com elementos distintos e combustível anômalo) preservam integralmente os kernels de feixe único e a regressão zero nos benchmarks PSBT `v0.3.0`.
+> **Fronteira de versão:** A tag **`v0.4.0`** consolida a **Onda 4 (Solver Transiente Implícito pré-CHF, Condução Radial 1D Transiente, Cinética Pontual 0D & Calor de Decaimento)** com verificação completa de regressão zero no estacionário/QS e ganhos dinâmicos na campanha OECD/NEA PSBT (`validation/psbt/results/v0.4.0/`), preservando intocadas as linhas de base **`v0.3.0`**, **`v0.2.5`** e **`v0.2.0`**.
 > **Regra obrigatória:** Qualquer futuro aprimoramento físico ou numérico deve avançar a versão em `pyproject.toml` e `src/pysubchannel/__init__.py` e executar `validation/psbt/run_psbt_validation.bat` (ou `.sh`) para registrar e comparar a nova linha de base em `validation/psbt/results/v<nova_versao>/`.
 
-### Aprimoramentos Planejados (`0.4.0+`)
-- Implementar solver transiente implícito acoplado à condução na vareta (**Onda 4**, `dt > 0`).
+### Aprimoramentos Planejados (`0.5.0+`)
+- **`v0.5.0` (Onda 5 — Acoplamento Multifísico):** camada `src/pysubchannel/coupling/` com `MeshMapper` conservativo, OpenMC (`openmc.lib` / *subprocess*), preCICE (OpenFOAM / OFFBEAT) e FMI 2.0 CS.
+- **`v0.6.0` (Pós-CHF & Reversão):** curva completa de ebulição pós-CHF, `FluidTable2D` `format_version = 2` (vapor superaquecido $h > h_g$) e *upwind* axial bidirecional ($\dot{m} < 0$).
+
+---
+
+## [0.4.0] — 2026-12-19 *(Onda 4 — Solver Transiente Implícito, Cinética Pontual 0D & Calor de Decaimento)*
+
+### Adicionado
+- **Cinética Pontual 0D & Calor de Decaimento (`src/pysubchannel/data/kinetics.yaml`, `src/pysubchannel/core/kinetics.py`, `core/database.py`):**
+  - Banco declarativo `kinetics.yaml` com presets `u235_thermal_keepin`, `pu239_thermal_keepin`, `pwr_uo2_boc`, `pwr_uo2_eoc`, curvas de decaimento **ANSI/ANS-5.1-1979 (23 grupos)** e **ANS-73 (11 grupos)** e cadeia actinídea `U-239 → Np-239`.
+  - Avanço exponencial exato (`-expm1`) para 6 grupos de precursores de nêutrons atrasados e grupos de decaimento, normalização exata de equilíbrio $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$ para qualquer `operating_time_s` (padrão `3,1536e7 s` = 1 ano; suporta `inf`) e feedback de reatividade Doppler/moderador/densidade.
+  - Tabelas `cp(T)` em `src/pysubchannel/data/materials.yaml` e novos materiais `inconel_600`, `boron_nitride`, `alumina` e `psbt_heater_uniform`.
+- **Condução Radial 1D Transiente & Tubo Aquecedor Elétrico PSBT (`src/pysubchannel/core/fuel.py`):**
+  - Kernels `@njit(cache=True)` TDMA acoplados com calor específico efetivo `cp_eff` / energia interna exata `u(T)` (`compute_rod_stored_energy_j`), suporte a `rod_type="heater_tube"` (oco ou com isolante interno `BN`/`Al2O3` e espessura axialmente variável `r_clad_inner_z`) e `solve_core_fuel_rods_transient` em topologia CSR.
+- **Solver SIMPLE Transiente Implícito pré-CHF (`src/pysubchannel/backends/numba_cpu.py`, `backends/linear_solvers.py`, `backends/base.py`):**
+  - `solve_transient_step` Backward Euler (massa, momento e energia com estabilização de compressibilidade desligada em modo *polish*), guardas explícitas do envelope pré-CHF (`m_dot >= 0`, `h <= h_g`) e preservação integral (bit-a-bit) de `solve_steady_state`.
+- **Sessão, Checkpoints, Picard *Tight* & Aranha Dinâmica (`src/pysubchannel/session.py`, `core/state.py`, `core/core_map.py`):**
+  - `SessionCheckpoint` em memória e `.npz` atômico (`allow_pickle=False`), `SubchannelSession.solve(dt=...)` / `solve_monitored(...)` com aviso `UserWarning` em partida fria, sub-stepping automático (`dt/2` até `transient_dt_min`) com *rollback* limpo, laço Picard *tight* `cinética/decaimento ↔ vareta ↔ fluido`, `DNBR` baseado em fluxo de parede real `q''_wall`, balanço de energia combinado (fluido + vareta + $-V\Delta P/\Delta t$) e `CoreModel.with_spider_insertion(...)`.
+- **Interface YAML, CLI, ParaView `.pvd` & Exemplos (`src/pysubchannel/io/`):**
+  - Blocos `transient:`, `kinetics:` e `decay_heat:` em `schema.py`/`input_file.py` com validação *banana*, unidades temporais/reatividade (`ms`, `min`, `h`, `d`, `yr`, `pcm`, `$`, `dk/k`), curvas `TimeSchedule` (inline/CSV) e `PowerField3DSchedule` (`.npz` e `.h5` com leitura fatiada lazy), `TransientRunner` com snapshots decimados, `export_pvd_collection` em `vtk_export.py` e comando CLI `pysubchannel db kinetics [nome]`.
+  - Documentação atualizada em `docs/PHYSICS_SPEC.md` (Seção 11), `docs/ARCHITECTURE.md` e `docs/INPUT_FILE_SPEC.md`, além de 4 exemplos prontos em `examples/inputs/`: `transiente_lofa_pwr3x3.yaml`, `transiente_scram_decaimento.yaml`, `transiente_ria_cinetica.yaml` e `transiente_psbt_7t_dp.yaml`.
+- **Interface Gráfica Web Transiente (`src/pysubchannel/gui/`):**
+  - Seletor `Estacionário / Transiente`, 5 presets (`scram_decay`, `lofa_coastdown`, `power_ramp`, `depressurization`, `ria_pke`), editor de curvas `[t, valor]`, *toggles* de PKE 0D e calor de decaimento, streaming SSE de eventos `transient_step` com botão `STOP`, nova aba **Série Temporal** com gráficos SVG nativos, barra de *playback* acoplada aos mapas 2D/1D e exportação `timeseries.csv` / `.zip` `.pvd`+`.vtu`.
+- **Validação OECD/NEA PSBT `v0.4.0` (`validation/psbt/results/v0.4.0/`):**
+  - Adicionados `build_bundle_rod_power`, `build_psbt_heater_rod_spec`, `run_section_34_transient_b7_dynamic` e `run_section_36_transient_dnb_dynamic` (paralelizados via `ProcessPoolExecutor` com `--transient-dt 0.2` padrão), preservando os resultados quase-estacionários lado a lado e **regressão zero (`delta = +0,0000`)** nas 7 métricas estacionárias/QS frente à `v0.3.0`.
+  - **7T dinâmico (`dt = 0,2 s`):** RMSE médio reduzido de `0,0572` (QS) para **`0,0537`** (`-6,1%`; `SCF 0,0431`), com `max_mass_err = 5,73e-16` e `max_energy_err = 1,16e-12` (abaixo da meta inicial `0,050` devido ao viés estacionário de vazio na cota superior do `7T_DP`, `0,0957` vs. SCF `0,0743`, documentado em `validation/psbt/results/v0.4.0/REPORT.md`).
+  - **DNB transiente 11T/12T (`dt = 0,2 s`):** RMSE relativo de potência crítica **`1,57%`** (vs. `1,55%` QS e `2,51%` SCF).
+
+### Corrigido
+- **Cache miss do dispatcher Numba em kernels transientes (`src/pysubchannel/backends/numba_cpu.py`):** passagem explícita dos argumentos default em `solve_pressure_correction_pcg_ssor_transient_kernel` (`600, 1.45`), `_solve_energy_implicit_transient_kernel` e `_solve_energy_implicit_transient_kernel_colored_parallel` (`250, 1.0e-13`), eliminando recompilação/re-dispatch `Dispatcher._compile_for_args` a cada iteração externa.
+- **Estabilidade transiente em `dt` pequeno, guardas PKE/finitude e playback na GUI (`docs/PHYSICS_SPEC.md`, `core/kinetics.py`, `session.py`, `backends/numba_cpu.py`, `backends/linear_solvers.py`, `io/transient_runner.py`, `gui/`):** forma de continuidade subtraída (Patankar/CTF) nos kernels implícitos de energia transiente (serial e paralelo colorido), *fallback* de compressibilidade líquida em ebulição sub-resfriada, sub-relaxação contínua de densidade e polimento em dois estágios, guardas de denominador/overflow na cinética pontual 0D e de finitude/singularidade em `solve_pressure_correction_direct`/`solve_transient_step` (eliminando `RuntimeWarning` e `MatrixRankWarning`), sub-relaxação de feedback Picard, captura de campos completos por snapshot (`fields_cell`, `fields_node`, `fuel`, `core_assemblies`) para animação real dos mapas 2D/1D/radiais no *playback*, qualificação automática de unidades padrão nas curvas transientes (`pcm`, `MPa`, `C`/`K`) com preservação de curvas compatíveis ao ativar PKE, e exibição explícita de falhas/*rollback* no `#error-banner` e status da GUI.
 
 ---
 

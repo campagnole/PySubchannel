@@ -14,7 +14,7 @@
         <div class="brand-title-row">
           <span class="brand-dot" aria-hidden="true"></span>
           <h1>PySubchannel</h1>
-          <span id="app-version" class="version-badge">v0.3.2</span>
+          <span id="app-version" class="version-badge">v0.4.0</span>
         </div>
         <p class="brand-subtitle">Termohidráulica por Subcanal PWR (SIMPLE · Numba)</p>
       </header>
@@ -45,6 +45,99 @@
             <select id="preset" name="preset"></select>
           </div>
           <p id="preset-desc" class="hint-text"></p>
+          <div class="seg-toggle" id="run-regime-toggle" role="group" aria-label="Regime temporal">
+            <button type="button" class="seg-btn active" id="regime-steady-btn" data-regime="steady">Estacionário</button>
+            <button type="button" class="seg-btn" id="regime-transient-btn" data-regime="transient">Transiente (v0.4.0)</button>
+          </div>
+          <div id="transient-panel" class="transient-panel hidden">
+            <div class="field" style="margin-top:8px;">
+              <label for="tr_preset">Preset transiente</label>
+              <select id="tr_preset"></select>
+            </div>
+            <div class="field-grid" style="margin-top:6px;">
+              <div class="field">
+                <label for="tr_t_end">t<sub>end</sub> [s]</label>
+                <input id="tr_t_end" type="number" min="0.05" step="any" value="10" />
+              </div>
+              <div class="field">
+                <label for="tr_dt">dt [s]</label>
+                <input id="tr_dt" type="number" min="0.001" step="any" value="0.5" />
+              </div>
+              <div class="field field-full">
+                <label for="tr_dt_min">dt<sub>min</sub> [s]</label>
+                <input id="tr_dt_min" type="number" min="1e-6" step="any" value="0.0001" />
+              </div>
+            </div>
+            <div class="field" style="margin-top:6px;">
+              <label for="tr_curve_target">Curva [t, valor]</label>
+              <select id="tr_curve_target">
+                <option value="power_factor">Fator de potência (P/P₀)</option>
+                <option value="mass_flow_factor">Fator de vazão (ṁ/ṁ₀)</option>
+                <option value="pressure_out">Pressão saída (ex.: 15.5 MPa)</option>
+                <option value="t_inlet">T entrada (ex.: 296 C)</option>
+                <option value="rho_ext">Reatividade externa (ex.: 200 pcm)</option>
+              </select>
+            </div>
+            <table class="tr-curve-table" id="tr-curve-table">
+              <thead><tr><th>t [s]</th><th id="tr-curve-val-hdr">Valor [P/P₀]</th><th></th></tr></thead>
+              <tbody id="tr-curve-tbody"></tbody>
+            </table>
+            <button type="button" id="tr-add-row-btn" class="btn-mini" style="margin-top:4px;">+ Adicionar ponto</button>
+            <label class="check-row" style="margin-top:8px;">
+              <input id="tr_pke_enabled" type="checkbox" />
+              <span>Cinética Pontual 0D (PKE 6 grupos)</span>
+            </label>
+            <div id="tr-pke-fields" class="field-grid hidden" style="margin-top:4px;">
+              <div class="field field-full">
+                <label for="tr_pke_preset">Preset PKE</label>
+                <select id="tr_pke_preset">
+                  <option value="pwr_uo2_boc">pwr_uo2_boc (650 pcm)</option>
+                  <option value="pwr_uo2_eoc">pwr_uo2_eoc (520 pcm)</option>
+                  <option value="u235_thermal_keepin">u235_thermal_keepin</option>
+                  <option value="pu239_thermal_keepin">pu239_thermal_keepin</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tr_alpha_d">α<sub>D</sub> [pcm/K]</label>
+                <input id="tr_alpha_d" type="number" step="any" value="-3.0" />
+              </div>
+              <div class="field">
+                <label for="tr_alpha_m">α<sub>M</sub> [pcm/K]</label>
+                <input id="tr_alpha_m" type="number" step="any" value="-10.0" />
+              </div>
+              <div class="field field-full">
+                <label for="tr_alpha_rho">α<sub>ρ</sub> [dk/k/(kg/m³)]</label>
+                <input id="tr_alpha_rho" type="number" step="any" value="0.0" />
+              </div>
+            </div>
+            <label class="check-row" style="margin-top:6px;">
+              <input id="tr_dh_enabled" type="checkbox" />
+              <span>Calor de Decaimento (ANS-5.1)</span>
+            </label>
+            <div id="tr-dh-fields" class="field-grid hidden" style="margin-top:4px;">
+              <div class="field field-full">
+                <label for="tr_dh_preset">Preset decaimento</label>
+                <select id="tr_dh_preset">
+                  <option value="ans51_1979_u235_thermal">ANSI/ANS-5.1-1979 (23g)</option>
+                  <option value="ans73_11g">ANS-73 (11g RELAP5)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tr_dh_top">T<sub>op</sub> [s]</label>
+                <input id="tr_dh_top" type="text" value="31536000" />
+              </div>
+              <div class="field">
+                <label for="tr_dh_sf">Fator seg.</label>
+                <input id="tr_dh_sf" type="number" min="0" step="any" value="1.0" />
+              </div>
+              <div class="field field-full">
+                <label class="check-row">
+                  <input id="tr_dh_act" type="checkbox" checked />
+                  <span>Incluir actinídeos (<sup>239</sup>U → <sup>239</sup>Np)</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- Núcleo Completo Multi-Escala, Bocais & Aranha (Onda 3) -->
@@ -810,6 +903,7 @@
             <option value="core" data-master-scope="core">Mapa do Núcleo (2D + Drill-Down)</option>
             <option value="axial" data-master-scope="subchannel">Perfis Axiais 1D</option>
             <option value="radial" data-master-scope="subchannel">Perfil Radial 1D da Vareta</option>
+            <option value="timeseries" data-master-scope="both">Série Temporal (Transiente)</option>
             <option value="data" data-master-scope="both">Dados &amp; Conservação</option>
             <option value="opt" data-master-scope="subchannel">Otimização &amp; Dakota</option>
             <option value="yaml" data-master-scope="both">Arquivo YAML (Input &amp; Banana)</option>
@@ -820,6 +914,7 @@
             <button type="button" class="pill hidden" id="pill-core" data-view="core" data-master-scope="core">Núcleo 2D</button>
             <button type="button" class="pill" id="pill-axial" data-view="axial" data-master-scope="subchannel">Perfis Axiais</button>
             <button type="button" class="pill" id="pill-radial" data-view="radial" data-master-scope="subchannel">Perfil Radial</button>
+            <button type="button" class="pill" id="pill-timeseries" data-view="timeseries" data-master-scope="both">Série Temporal</button>
             <button type="button" class="pill" id="pill-data" data-view="data" data-master-scope="both">Dados &amp; Tabela</button>
             <button type="button" class="pill" id="pill-opt" data-view="opt" data-master-scope="subchannel">Otimização &amp; Dakota</button>
             <button type="button" class="pill" id="pill-yaml" data-view="yaml" data-master-scope="both">Arquivo YAML</button>
@@ -837,6 +932,23 @@
           </button>
           <div id="vtk-links" class="vtk-links hidden"></div>
         </div>
+      </section>
+
+      <!-- Barra de playback transiente -->
+      <section id="tr-playback-bar" class="tr-playback-bar hidden">
+        <button type="button" id="tr-play-btn" class="btn-mini">▶ Play</button>
+        <input id="tr-time-slider" type="range" min="0" max="0" value="0" />
+        <span id="tr-time-readout" class="mono-badge">t = 0.00 s</span>
+        <select id="tr-play-speed" class="tr-speed-sel" title="Velocidade de reprodução">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+        <span id="tr-frame-kpi" class="mono-badge tr-frame-kpi"></span>
+        <button type="button" id="tr-export-csv-btn" class="btn-mini">Baixar CSV</button>
+        <button type="button" id="tr-export-pvd-btn" class="btn-mini">Baixar .pvd (.zip)</button>
+        <span id="tr-export-links" class="vtk-links hidden"></span>
       </section>
 
       <!-- Área Principal de Conteúdo das Visualizações -->
@@ -990,6 +1102,20 @@
               <h3>Resumo da Fatia Radial</h3>
               <div id="radial-metrics" class="inspector-body"></div>
             </aside>
+          </div>
+        </div>
+
+        <!-- VIEW: SÉRIE TEMPORAL (TRANSIENTE v0.4.0) -->
+        <div id="view-timeseries" class="viz-panel hidden">
+          <div id="ts-empty-note" class="empty-inline">
+            <p>Execute uma simulação em modo <strong>Transiente</strong> para visualizar as curvas temporais.</p>
+          </div>
+          <div id="ts-charts-grid" class="ts-charts-grid hidden">
+            <div class="ts-card"><h3>DNBR Mínimo</h3><svg id="ts-svg-dnbr" class="ts-svg" viewBox="0 0 420 170"></svg></div>
+            <div class="ts-card"><h3>Temperaturas Máximas [K]</h3><svg id="ts-svg-temps" class="ts-svg" viewBox="0 0 420 170"></svg></div>
+            <div class="ts-card"><h3>Potência [MW] (Total / Fissão / Decaimento)</h3><svg id="ts-svg-power" class="ts-svg" viewBox="0 0 420 170"></svg></div>
+            <div class="ts-card"><h3>ΔP [kPa] &amp; Fração de Vazio Máx.</h3><svg id="ts-svg-hyd" class="ts-svg" viewBox="0 0 420 170"></svg></div>
+            <div class="ts-card"><h3>Reatividade Total [pcm]</h3><svg id="ts-svg-rho" class="ts-svg" viewBox="0 0 420 170"></svg></div>
           </div>
         </div>
 

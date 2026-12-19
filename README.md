@@ -2,6 +2,13 @@
 
 Código aberto e modular de análise termo-hidráulica por subcanal para reatores nucleares refrigerados a água pressurizada (PWR), desenvolvido para **pesquisa científica e ensino**.
 
+## Destaques da Versão 0.4.0 (Onda 4 — Solver Transiente Implícito, Cinética 0D & Calor de Decaimento)
+- **Solver Transiente Implícito pré-CHF (`dt > 0`, `m_dot >= 0`, `h <= h_g`):** formulação Backward Euler acoplada (`SubchannelSession.solve(dt=...)`) com estabilização de compressibilidade em modo transitório, sub-stepping automático (`dt/2`), *rollback* limpo via `SessionCheckpoint` (memória e `.npz` atômico), acoplamento Picard *tight* `cinética/decaimento ↔ vareta ↔ fluido`, `DNBR` baseado em fluxo de parede real `q''_wall` e inserção dinâmica da aranha RCCA (`CoreModel.with_spider_insertion`).
+- **Condução Radial 1D Transiente & Tubo Aquecedor Elétrico PSBT:** `cp(T)` tabulado / energia interna exata `u(T)` para `pwr_pellet` e novo `rod_type="heater_tube"` (`Inconel-600` + isolante `boron_nitride`/`alumina` e espessura axial variável `r_clad_inner_z`), mantendo regressão zero bit-a-bit no estacionário.
+- **Cinética Pontual 0D & Calor de Decaimento Dinâmico:** banco declarativo `kinetics.yaml` (`pysubchannel db kinetics`) com 6 grupos de precursores (`u235_thermal_keepin`, `pu239_thermal_keepin`, `pwr_uo2_boc`, `pwr_uo2_eoc`), decaimento **ANSI/ANS-5.1-1979 (23 grupos)** / **ANS-73 (11 grupos)** e cadeia `U-239 → Np-239`, com normalização exata de equilíbrio $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$.
+- **YAML/CLI, ParaView `.pvd` & GUI Web Transiente:** novos blocos `transient:`, `kinetics:`, `decay_heat:`, 4 exemplos prontos em `examples/inputs/transiente_*.yaml`, exportação de coleções `.pvd`/`.vtu`, além de modo **Transiente** na GUI (`pysubchannel-gui`) com 5 presets, streaming SSE `transient_step`, aba **Série Temporal** SVG nativa e barra de *playback*.
+- **Validação OECD/NEA PSBT `v0.4.0` (`dt = 0,2 s`):** regressão zero exata (`delta = +0,0000`) em todas as métricas estacionárias/QS frente à `v0.3.0`, melhoria no **7T dinâmico** (`0,0572` QS → **`0,0537`** Trans., `-6,1%`; conservação `5,73e-16` / `1,16e-12`) e **`1,57%`** no DNB transiente 11T/12T (vs. `2,51%` SCF).
+
 ## Destaques da Versão 0.3.2 (Núcleos Heterogêneos, Elementos Distintos & Combustível Anômalo)
 - **Elementos Combustíveis Distintos no Mesmo Núcleo (`CoreAssemblyTypeSpec`, `assembly_types` + `assembly_type_map` / `assembly_type_overrides`):** combine no mesmo núcleo elementos de projetos/fornecedores diferentes (núcleos mistos / *Lead Test Assemblies*) com **diâmetros de varetas/tubos guias diferentes**, **grades espaçadoras diferentes** (alinhadas automaticamente à união das elevações com conservação exata da perda $K$), **bocais inferior/superior diferentes** e **condução radial 1D própria por vareta** (`r_fuel`, `r_clad_inner`, `r_clad_outer`, `h_gap`).
 - **Combustíveis Anômalos (Dilatação/*Swelling*, *Bowing* Lateral & Bloqueios Axiais Localizados):** modele deformações em pinos individuais via `rod_diameter_overrides` (dilatação/*ballooning*), `rod_bowing_offsets` (`[dx, dy]` com interseção analítica exata círculo–retângulo conservando área $\pi R^2$ e perímetro $2\pi R$ à precisão de máquina e largura de gap euclidiana exata) e `local_blockages` (`LocalAxialBlockageSpec` por elemento ou subcanais específicos em qualquer elevação axial). Veja o exemplo pronto [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](examples/inputs/nucleo_heterogeneo_anomalo.yaml) e a Seção 10.6 de [`docs/PHYSICS_SPEC.md`](docs/PHYSICS_SPEC.md).
@@ -63,6 +70,10 @@ pysubchannel run examples/inputs/reator_customizado_completo.yaml
 pysubchannel run examples/inputs/pwr_3x3.yaml
 pysubchannel run examples/inputs/beavrs_quarter_zooming.yaml
 pysubchannel run examples/inputs/psbt_b5_51121.yaml
+pysubchannel run examples/inputs/transiente_lofa_pwr3x3.yaml
+pysubchannel run examples/inputs/transiente_scram_decaimento.yaml
+pysubchannel run examples/inputs/transiente_ria_cinetica.yaml
+pysubchannel db kinetics
 
 # Suíte de testes e scripts Python didáticos:
 pytest -v
@@ -96,7 +107,12 @@ validation\psbt\run_psbt_validation.bat quick    :: Execução rápida (~45 s: 3
 ./validation/psbt/run_psbt_validation.sh all
 ```
 
-Consulte o relatório congelado da `v0.3.0` em [`validation/psbt/results/v0.3.0/REPORT.md`](validation/psbt/results/v0.3.0/REPORT.md) (e os históricos em [`v0.2.5/REPORT.md`](validation/psbt/results/v0.2.5/REPORT.md) e [`v0.2.0/REPORT.md`](validation/psbt/results/v0.2.0/REPORT.md)), o guia em [`validation/psbt/README.md`](validation/psbt/README.md) e o histórico de versões em [`CHANGELOG.md`](CHANGELOG.md).
+| Campanha PSBT | `v0.3.0` (Est./QS) | **`v0.4.0` (Trans., `dt = 0,2 s`)** | SUBCHANFLOW 2.1 |
+| :--- | :---: | :---: | :---: |
+| **3.4 Transientes B7 — Série 7T** (RMSE $\alpha$) | `0,0572` *(QS)* | **`0,0537`** *(`-6,1%`)* | `0,0431` *(Trans.)* |
+| **3.6 DNB Transiente 11T/12T** (RMSE $Q_{\text{crit}}$) | `1,55%` *(QS)* | **`1,57%`** | `2,51%` *(Trans.)* |
+
+Consulte o relatório oficial da `v0.4.0` em [`validation/psbt/results/v0.4.0/REPORT.md`](validation/psbt/results/v0.4.0/REPORT.md) (e os históricos congelados em [`v0.3.0/REPORT.md`](validation/psbt/results/v0.3.0/REPORT.md), [`v0.2.5/REPORT.md`](validation/psbt/results/v0.2.5/REPORT.md) e [`v0.2.0/REPORT.md`](validation/psbt/results/v0.2.0/REPORT.md)), o guia em [`validation/psbt/README.md`](validation/psbt/README.md) e o histórico de versões em [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Estrutura do Projeto
 

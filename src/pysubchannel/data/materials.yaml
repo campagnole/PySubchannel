@@ -18,6 +18,12 @@ materials:
     density_ref: 10412.0       # kg/m^3 (0.95 * 10960)
     cp_ref: 300.0              # J/(kg.K)
     alpha_linear: 1.0e-5       # 1/K
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2800.0
+      t_k: [300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 2500.0, 2800.0]
+      cp_j_kgk: [235.0, 280.0, 298.0, 312.0, 330.0, 365.0, 445.0, 540.0]
     thermal_conductivity:
       law: fink_maxwell_eucken
       t_min: 300.0
@@ -38,6 +44,12 @@ materials:
     density_ref: 10960.0
     cp_ref: 300.0
     alpha_linear: 1.0e-5
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2800.0
+      t_k: [300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 2500.0, 2800.0]
+      cp_j_kgk: [235.0, 280.0, 298.0, 312.0, 330.0, 365.0, 445.0, 540.0]
     thermal_conductivity:
       law: fink_maxwell_eucken
       t_min: 300.0
@@ -58,6 +70,12 @@ materials:
     density_ref: 10302.4
     cp_ref: 300.0
     alpha_linear: 1.0e-5
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2800.0
+      t_k: [300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 2500.0, 2800.0]
+      cp_j_kgk: [235.0, 280.0, 298.0, 312.0, 330.0, 365.0, 445.0, 540.0]
     thermal_conductivity:
       law: fink_maxwell_eucken
       t_min: 300.0
@@ -78,6 +96,12 @@ materials:
     density_ref: 10550.0
     cp_ref: 300.0
     alpha_linear: 1.0e-5
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2800.0
+      t_k: [300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 2500.0, 2800.0]
+      cp_j_kgk: [235.0, 280.0, 298.0, 312.0, 330.0, 365.0, 445.0, 540.0]
     thermal_conductivity:
       law: fink_maxwell_eucken
       t_min: 300.0
@@ -98,6 +122,12 @@ materials:
     density_ref: 10450.0
     cp_ref: 305.0
     alpha_linear: 1.05e-5
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2800.0
+      t_k: [300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 2500.0, 2800.0]
+      cp_j_kgk: [240.0, 285.0, 303.0, 317.0, 336.0, 372.0, 455.0, 550.0]
     thermal_conductivity:
       law: fink_maxwell_eucken
       t_min: 300.0
@@ -132,6 +162,12 @@ materials:
     density_ref: 6560.0
     cp_ref: 330.0
     alpha_linear: 5.6e-6
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1100.0
+      t_k: [300.0, 400.0, 600.0, 800.0, 1000.0, 1100.0]
+      cp_j_kgk: [281.0, 302.0, 325.0, 352.0, 368.0, 360.0]
     thermal_conductivity:
       law: polynomial
       t_min: 300.0
@@ -145,6 +181,12 @@ materials:
     density_ref: 6550.0
     cp_ref: 330.0
     alpha_linear: 5.6e-6
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1100.0
+      t_k: [300.0, 400.0, 600.0, 800.0, 1000.0, 1100.0]
+      cp_j_kgk: [281.0, 302.0, 325.0, 352.0, 368.0, 360.0]
     thermal_conductivity:
       law: polynomial
       t_min: 300.0
@@ -158,6 +200,12 @@ materials:
     density_ref: 6500.0
     cp_ref: 330.0
     alpha_linear: 5.6e-6
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1100.0
+      t_k: [300.0, 400.0, 600.0, 800.0, 1000.0, 1100.0]
+      cp_j_kgk: [281.0, 302.0, 325.0, 352.0, 368.0, 360.0]
     thermal_conductivity:
       law: polynomial
       t_min: 300.0
@@ -216,6 +264,66 @@ materials:
       t_min: 300.0
       t_max: 1300.0
       coeffs: [6.40, 1.65e-2]
+
+  inconel_600:
+    category: structural
+    display_name: "Inconel-600 (Tubos Aquecedores PSBT)"
+    citation: "Special Metals Corporation (2008), INCONEL alloy 600 Technical Bulletin SMC-027; OECD/NEA PSBT Vol. I (2012)."
+    density_ref: 8470.0
+    cp_ref: 444.0
+    alpha_linear: 1.33e-5
+    specific_heat:
+      law: tabulated
+      t_min: 293.0
+      t_max: 1273.0
+      t_k: [293.0, 373.0, 473.0, 573.0, 673.0, 873.0, 1073.0, 1273.0]
+      cp_j_kgk: [444.0, 465.0, 486.0, 502.0, 519.0, 548.0, 590.0, 628.0]
+    thermal_conductivity:
+      law: tabulated
+      t_min: 293.0
+      t_max: 1273.0
+      t_k: [293.0, 373.0, 473.0, 573.0, 700.0, 873.0, 1073.0, 1273.0]
+      k_w_mk: [14.9, 15.9, 17.5, 19.2, 20.9, 23.9, 27.5, 30.5]
+
+  boron_nitride:
+    category: insulator
+    display_name: "Nitreto de Boro (Isolante Interno PSBT)"
+    citation: "Incropera & DeWitt; Momentive PolarTherm / OECD/NEA PSBT Vol. I (2012)."
+    density_ref: 2100.0
+    cp_ref: 1050.0
+    alpha_linear: 3.0e-6
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1200.0
+      t_k: [300.0, 500.0, 700.0, 900.0, 1200.0]
+      cp_j_kgk: [800.0, 1180.0, 1400.0, 1540.0, 1680.0]
+    thermal_conductivity:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1200.0
+      t_k: [300.0, 500.0, 700.0, 900.0, 1200.0]
+      k_w_mk: [30.0, 28.0, 26.5, 25.5, 24.5]
+
+  alumina:
+    category: insulator
+    display_name: "Alumina Al2O3 (Isolante Ceramico)"
+    citation: "NIST / Incropera & DeWitt, Fundamentals of Heat and Mass Transfer."
+    density_ref: 3900.0
+    cp_ref: 880.0
+    alpha_linear: 8.1e-6
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1200.0
+      t_k: [300.0, 500.0, 700.0, 900.0, 1200.0]
+      cp_j_kgk: [780.0, 1020.0, 1120.0, 1180.0, 1240.0]
+    thermal_conductivity:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1200.0
+      t_k: [300.0, 500.0, 700.0, 900.0, 1200.0]
+      k_w_mk: [30.0, 20.0, 14.0, 11.0, 9.0]
 
   housing_steel:
     category: structural
@@ -316,3 +424,17 @@ fuel_rod_presets:
     n_clad_rings: 3
     fuel_material: uo2_inb
     clad_material: zirlo
+
+  psbt_heater_uniform:
+    description: "Tubo aquecedor eletrico Inconel-600 uniforme OECD/NEA PSBT (OD=9.50 mm, espessura 0.65 mm)"
+    rod_type: heater_tube
+    r_fuel: 0.0
+    r_clad_inner: 4.100e-3
+    r_clad_outer: 4.750e-3
+    h_gap: 1.0e9
+    n_fuel_rings: 0
+    n_clad_rings: 6
+    fuel_material: boron_nitride
+    clad_material: inconel_600
+    insulator_material: null
+    n_insulator_rings: 0

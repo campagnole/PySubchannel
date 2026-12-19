@@ -14,7 +14,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ from pysubchannel.core.grids import (
     get_standard_spacer_grid_bank,
     uniform_mv_grids,
 )
+from pysubchannel.core.kinetics import DecayHeatSpec, KineticsSpec, PointKineticsSpec
 from pysubchannel.core.properties import (
     build_analytic_pwr_table,
     build_iapws_table,
@@ -59,14 +60,21 @@ from pysubchannel.io.input_file import (
     FuelInput,
     SimulationInput,
     SpacerGridsInput,
+    TransientInput,
     resolve_core_mask_array,
 )
+from pysubchannel.io.schedules import PowerField3DSchedule, TimeSchedule
 from pysubchannel.io.schema import (
     FLUID_FIELDS,
     OPERATING_COMMON_FIELDS,
     InputIssue,
     InputValidationError,
     format_field_expectation,
+)
+from pysubchannel.io.transient_runner import (
+    TransientRunner,
+    TransientRunResult,
+    TransientScheduleBundle,
 )
 from pysubchannel.io.vtk_export import (
     export_core_vtu,
@@ -99,6 +107,23 @@ class BuiltSimulation:
     pitch_vtk: float = 0.0
     wall_distance_vtk: float | None = None
     guide_tube_diameter_vtk: float | None = None
+    m_in_base: np.ndarray | None = None
+    h_in_base: np.ndarray | None = None
+    p_out_base: float = 0.0
+    q_ch_base: np.ndarray | None = None
+    q_rod_base: np.ndarray | None = None
+    kinetics_spec: KineticsSpec | None = None
+    schedule_bundle: TransientScheduleBundle | None = None
+
+
+def _sanitize_json_value(val: Any) -> Any:
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, dict):
+        return {k: _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_sanitize_json_value(v) for v in val]
+    return val
 
 
 @dataclass(frozen=True)
@@ -115,6 +140,7 @@ class SimulationRunResult:
     assembly_summaries: tuple[AssemblySummary, ...] = ()
     benchmark_comparison: dict[str, Any] | None = None
     exported_files: dict[str, Path] = field(default_factory=dict)
+    transient: TransientRunResult | None = None
 
     def summary_dict(self) -> dict[str, Any]:
         """Retorna dicionário JSON-serializável com KPIs, margens, conservação e metadados."""
@@ -135,10 +161,12 @@ class SimulationRunResult:
                 "height_m": float(geom.z_nodes[-1] - geom.z_nodes[0]),
                 "fluid_source": self.actual_fluid_source,
             },
-            "performance": asdict(self.report),
-            "solver_metrics": {k: float(v) for k, v in self.metrics.items()},
+            "performance": _sanitize_json_value(asdict(self.report)),
+            "solver_metrics": {k: _sanitize_json_value(float(v)) for k, v in self.metrics.items()},
             "exported_files": {k: str(v) for k, v in self.exported_files.items()},
         }
+        if self.transient is not None:
+            payload["transient"] = _sanitize_json_value(self.transient.to_summary_dict())
         if self.benchmark_comparison is not None:
             payload["benchmark"] = dict(self.benchmark_comparison)
         if self.assembly_summaries:
@@ -175,6 +203,22 @@ class SimulationRunResult:
             f"  ΔP núcleo      : {r.delta_p_core_pa * 1e-3:.2f} kPa (atrito: {r.delta_p_friction_pa * 1e-3:.2f} kPa) | K_tot={r.k_loss_total_avg:.2f}",
             f"  DNBR mínimo    : {dnbr_str} | F_ΔH={r.f_delta_h:.3f} | F_Q={r.f_q:.3f}",
         ]
+        if self.transient is not None:
+            ts = self.transient.to_summary_dict()
+            d_min_t = (
+                f"{ts['min_dnbr_overall']:.3f} @ {ts['t_min_dnbr_s']:.2f} s"
+                if ts["min_dnbr_overall"] is not None
+                else "N/A"
+            )
+            lines.append(
+                f"  Transiente     : {ts['n_steps']} passos [{ts['t_start_s']:.2f}, {ts['t_end_s']:.2f}] s "
+                f"| conv_all={'SIM' if ts['converged_all'] else 'NÃO'} | DNBR_min={d_min_t} "
+                f"| T_clad,max={ts['max_t_clad_overall_k']:.1f} K | T_fuel,max={ts['max_t_fuel_overall_k']:.1f} K"
+            )
+            lines.append(
+                f"  Cons. Trans.   : massa_max={ts['max_mass_balance_error']:.2e} "
+                f"| energia_max={ts['max_energy_balance_error']:.2e}"
+            )
         if self.session.fuel_state is not None:
             lines.append(
                 f"  Vareta 1D      : T_UO2,cl,max={r.max_t_fuel_centerline_k:.1f} K "
@@ -225,18 +269,31 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
     fl = sim.fluid
     p_out = sim.operating.pressure_out
     t_in = sim.operating.t_inlet
+    p_lo = p_out
+    p_hi = p_out
+    t_lo = t_in
+    t_hi = t_in
+    if sim.transient is not None and sim.transient.enabled:
+        if sim.transient.pressure_out:
+            p_vals = [v for _, v in sim.transient.pressure_out]
+            p_lo = min(p_lo, min(p_vals))
+            p_hi = max(p_hi, max(p_vals))
+        if sim.transient.t_inlet:
+            t_vals = [v for _, v in sim.transient.t_inlet]
+            t_lo = min(t_lo, min(t_vals))
+            t_hi = max(t_hi, max(t_vals))
     cache_path = _resolve_path(fl.cache_path, sim.base_dir) if fl.cache_path else None
 
     # Ajusta faixa da tabela automaticamente quando não informada explicitamente
-    p_min = fl.p_min if fl.p_min is not None else min(12.0e6, max(1.0e6, 0.70 * p_out))
-    p_max = fl.p_max if fl.p_max is not None else max(17.5e6, min(21.5e6, 1.15 * p_out))
-    if p_min >= p_out:
-        p_min = max(0.5e6, 0.85 * p_out)
-    if p_max <= p_out:
-        p_max = min(21.8e6, 1.10 * p_out)
+    p_min = fl.p_min if fl.p_min is not None else min(12.0e6, max(1.0e6, 0.70 * p_lo))
+    p_max = fl.p_max if fl.p_max is not None else max(17.5e6, min(21.5e6, 1.15 * p_hi))
+    if p_min >= p_lo:
+        p_min = max(0.5e6, 0.85 * p_lo)
+    if p_max <= p_hi:
+        p_max = min(21.8e6, 1.10 * p_hi)
 
-    h_min = fl.h_min if fl.h_min is not None else (0.30e6 if (p_min < 10.0e6 or t_in < 515.0) else 1.05e6)
-    h_max = fl.h_max if fl.h_max is not None else (2.90e6 if p_min < 10.0e6 else 2.70e6)
+    h_min = fl.h_min if fl.h_min is not None else (0.30e6 if (p_min < 10.0e6 or t_lo < 515.0) else 1.05e6)
+    h_max = fl.h_max if fl.h_max is not None else (2.90e6 if (p_min < 10.0e6 or t_hi > 590.0) else 2.70e6)
 
     if fl.source == "file":
         if cache_path is None or not cache_path.is_file():
@@ -342,6 +399,11 @@ def _build_fuel_spec_from_input(
     if not fu.enabled:
         return None
     mat_db_path = str(_resolve_path(fu.materials_db, base_dir)) if fu.materials_db else None
+    is_heater = fu.rod_type.strip().lower() == "heater_tube"
+    r_ci_z: tuple[float, ...] | None = None
+    if fu.wall_thickness_z is not None:
+        rco_ref = 0.5 * rod_diameter if fu.r_clad_outer is None else fu.r_clad_outer
+        r_ci_z = tuple(rco_ref - tw for tw in fu.wall_thickness_z)
     if fu.preset is not None:
         overrides: dict[str, object] = {
             "h_gap": fu.h_gap,
@@ -353,7 +415,13 @@ def _build_fuel_spec_from_input(
             "fuel_material": fu.fuel_material,
             "clad_material": fu.clad_material,
             "fuel_porosity": fu.fuel_porosity,
+            "rod_type": fu.rod_type,
+            "insulator_material": fu.insulator_material,
+            "n_insulator_rings": fu.n_insulator_rings,
+            "r_inner_insulator": fu.r_inner_insulator,
         }
+        if r_ci_z is not None:
+            overrides["r_clad_inner_z"] = r_ci_z
         if fu.r_fuel is not None:
             overrides["r_fuel"] = fu.r_fuel
         if fu.r_clad_inner is not None:
@@ -364,7 +432,7 @@ def _build_fuel_spec_from_input(
 
     scale = rod_diameter / 9.50e-3
     return FuelRodSpec(
-        r_fuel=4.095e-3 * scale if fu.r_fuel is None else fu.r_fuel,
+        r_fuel=(4.095e-3 * scale if not is_heater else 4.095e-3 * scale) if fu.r_fuel is None else fu.r_fuel,
         r_clad_inner=4.180e-3 * scale if fu.r_clad_inner is None else fu.r_clad_inner,
         r_clad_outer=0.5 * rod_diameter if fu.r_clad_outer is None else fu.r_clad_outer,
         h_gap=fu.h_gap,
@@ -377,7 +445,77 @@ def _build_fuel_spec_from_input(
         clad_material=fu.clad_material,
         fuel_porosity=fu.fuel_porosity,
         materials_db_path=mat_db_path,
+        rod_type=fu.rod_type,
+        r_inner_insulator=fu.r_inner_insulator,
+        insulator_material=fu.insulator_material,
+        n_insulator_rings=fu.n_insulator_rings,
+        r_clad_inner_z=r_ci_z,
     )
+
+
+def _pairs_to_schedule(
+    pairs: tuple[tuple[float, float], ...] | None,
+    interp: str,
+) -> TimeSchedule | None:
+    if pairs is None:
+        return None
+    ts = np.asarray([t for t, _ in pairs], dtype=np.float64)
+    vs = np.asarray([v for _, v in pairs], dtype=np.float64)
+    return TimeSchedule(times=ts, values=vs, interpolation=interp)
+
+
+def _build_kinetics_and_schedules(
+    tr: TransientInput | None,
+    sim: SimulationInput,
+) -> tuple[KineticsSpec | None, TransientScheduleBundle | None]:
+    if tr is None or not tr.enabled:
+        return None, None
+    kin_spec = KineticsSpec(
+        pke=PointKineticsSpec(
+            enabled=tr.kinetics.enabled,
+            preset=tr.kinetics.preset,
+            lambda_gen=tr.kinetics.lambda_gen,
+            alpha_doppler=tr.kinetics.alpha_doppler,
+            alpha_moderator=tr.kinetics.alpha_moderator,
+            alpha_density=tr.kinetics.alpha_density,
+        ),
+        decay_heat=DecayHeatSpec(
+            enabled=tr.decay_heat.enabled,
+            preset=tr.decay_heat.preset,
+            operating_time_s=tr.decay_heat.operating_time_s,
+            safety_factor=tr.decay_heat.safety_factor,
+            include_actinides=tr.decay_heat.include_actinides,
+            capture_ratio=tr.decay_heat.capture_ratio,
+        ),
+    )
+    p3d: PowerField3DSchedule | None = None
+    if tr.power_3d_file is not None:
+        p3d_path = _resolve_path(tr.power_3d_file, sim.base_dir)
+        p3d = PowerField3DSchedule(p3d_path, interpolation=tr.power_3d_interpolation)
+    ckpt_init = _resolve_path(tr.init_checkpoint, sim.base_dir) if tr.init_checkpoint else None
+    bundle = TransientScheduleBundle(
+        t_start=tr.t_start,
+        t_end=tr.t_end,
+        dt=tr.dt,
+        init_checkpoint=ckpt_init,
+        power_schedule=_pairs_to_schedule(tr.power, tr.power_interpolation),
+        power_factor_schedule=_pairs_to_schedule(tr.power_factor, tr.power_factor_interpolation),
+        power_3d_schedule=p3d,
+        mass_flow_schedule=_pairs_to_schedule(tr.mass_flow, tr.mass_flow_interpolation),
+        mass_flow_factor_schedule=_pairs_to_schedule(
+            tr.mass_flow_factor, tr.mass_flow_factor_interpolation
+        ),
+        t_inlet_schedule=_pairs_to_schedule(tr.t_inlet, tr.t_inlet_interpolation),
+        h_inlet_schedule=_pairs_to_schedule(tr.h_inlet, tr.h_inlet_interpolation),
+        pressure_out_schedule=_pairs_to_schedule(tr.pressure_out, tr.pressure_out_interpolation),
+        rho_ext_schedule=_pairs_to_schedule(tr.kinetics.rho_ext, tr.kinetics.rho_ext_interpolation),
+        spider_position_schedule=_pairs_to_schedule(
+            tr.spider_position, tr.spider_position_interpolation
+        ),
+        vtk_interval=sim.outputs.vtk_interval,
+        checkpoint_interval=sim.outputs.checkpoint_interval,
+    )
+    return kin_spec, bundle
 
 
 def _build_fuel_spec(sim: SimulationInput, rod_diameter: float) -> FuelRodSpec | None:
@@ -500,6 +638,22 @@ def build_simulation(
     )
 
     op = sim.operating
+    eff_solver_cfg = sim.solver
+    if sim.transient is not None and sim.transient.enabled:
+        tr = sim.transient
+        eff_solver_cfg = replace(
+            sim.solver,
+            transient_auto_substep=tr.auto_substep,
+            transient_dt_min=tr.dt_min,
+            transient_dt_max=tr.dt_max,
+            transient_max_picard=tr.max_picard,
+            transient_tol_t_clad=tr.tol_t_clad,
+            transient_tol_q_wall=tr.tol_q_wall,
+            transient_relax_q_wall=tr.relax_q_wall,
+            transient_relax_rho=tr.relax_rho,
+            transient_compressibility_stab=tr.compressibility_stab,
+        )
+    kin_spec, sched_bundle = _build_kinetics_and_schedules(sim.transient, sim)
 
     if sim.mode == "bundle":
         assert sim.bundle is not None
@@ -512,8 +666,9 @@ def build_simulation(
             assy,
             fluid,
             backend=backend,
-            config=sim.solver,
+            config=eff_solver_cfg,
             fuel_spec=fuel_spec,
+            kinetics_spec=kin_spec,
         )
         if not sim.spacer_grids.items and sim.spacer_grids.preset == "legacy_mid" and sim.spacer_grids.k_grid_mid > 0.0:
             session.geom.k_grid[session.geom.n_z // 2, :] = sim.spacer_grids.k_grid_mid
@@ -560,6 +715,7 @@ def build_simulation(
                 scale_p = op.total_power / max(raw_tot, 1e-30)
                 q_rod = np.ascontiguousarray(q_unit * scale_p, dtype=np.float64)
         session.set_linear_power(q_rod)
+        q_ch_base_b = assy.map_rod_power(q_rod)
 
         return BuiltSimulation(
             input=sim,
@@ -574,6 +730,13 @@ def build_simulation(
             pitch_vtk=assy.pitch,
             wall_distance_vtk=assy.wall_distance,
             guide_tube_diameter_vtk=assy.effective_guide_tube_diameter,
+            m_in_base=m_in.copy(),
+            h_in_base=h_in_arr.copy(),
+            p_out_base=float(op.pressure_out),
+            q_ch_base=q_ch_base_b.copy(),
+            q_rod_base=q_rod.copy(),
+            kinetics_spec=kin_spec,
+            schedule_bundle=sched_bundle,
         )
 
     if sim.mode == "core":
@@ -697,8 +860,9 @@ def build_simulation(
             core_model,
             fluid,
             backend=backend,
-            config=sim.solver,
+            config=eff_solver_cfg,
             fuel_spec=fuel_spec,
+            kinetics_spec=kin_spec,
         )
 
         assy_pmap: Any = None
@@ -741,6 +905,13 @@ def build_simulation(
             core_model=core_model,
             fuel_spec=fuel_spec,
             t_sat_out_k=t_sat_out,
+            m_in_base=m_in.copy(),
+            h_in_base=h_in_arr.copy(),
+            p_out_base=float(p_out),
+            q_ch_base=q_ch.copy(),
+            q_rod_base=q_rod.copy(),
+            kinetics_spec=kin_spec,
+            schedule_bundle=sched_bundle,
         )
 
     # mode == "psbt"
@@ -765,13 +936,16 @@ def build_simulation(
             geom=geom,
             fluid=fluid,
             backend=backend,
-            config=sim.solver,
+            config=eff_solver_cfg,
             fuel_spec=fuel_spec,
             n_rods_side=5,
+            kinetics_spec=kin_spec,
         )
-        q_rod, _ = build_psbt_b5_power_type_a(geom.n_z, op.total_power)
+        q_rod, q_ch_b5 = build_psbt_b5_power_type_a(geom.n_z, op.total_power)
         session.set_linear_power(q_rod)
-        session.set_inlet_bc(op.mass_flux * geom.area, np.full(geom.n_ch, h_in, dtype=np.float64), op.pressure_out)
+        m_in_b5 = op.mass_flux * geom.area
+        h_in_b5 = np.full(geom.n_ch, h_in, dtype=np.float64)
+        session.set_inlet_bc(m_in_b5, h_in_b5, op.pressure_out)
 
         if p.run_id == PSBT_B5_RUN_5_1121.run_id:
             bench_meta = {
@@ -793,6 +967,13 @@ def build_simulation(
             pitch_vtk=12.60e-3,
             wall_distance_vtk=7.25e-3,
             guide_tube_diameter_vtk=9.50e-3,
+            m_in_base=m_in_b5.copy(),
+            h_in_base=h_in_b5.copy(),
+            p_out_base=float(op.pressure_out),
+            q_ch_base=q_ch_b5.copy(),
+            q_rod_base=q_rod.copy(),
+            kinetics_spec=kin_spec,
+            schedule_bundle=sched_bundle,
         )
 
     # Subcanal individual S1–S4
@@ -802,12 +983,15 @@ def build_simulation(
         geom=geom,
         fluid=fluid,
         backend=backend,
-        config=sim.solver,
+        config=eff_solver_cfg,
         fuel_spec=None,
+        kinetics_spec=kin_spec,
     )
     q_ch = np.full((geom.n_z, 1), op.total_power / float(geom.z_nodes[-1]), dtype=np.float64)
     session.set_linear_power(q_ch)
-    session.set_inlet_bc(op.mass_flux * geom.area, np.array([h_in], dtype=np.float64), op.pressure_out)
+    m_in_s = op.mass_flux * geom.area
+    h_in_s = np.array([h_in], dtype=np.float64)
+    session.set_inlet_bc(m_in_s, h_in_s, op.pressure_out)
 
     if p.benchmark == "s1" and p.run_id is not None:
         for sc in PSBT_S1_CASES:
@@ -828,6 +1012,12 @@ def build_simulation(
         limits=limits,
         benchmark_info=bench_meta,
         t_sat_out_k=t_sat_out,
+        m_in_base=m_in_s.copy(),
+        h_in_base=h_in_s.copy(),
+        p_out_base=float(op.pressure_out),
+        q_ch_base=q_ch.copy(),
+        kinetics_spec=kin_spec,
+        schedule_bundle=sched_bundle,
     )
 
 
@@ -1035,7 +1225,10 @@ def _export_outputs(
         json_path = out_dir / f"{prefix}_summary.json"
         exported["summary_json"] = json_path
         payload = result.summary_dict()
-        payload["exported_files"] = {k: str(v) for k, v in exported.items()}
+        payload["exported_files"] = {
+            **{k: str(v) for k, v in result.exported_files.items()},
+            **{k: str(v) for k, v in exported.items()},
+        }
         json_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False),
             encoding="utf-8",
@@ -1054,10 +1247,51 @@ def run_simulation_input(
     """Compila, executa e exporta resultados de um ``SimulationInput`` validado."""
     t0 = time.perf_counter()
     built = build_simulation(sim)
-    metrics = built.session.solve_monitored(
-        progress_callback=progress_callback,
-        cancel_event=cancel_event,
-    )
+    trans_res: TransientRunResult | None = None
+    extra_exported: dict[str, Path] = {}
+    if sim.transient is not None and sim.transient.enabled and built.schedule_bundle is not None:
+        out_dir_eff: Path | None = None
+        if output_dir is not None:
+            out_dir_eff = Path(output_dir)
+        elif sim.outputs.timeseries_csv or sim.outputs.vtk_pvd or sim.outputs.checkpoint_interval:
+            raw_d = Path(sim.outputs.directory)
+            out_dir_eff = raw_d if raw_d.is_absolute() or sim.base_dir is None else (sim.base_dir / raw_d)
+        prefix = _sanitize_prefix(sim.outputs.prefix or sim.case.name)
+        assert built.m_in_base is not None and built.h_in_base is not None and built.q_ch_base is not None
+        try:
+            trans_res = TransientRunner.run(
+                built.session,
+                built.schedule_bundle,
+                m_in_base=built.m_in_base,
+                h_in_base=built.h_in_base,
+                p_out_base=built.p_out_base,
+                q_ch_base=built.q_ch_base,
+                q_rod_base=built.q_rod_base,
+                fuel_spec=built.fuel_spec,
+                core_model=built.core_model,
+                n_rods_vtk=built.n_rods_vtk,
+                pitch_vtk=built.pitch_vtk,
+                wall_distance_vtk=built.wall_distance_vtk,
+                guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
+                output_dir=out_dir_eff,
+                prefix=prefix,
+                write_timeseries_csv=sim.outputs.timeseries_csv,
+                write_vtk_pvd=sim.outputs.vtk_pvd,
+                vtk_binary=sim.outputs.vtk_binary,
+                vtk_fuel_rods=sim.outputs.vtk_fuel_rods,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            extra_exported.update(trans_res.exported_files)
+            metrics = dict(built.session.last_metrics)
+        finally:
+            if built.schedule_bundle.power_3d_schedule is not None:
+                built.schedule_bundle.power_3d_schedule.close()
+    else:
+        metrics = built.session.solve_monitored(
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
     wall_s = time.perf_counter() - t0
 
     report = evaluate_performance(
@@ -1087,9 +1321,11 @@ def run_simulation_input(
         core_model=built.core_model,
         assembly_summaries=summaries,
         benchmark_comparison=bench_cmp,
-        exported_files={},
+        exported_files=dict(extra_exported),
+        transient=trans_res,
     )
-    exported = _export_outputs(prelim, built, output_dir)
+    exported = dict(extra_exported)
+    exported.update(_export_outputs(prelim, built, output_dir))
     return SimulationRunResult(
         input=sim,
         session=built.session,
@@ -1101,6 +1337,7 @@ def run_simulation_input(
         assembly_summaries=summaries,
         benchmark_comparison=bench_cmp,
         exported_files=exported,
+        transient=trans_res,
     )
 
 

@@ -1,0 +1,74 @@
+# PySubchannel v0.4.0 — Exemplo Transiente 1: LOFA em Feixe PWR 3x3 (Coastdown de Vazão)
+# Execute com:
+#   pysubchannel validate examples/inputs/transiente_lofa_pwr3x3.yaml --check-build
+#   pysubchannel run examples/inputs/transiente_lofa_pwr3x3.yaml
+
+case:
+  name: transiente_lofa_pwr3x3
+  description: "Perda parcial de vazão (LOFA 100% -> 45%) em feixe PWR 3x3 com vareta 1D acoplada"
+
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 18
+  boundary_condition: wall
+
+spacer_grids:
+  preset: uniform_mv
+  n_grids: 4
+  loss_model: direct
+  vane_pattern: checkerboard_swirl
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3200.0
+  t_inlet: 296 C
+  q_rod_avg: 20 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.25
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 8
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.01
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+transient:
+  enabled: true
+  t_start: 0.0 s
+  t_end: 5.0 s
+  dt: 0.5 s
+  dt_min: 1.0e-4 s
+  auto_substep: true
+  interpolation: linear
+  mass_flow_factor:
+    - [0.0, 1.0]
+    - [1.0, 0.75]
+    - [3.0, 0.50]
+    - [5.0, 0.45]
+
+outputs:
+  directory: ../../output_vtk/transiente_lofa_pwr3x3
+  summary_json: true
+  timeseries_csv: true
+  vtk_pvd: false

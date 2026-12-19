@@ -1,0 +1,63 @@
+# PySubchannel v0.4.0 — Exemplo Transiente 4: Despressurização tipo PSBT 7T-DP com Tubo Aquecedor Inconel 600
+# Execute com:
+#   pysubchannel validate examples/inputs/transiente_psbt_7t_dp.yaml --check-build
+#   pysubchannel run examples/inputs/transiente_psbt_7t_dp.yaml
+
+case:
+  name: transiente_psbt_7t_dp
+  description: "Rampa de despressurização em feixe 5x5 com tubo aquecedor elétrico Inconel 600 + BN"
+
+geometry:
+  type: bundle
+  n_rods: 5
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.658 m
+  wall_distance: 7.25 mm
+  n_z: 24
+  boundary_condition: wall
+
+operating:
+  pressure_out: 15.2 MPa
+  mass_flux: 2500.0
+  t_inlet: 295 C
+  total_power: 2.0 MW
+  axial_profile: sine
+  radial_profile: uniform
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  preset: psbt_heater_uniform
+  insulator_material: boron_nitride
+  n_clad_rings: 6
+  n_insulator_rings: 4
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.06
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+transient:
+  enabled: true
+  t_start: 0.0 s
+  t_end: 5.0 s
+  dt: 0.5 s
+  interpolation: linear
+  pressure_out:
+    - [0.0, 15.2 MPa]
+    - [5.0, 13.0 MPa]
+
+outputs:
+  directory: ../../output_vtk/transiente_psbt_7t_dp
+  summary_json: true
+  timeseries_csv: true
+  vtk_pvd: false

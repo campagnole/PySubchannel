@@ -45,6 +45,16 @@ class SolverConfig:
     linear_solver: str = "auto"            # "auto", "direct", "pcg_ssor", "pcg_2level", "pcg_pyamg"
     parallel: bool = True                  # Ativa kernels Numba prange acima de n_ch >= 64
     direct_solver_max_unknowns: int = 12000  # Teto seguro contra explosão de RAM com spsolve direto
+    # Controles do solver transiente (Onda 4, v0.4.0)
+    transient_auto_substep: bool = True
+    transient_dt_min: float = 1.0e-5
+    transient_dt_max: float | None = None
+    transient_max_picard: int = 20
+    transient_tol_t_clad: float = 1.0e-4    # [K]
+    transient_tol_q_wall: float = 1.0e-6    # Relativa
+    transient_relax_q_wall: float = 1.0
+    transient_relax_rho: float = 0.7        # Sub-relaxação de rho no bifásico transiente
+    transient_compressibility_stab: bool = True
 
 
 class SolverBackend(Protocol):
@@ -61,4 +71,19 @@ class SolverBackend(Protocol):
         cancel_event: threading.Event | None = None,
     ) -> dict[str, float]:
         """Resolve o estado estacionário in-place em `state` e retorna métricas de convergência."""
+        ...
+
+    def solve_transient_step(
+        self,
+        geom: SubchannelGeometry,
+        state: SubchannelState,
+        state_old: SubchannelState,
+        fluid: FluidTable2D,
+        config: SolverConfig,
+        dt: float,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, float]:
+        """Resolve um passo transiente Backward Euler in-place em `state` dado `state_old` e `dt`."""
         ...
