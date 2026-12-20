@@ -530,10 +530,15 @@ class OpenMCCoupler:
                 return mp, mf
 
         # Fallback: sobreposição axial com distribuição uniforme lateral
-        z_mc = (
+        z_mc: NDArray[np.float64] = (
             self.z_nodes_neutronics
             if self.z_nodes_neutronics is not None
-            else np.linspace(float(coords.z_nodes[0]), float(coords.z_nodes[-1]), n_cells_mc + 1)
+            else np.linspace(
+                float(coords.z_nodes[0]),
+                float(coords.z_nodes[-1]),
+                n_cells_mc + 1,
+                dtype=np.float64,
+            )
         )
         mp = MeshMapper.from_axial_grids(z_mc, coords.z_nodes, n_lateral=1)
         mf = MeshMapper.from_axial_grids(coords.z_nodes, z_mc, n_lateral=1)
@@ -546,7 +551,7 @@ class OpenMCCoupler:
             if sess.core_model is not None:
                 topo = sess.core_model.rod_topology
                 n_rods = int(topo.n_rods)
-                q_rod_est = np.zeros((n_z_th, n_rods), dtype=np.float64)
+                q_rod_est: NDArray[np.float64] = np.zeros((n_z_th, n_rods), dtype=np.float64)
                 for r in range(n_rods):
                     if bool(topo.rod_is_guide_tube[r]):
                         continue
@@ -631,6 +636,7 @@ class OpenMCCoupler:
                 )
                 mp, mf = self._build_default_mappers(p_mc_w.shape)
 
+                p_th_w: NDArray[np.float64]
                 if mp.n_src == p_mc_w.size and mp.n_dst == n_z_th * n_ch_th:
                     p_th_w = mp.map_power_total_w(p_mc_w).reshape((n_z_th, n_ch_th))
                 elif mp.n_dst_lateral == 1 and mp.n_dst_axial == n_z_th:

@@ -324,6 +324,7 @@ def export_fuel_rods_vtu(
             xc = w_dist + rx * pitch
             r_id = ry * n_rods + rx
 
+            pts_view: NDArray[np.float64]
             if gt_mask[ry, rx]:
                 block = geom.n_z * n_theta
                 sl = slice(cursor, cursor + block)

@@ -1213,6 +1213,7 @@ class SubchannelSession:
                 f"enthalpy_in deve ter shape ({self.geom.n_ch},), recebido {h_in.shape}."
             )
         p_raw = np.asarray(pressure_out, dtype=np.float64)
+        p_arr: NDArray[np.float64]
         if p_raw.ndim == 0:
             p_val = float(p_raw)
             if not np.isfinite(p_val) or p_val <= 0.0:

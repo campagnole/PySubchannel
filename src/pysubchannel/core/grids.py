@@ -806,6 +806,8 @@ def compile_spacer_grids_into_geometry(
         lm = grid.loss_model.strip().lower()
         cell = plc.cell_index
 
+        eps_vec: NDArray[np.float64]
+        vane_ev_vec: NDArray[np.float64]
         if lm == "direct":
             k_vec = _resolve_channel_vector(
                 grid.k_loss, n_ch, ch_labels, factors_map, grid.per_channel_values

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from pysubchannel import __version__
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
@@ -741,7 +742,7 @@ def build_simulation(
             assert op.total_mass_flow is not None
             area_tot = float(np.sum(session.geom.area))
             m_in = op.total_mass_flow * (session.geom.area / max(area_tot, 1e-30))
-        h_in_arr = np.full(session.geom.n_ch, h_in, dtype=np.float64)
+        h_in_arr: NDArray[np.float64] = np.full(session.geom.n_ch, h_in, dtype=np.float64)
         session.set_inlet_bc(m_in, h_in_arr, op.pressure_out)
 
         custom_map = None if op.radial_power_map is None else np.asarray(op.radial_power_map, dtype=np.float64)

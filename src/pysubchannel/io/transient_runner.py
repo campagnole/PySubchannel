@@ -406,11 +406,16 @@ class TransientRunner:
             else:
                 m_cur = m_in_base
 
+            h_cur: NDArray[np.float64]
             if schedule.h_inlet_schedule is not None:
-                h_cur = np.full(session.geom.n_ch, schedule.h_inlet_schedule.evaluate(t_s))
+                h_cur = np.full(
+                    session.geom.n_ch,
+                    schedule.h_inlet_schedule.evaluate(t_s),
+                    dtype=np.float64,
+                )
             elif schedule.t_inlet_schedule is not None:
                 h_val = _enthalpy_from_t_inlet(session, p_cur, schedule.t_inlet_schedule.evaluate(t_s))
-                h_cur = np.full(session.geom.n_ch, h_val)
+                h_cur = np.full(session.geom.n_ch, h_val, dtype=np.float64)
             else:
                 h_cur = h_in_base
 

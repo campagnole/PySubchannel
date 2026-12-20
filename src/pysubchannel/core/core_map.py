@@ -3097,7 +3097,9 @@ class ReactorCoreBuilder:
 
             if has_any_grids or has_any_local_blk:
                 n_gap_eff = int(gap_from_arr.shape[0])
-                gap_type_weights = np.zeros((n_gap_eff, n_types), dtype=np.float64)
+                gap_type_weights: NDArray[np.float64] = np.zeros(
+                    (n_gap_eff, n_types), dtype=np.float64
+                )
                 if n_gap_eff > 0:
                     gap_type_weights = 0.5 * (
                         ch_type_weights[gap_from_arr, :] + ch_type_weights[gap_to_arr, :]
