@@ -23,6 +23,8 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from pysubchannel.core.properties import build_analytic_pwr_table
+from pysubchannel.core.state import FluidTable2D
 from pysubchannel.coupling.base import (
     CouplableThermalHydraulics,
     CouplingDependencyError,
@@ -823,3 +825,453 @@ class OpenMCCoupler:
             safety_factor=safety_factor,
             mc_coverage_k=mc_coverage_k,
         )
+
+
+# =============================================================================
+# UTILITÁRIOS DE ACOPLAMENTO PINO-CENTRADO OPENMC ↔ SUBCANAL (Seção 12.8)
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class PinCellFeedback:
+    """Feedback termo-hidráulico e Doppler mapeado em células centradas no pino `(n_z, N, N)` [SI]."""
+
+    t_fuel_eff_k: NDArray[np.float64]     # (n_z, n_rods, n_rods) [K]
+    t_cool_k: NDArray[np.float64]         # (n_z, n_rods, n_rods) [K]
+    rho_cool_kg_m3: NDArray[np.float64]   # (n_z, n_rods, n_rods) [kg/m^3]
+    t_cool_inlet_k: float                 # Temperatura média mássica na entrada (refletor inferior) [K]
+    rho_cool_inlet_kg_m3: float           # Densidade média em área na entrada (refletor inferior) [kg/m^3]
+    t_cool_outlet_k: float                # Temperatura média mássica na saída (refletor superior) [K]
+    rho_cool_outlet_kg_m3: float          # Densidade média em área na saída (refletor superior) [kg/m^3]
+
+
+@dataclass(frozen=True)
+class HierarchicalConvergenceReport:
+    """Diagnóstico de convergência hierárquica em 3 níveis para acoplamento MC–subcanal."""
+
+    delta_keff_pcm: float
+    rms_s: float
+    rms_u: float | None
+    rms_t_fuel_k: float
+    rms_t_cool_k: float
+    rms_rho_kg_m3: float
+    tier1_ok: bool
+    tier2_ok: bool
+    tier3_noise_floor_ok: bool
+    converged: bool
+
+
+def pysc_pin_to_openmc_lattice_rc(ry: int, rx: int, n_rods: int) -> tuple[int, int]:
+    """Converte índice de pino PySubchannel/`RegularMesh` `(ry, rx)` (`ry=0` em `-y`)
+    para índice `(r, c)` de `openmc.RectLattice` (`r=0` em `+y`, `c=0` em `-x`).
+    """
+    n = int(n_rods)
+    if n < 1:
+        raise ValueError(f"n_rods deve ser >= 1, recebido {n_rods}.")
+    iy = int(ry)
+    ix = int(rx)
+    if not (0 <= iy < n and 0 <= ix < n):
+        raise ValueError(
+            f"Índice de pino (ry={iy}, rx={ix}) fora do intervalo [0, {n - 1}] para arranjo {n}x{n}."
+        )
+    return (n - 1 - iy, ix)
+
+
+def compute_pin_effective_fuel_temperature(
+    fuel_state: Any,
+    n_rods_side: int,
+    *,
+    formula: str = "arnold_dannels",
+) -> NDArray[np.float64]:
+    """Calcula `T_f,eff` `(n_z, N, N)` [K] a partir de `FuelRodState`.
+
+    Fórmulas suportadas:
+      - ``"arnold_dannels"``: ``T_s + 0.35 * (T_c - T_s)`` (padrão OpenMC/COBRA-EN/SUBSC).
+      - ``"rowlands"``: ``(5/9) * T_s + (4/9) * T_c``.
+      - ``"volume_avg"``: ``t_fuel_avg``.
+    """
+    n_r = int(n_rods_side)
+    if n_r < 1:
+        raise ValueError(f"n_rods_side deve ser >= 1, recebido {n_rods_side}.")
+    key = formula.strip().lower()
+    t_s = np.asarray(fuel_state.t_fuel_surface, dtype=np.float64)
+    t_c = np.asarray(fuel_state.t_fuel_centerline, dtype=np.float64)
+    n_z = int(t_s.shape[0])
+    if key == "arnold_dannels":
+        t_eff = t_s + 0.35 * (t_c - t_s)
+    elif key == "rowlands":
+        t_eff = (5.0 / 9.0) * t_s + (4.0 / 9.0) * t_c
+    elif key == "volume_avg":
+        t_eff = np.asarray(fuel_state.t_fuel_avg, dtype=np.float64)
+    else:
+        raise ValueError(
+            f"formula Doppler inválida: '{formula}'. "
+            "Use 'arnold_dannels', 'rowlands' ou 'volume_avg'."
+        )
+    if t_eff.size != n_z * n_r * n_r:
+        raise ValueError(
+            f"Shape de fuel_state incompatível com n_rods_side={n_r}: "
+            f"size={t_eff.size}, esperado {n_z * n_r * n_r}."
+        )
+    return np.ascontiguousarray(t_eff.reshape((n_z, n_r, n_r)), dtype=np.float64)
+
+
+def extract_pin_cell_feedback(
+    session: Any,
+    *,
+    doppler_formula: str = "arnold_dannels",
+) -> PinCellFeedback:
+    """Extrai feedback pino-centrado `(n_z, N, N)` [SI] por sobreposição de quadrantes.
+
+    - Densidade do moderador: média ponderada por área/volume de sobreposição `A_ov,q`.
+    - Temperatura do moderador: média ponderada por vazão mássica de sobreposição `A_ov,q * G_q`.
+    - Temperatura efetiva do combustível: `compute_pin_effective_fuel_temperature(...)`.
+    - Refletores inferior/superior: médias de entrada (`n=0`) e saída (`n=-1`).
+    """
+    if getattr(session, "n_rods_side", None) is None:
+        raise ValueError(
+            "extract_pin_cell_feedback requer uma sessão de feixe com `n_rods_side` definido."
+        )
+    n_r = int(session.n_rods_side)
+    n_side = n_r + 1
+    geom = session.geom
+    state = session.state
+    n_z = int(geom.n_z)
+
+    rho_mid = 0.5 * (state.density[:-1, :] + state.density[1:, :])
+    t_mid = 0.5 * (state.temperature[:-1, :] + state.temperature[1:, :])
+    m_abs_mid = 0.5 * (np.abs(state.mass_flow[:-1, :]) + np.abs(state.mass_flow[1:, :]))
+    g_mid = m_abs_mid / np.maximum(geom.area[None, :], 1.0e-30)
+
+    assy = getattr(session, "assembly", None)
+    if assy is not None:
+        pitch = float(assy.pitch)
+        w_dist = float(assy.wall_distance) if assy.wall_distance is not None else 0.5 * pitch
+        r_pin = 0.5 * float(assy.rod_diameter)
+        half_p = 0.5 * pitch
+        quarter_rod_area = 0.25 * math.pi * r_pin * r_pin
+    else:
+        pitch = 1.0
+        w_dist = 0.5
+        half_p = 0.5
+        quarter_rod_area = 0.0
+
+    # Limites X e Y das faixas de subcanais e das células centradas no pino
+    widths = np.full(n_side, pitch, dtype=np.float64)
+    widths[0] = w_dist
+    widths[-1] = w_dist
+    ch_edges = np.zeros(n_side + 1, dtype=np.float64)
+    ch_edges[1:] = np.cumsum(widths)
+    pin_pos = ch_edges[1:-1]
+
+    rho_pin = np.empty((n_z, n_r, n_r), dtype=np.float64)
+    t_pin = np.empty((n_z, n_r, n_r), dtype=np.float64)
+
+    for ry in range(n_r):
+        py0 = float(pin_pos[ry]) - half_p
+        py1 = float(pin_pos[ry]) + half_p
+        for rx in range(n_r):
+            px0 = float(pin_pos[rx]) - half_p
+            px1 = float(pin_pos[rx]) + half_p
+            quad_ch = (
+                ry * n_side + rx,
+                ry * n_side + (rx + 1),
+                (ry + 1) * n_side + rx,
+                (ry + 1) * n_side + (rx + 1),
+            )
+            quad_ix = (rx, rx + 1, rx, rx + 1)
+            quad_iy = (ry, ry, ry + 1, ry + 1)
+
+            a_ov = np.empty(4, dtype=np.float64)
+            for q in range(4):
+                ix_q = quad_ix[q]
+                iy_q = quad_iy[q]
+                ox = max(0.0, min(px1, float(ch_edges[ix_q + 1])) - max(px0, float(ch_edges[ix_q])))
+                oy = max(0.0, min(py1, float(ch_edges[iy_q + 1])) - max(py0, float(ch_edges[iy_q])))
+                ov_net = ox * oy - quarter_rod_area
+                a_ov[q] = max(ov_net, 0.0)
+            a_sum = float(np.sum(a_ov))
+            if a_sum <= 1.0e-30:
+                a_ov[:] = 0.25
+                a_sum = 1.0
+
+            ch_idx = list(quad_ch)
+            rho_q = rho_mid[:, ch_idx]
+            t_q = t_mid[:, ch_idx]
+            g_q = g_mid[:, ch_idx]
+
+            rho_pin[:, ry, rx] = (rho_q @ a_ov) / a_sum
+            m_ov = g_q * a_ov[None, :]
+            m_sum = np.sum(m_ov, axis=1)
+            fb_w = rho_q * a_ov[None, :]
+            fb_sum = np.maximum(np.sum(fb_w, axis=1), 1.0e-30)
+            t_pin[:, ry, rx] = np.where(
+                m_sum > 1.0e-30,
+                np.sum(m_ov * t_q, axis=1) / np.maximum(m_sum, 1.0e-30),
+                np.sum(fb_w * t_q, axis=1) / fb_sum,
+            )
+
+    if session.fuel_state is not None:
+        t_fuel_eff = compute_pin_effective_fuel_temperature(
+            session.fuel_state, n_r, formula=doppler_formula
+        )
+    else:
+        t_fuel_eff = t_pin.copy()
+
+    area_tot = max(float(np.sum(geom.area)), 1.0e-30)
+    m_in = np.maximum(state.mass_flow[0, :], 0.0)
+    m_out = np.maximum(state.mass_flow[-1, :], 0.0)
+    m_in_sum = float(np.sum(m_in))
+    m_out_sum = float(np.sum(m_out))
+
+    t_in = (
+        float(np.sum(m_in * state.temperature[0, :]) / m_in_sum)
+        if m_in_sum > 1.0e-30
+        else float(np.mean(state.temperature[0, :]))
+    )
+    t_out = (
+        float(np.sum(m_out * state.temperature[-1, :]) / m_out_sum)
+        if m_out_sum > 1.0e-30
+        else float(np.mean(state.temperature[-1, :]))
+    )
+    rho_in = float(np.sum(geom.area * state.density[0, :]) / area_tot)
+    rho_out = float(np.sum(geom.area * state.density[-1, :]) / area_tot)
+
+    return PinCellFeedback(
+        t_fuel_eff_k=np.ascontiguousarray(t_fuel_eff, dtype=np.float64),
+        t_cool_k=np.ascontiguousarray(t_pin, dtype=np.float64),
+        rho_cool_kg_m3=np.ascontiguousarray(rho_pin, dtype=np.float64),
+        t_cool_inlet_k=t_in,
+        rho_cool_inlet_kg_m3=rho_in,
+        t_cool_outlet_k=t_out,
+        rho_cool_outlet_kg_m3=rho_out,
+    )
+
+
+def map_pin_power_w_to_session(
+    session: Any,
+    pin_power_w: NDArray[np.float64],
+    *,
+    z_edges_openmc_m: NDArray[np.float64] | None = None,
+    conservation_tol: float = 1.0e-12,
+) -> tuple[NDArray[np.float64], float]:
+    """Aplica potência nodal por pino `(n_z_mc, N, N)` [W] diretamente na sessão.
+
+    Preserva exatamente o contraste radial pino-a-pino (ex.: padrão xadrez 4%/2%)
+    em `session._q_rod` e mapeia 1/4 conservativamente para cada um dos 4 subcanais
+    adjacentes via `session.set_linear_power(q_rod)`.
+    """
+    if getattr(session, "n_rods_side", None) is None:
+        raise ValueError(
+            "map_pin_power_w_to_session requer uma sessão de feixe com `n_rods_side` definido."
+        )
+    n_r = int(session.n_rods_side)
+    p_arr = np.asarray(pin_power_w, dtype=np.float64)
+    if p_arr.ndim != 3 or p_arr.shape[1:] != (n_r, n_r):
+        raise ValueError(
+            f"pin_power_w deve ter shape (n_z_mc, {n_r}, {n_r}), recebido {p_arr.shape}."
+        )
+    if not np.all(np.isfinite(p_arr)):
+        raise ValueError("pin_power_w contém valores não finitos (NaN/Inf).")
+    if np.any(p_arr < 0.0):
+        raise ValueError("pin_power_w deve ser não negativo (>= 0 W).")
+
+    geom = session.geom
+    z_dst = np.asarray(geom.z_nodes, dtype=np.float64)
+    dz_dst = np.asarray(geom.dz, dtype=np.float64)
+    n_z_th = int(dz_dst.size)
+    n_z_mc = int(p_arr.shape[0])
+
+    if z_edges_openmc_m is not None:
+        z_mc = np.asarray(z_edges_openmc_m, dtype=np.float64).ravel()
+        if z_mc.size != n_z_mc + 1:
+            raise ValueError(
+                f"z_edges_openmc_m deve ter tamanho {n_z_mc + 1}, recebido {z_mc.size}."
+            )
+        z_src = z_mc - float(z_mc[0])
+        needs_remap = (
+            n_z_mc != n_z_th
+            or not bool(np.allclose(z_src, z_dst, atol=1.0e-12, rtol=0.0))
+        )
+    else:
+        if n_z_mc != n_z_th:
+            raise ValueError(
+                f"n_z_mc ({n_z_mc}) difere de n_z_th ({n_z_th}): informe `z_edges_openmc_m` "
+                "para remapeamento axial conservativo."
+            )
+        z_src = z_dst
+        needs_remap = False
+
+    if needs_remap:
+        mapper = MeshMapper.from_axial_grids(z_src, z_dst, n_lateral=n_r * n_r)
+        p_th_rod = mapper.map_power_total_w(p_arr.reshape((n_z_mc, n_r * n_r))).reshape(
+            (n_z_th, n_r, n_r)
+        )
+    else:
+        p_th_rod = np.ascontiguousarray(p_arr, dtype=np.float64).copy()
+
+    q_rod = np.ascontiguousarray(p_th_rod / dz_dst[:, None, None], dtype=np.float64)
+    session.set_linear_power(q_rod)
+
+    p_src_tot = float(np.sum(p_arr))
+    p_rod_tot = float(np.sum(q_rod * dz_dst[:, None, None]))
+    p_ch_tot = float(np.sum(session.state.linear_power * dz_dst[:, None]))
+    scale = max(abs(p_src_tot), 1.0e-30)
+    err_rod = abs(p_rod_tot - p_src_tot) / scale
+    err_ch = abs(p_ch_tot - p_src_tot) / scale
+    max_err = max(err_rod, err_ch)
+    if max_err > conservation_tol:
+        raise ValueError(
+            f"Violação de conservação no mapeamento pino→subcanal: "
+            f"erro_rod={err_rod:.3e}, erro_ch={err_ch:.3e} > tol={conservation_tol:.3e}."
+        )
+    return q_rod, float(max_err)
+
+
+def evaluate_hierarchical_convergence(
+    *,
+    p_curr_w: NDArray[np.float64],
+    p_prev_w: NDArray[np.float64],
+    p_std_w: NDArray[np.float64] | None,
+    t_fuel_curr: NDArray[np.float64],
+    t_fuel_prev: NDArray[np.float64],
+    t_cool_curr: NDArray[np.float64],
+    t_cool_prev: NDArray[np.float64],
+    rho_curr: NDArray[np.float64],
+    rho_prev: NDArray[np.float64],
+    k_eff_curr: float,
+    k_eff_prev: float,
+    k_eff_std: float = 0.0,
+    tol_keff_pcm: float = 5.0,
+    tol_rms_s: float = 1.0e-3,
+    tol_rms_t_fuel_k: float = 0.5,
+    tol_rms_t_cool_k: float = 0.1,
+    tol_rms_rho_kg_m3: float = 0.5,
+    mc_sigma_multiplier: float = 2.0,
+    use_mc_noise_floor: bool = True,
+) -> HierarchicalConvergenceReport:
+    """Avalia os 3 níveis de convergência hierárquica (OpenMC/COBRA-EN, Seção 12.8)."""
+    pc = np.asarray(p_curr_w, dtype=np.float64).ravel()
+    pp = np.asarray(p_prev_w, dtype=np.float64).ravel()
+    if pc.shape != pp.shape:
+        raise ValueError(f"Shapes incompatíveis em potência: {pc.shape} vs {pp.shape}.")
+
+    p_mean_c = max(float(np.mean(pc)), 1.0e-30)
+    p_mean_p = max(float(np.mean(pp)), 1.0e-30)
+    s_curr = pc / p_mean_c
+    s_prev = pp / p_mean_p
+    rms_s = float(np.sqrt(np.mean((s_curr - s_prev) ** 2)))
+
+    rms_u: float | None = None
+    if p_std_w is not None:
+        ps = np.asarray(p_std_w, dtype=np.float64).ravel()
+        if ps.shape != pc.shape:
+            raise ValueError(f"Shape incompatível em p_std_w: {ps.shape} vs {pc.shape}.")
+        u_vec = ps / p_mean_c
+        rms_u = float(np.sqrt(np.mean(u_vec ** 2)))
+
+    tf_c = np.asarray(t_fuel_curr, dtype=np.float64).ravel()
+    tf_p = np.asarray(t_fuel_prev, dtype=np.float64).ravel()
+    tc_c = np.asarray(t_cool_curr, dtype=np.float64).ravel()
+    tc_p = np.asarray(t_cool_prev, dtype=np.float64).ravel()
+    rh_c = np.asarray(rho_curr, dtype=np.float64).ravel()
+    rh_p = np.asarray(rho_prev, dtype=np.float64).ravel()
+
+    rms_tf = float(np.sqrt(np.mean((tf_c - tf_p) ** 2)))
+    rms_tc = float(np.sqrt(np.mean((tc_c - tc_p) ** 2)))
+    rms_rho = float(np.sqrt(np.mean((rh_c - rh_p) ** 2)))
+    d_keff_pcm = abs(float(k_eff_curr) - float(k_eff_prev)) * 1.0e5
+
+    sig_k_pcm = max(float(k_eff_std), 0.0) * 1.0e5
+    k_tol_eff = (
+        max(float(tol_keff_pcm), float(mc_sigma_multiplier) * sig_k_pcm)
+        if (use_mc_noise_floor and sig_k_pcm > 0.0)
+        else float(tol_keff_pcm)
+    )
+    tier1_ok = bool(d_keff_pcm <= k_tol_eff)
+    tier2_ok = bool(
+        rms_tf <= float(tol_rms_t_fuel_k)
+        and rms_tc <= float(tol_rms_t_cool_k)
+        and rms_rho <= float(tol_rms_rho_kg_m3)
+    )
+    tier3_ok = bool(rms_u is not None and rms_s <= rms_u)
+    converged = bool(
+        tier1_ok
+        and tier2_ok
+        and ((rms_s <= float(tol_rms_s)) or (use_mc_noise_floor and tier3_ok))
+    )
+
+    return HierarchicalConvergenceReport(
+        delta_keff_pcm=d_keff_pcm,
+        rms_s=rms_s,
+        rms_u=rms_u,
+        rms_t_fuel_k=rms_tf,
+        rms_t_cool_k=rms_tc,
+        rms_rho_kg_m3=rms_rho,
+        tier1_ok=tier1_ok,
+        tier2_ok=tier2_ok,
+        tier3_noise_floor_ok=tier3_ok,
+        converged=converged,
+    )
+
+
+def build_constant_property_fluid_table(
+    rho: float,
+    cp: float,
+    k: float,
+    mu: float,
+    *,
+    t_ref: float = 540.0,
+    h_ref: float = 1.1671e6,
+    p_min: float = 12.0e6,
+    p_max: float = 17.5e6,
+    n_p: int = 24,
+    h_min: float = 0.80e6,
+    h_max: float = 2.70e6,
+    n_h: int = 191,
+) -> FluidTable2D:
+    """Constrói uma `FluidTable2D` de propriedades líquidas exatamente constantes (SI).
+
+    Útil para reprodução direta de benchmarks com propriedades constantes (ex.: Tabela 8
+    do Test Case 2A: ``rho=759.85, cp=4899.0, k=0.5826, mu=9.177e-5``).
+    """
+    if rho <= 0.0 or cp <= 0.0 or k <= 0.0 or mu <= 0.0:
+        raise ValueError("rho, cp, k e mu devem ser estritamente positivos.")
+    if p_max <= p_min or h_max <= h_min:
+        raise ValueError("Faixas de pressão e entalpia inválidas.")
+
+    base = build_analytic_pwr_table(
+        p_min=p_min,
+        p_max=p_max,
+        n_p=n_p,
+        h_min=h_min,
+        h_max=h_max,
+        n_h=n_h,
+        constant_properties=True,
+    )
+    p_grid = np.linspace(p_min, p_max, n_p, dtype=np.float64)
+    h_grid = np.linspace(h_min, h_max, n_h, dtype=np.float64)
+    _, h_mesh = np.meshgrid(p_grid, h_grid, indexing="ij")
+
+    temp = float(t_ref) + (h_mesh - float(h_ref)) / float(cp)
+    return FluidTable2D(
+        p_min=p_min,
+        p_max=p_max,
+        dp=float(p_grid[1] - p_grid[0]),
+        h_min=h_min,
+        h_max=h_max,
+        dh=float(h_grid[1] - h_grid[0]),
+        rho=np.full_like(h_mesh, float(rho)),
+        temp=np.ascontiguousarray(temp, dtype=np.float64),
+        mu=np.full_like(h_mesh, float(mu)),
+        k=np.full_like(h_mesh, float(k)),
+        cp=np.full_like(h_mesh, float(cp)),
+        t_sat=base.t_sat.copy(),
+        h_f=base.h_f.copy(),
+        h_g=base.h_g.copy(),
+        rho_f=base.rho_f.copy(),
+        rho_g=base.rho_g.copy(),
+        mu_f=base.mu_f.copy(),
+        mu_g=base.mu_g.copy(),
+        sigma=base.sigma.copy(),
+    )

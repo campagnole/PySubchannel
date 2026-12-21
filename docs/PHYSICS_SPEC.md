@@ -531,6 +531,33 @@ Para permitir reutilizar resultados convergidos (`<NOME>_RES/checkpoint.npz` ou 
   - **Estacionário (*warm-start*):** restaura o campo termohidráulico interno e `fuel_state` (se ativo), **preservando as condições de contorno de entrada/saída (`mass_flow[0]`, `enthalpy[0]`, `pressure[-1]`) e a distribuição de potência do novo caso**, mantendo `t = 0 s`. O solver SIMPLE converge então sobre o problema do novo caso com conservação exata (erro de massa `< 1e-12`, erro de energia `< 1e-11`).
   - **Transiente (*restart* / continuação):** restaura estado fluido, `fuel_state`, `kinetics_state` e `time` (ou `t = 0 s` se `reset_time = true`). Se o checkpoint de origem for estacionário sem `fuel_state` ou sem `kinetics_state`, mas o novo caso transiente os exigir, a sessão inicializa automaticamente a condução radial estacionária e/ou o estado de equilíbrio da cinética pontual 0D e do calor de decaimento ANSI/ANS-5.1 sobre o estado restaurado.
 
+### 12.8 Acoplamento Pino-Centrado OpenMC (Células de Pino, Temperatura Doppler Efetiva, Refletores Axiais e Convergência Hierárquica)
+
+Para benchmarks de feixes PWR pino-a-pino acoplados ao transporte Monte Carlo contínuo em energia (ex.: Test Case 2A 5×5 de Xie et al., 2023 / Jareteg et al., 2014), os *tallies* de potência são coletados em células unitárias **centradas no pino** `(n_z, N, N)`, enquanto o solver de subcanais opera em volumes **centrados no refrigerante** `(n_z, (N+1)^2)`. Todas as grandezas utilizam exclusivamente unidades SI (`float64`):
+
+1. **Mapeamento Bidirecional Pino $\leftrightarrow$ Subcanal:**
+   - **Potência (OpenMC $\to$ PySubchannel):** a potência nodal por pino $P_{\text{pin}}[n, r_y, r_x]$ [$\text{W}$] é eventualmente remapeada no eixo axial via `MeshMapper.from_axial_grids` quando as malhas axiais diferem e convertida para potência linear $q'_{\text{rod}}[n, r_y, r_x] = P_{\text{pin}}[n, r_y, r_x] / \Delta z_n$ [$\text{W/m}$], preservando integralmente o contraste radial entre pinos heterogêneos (ex.: xadrez 4%/2% U-235). Cada vareta distribui exatamente $1/4$ de $q'_{\text{rod}}$ para cada um dos 4 subcanais adjacentes, garantindo conservação integral com erro relativo $< 10^{-12}$.
+   - **Feedback do Refrigerante (PySubchannel $\to$ OpenMC):** a célula de pino centrada em $(x_p, y_p)$ de lado $P$ intersecta os 4 subcanais adjacentes $q \in \{0, 1, 2, 3\}$ com áreas de sobreposição líquida (excluindo o setor circular de raio $r_{\text{clad,out}}$) $A_{\text{ov},q}$. A densidade e a temperatura do moderador atribuídas ao pino são:
+     $$\rho_{c,\text{pin}} = \frac{\sum_{q=0}^{3} A_{\text{ov},q}\,\bar{\rho}_q}{\sum_{q=0}^{3} A_{\text{ov},q}}, \qquad T_{c,\text{pin}} = \frac{\sum_{q=0}^{3} \dot{m}_{\text{ov},q}\,\bar{T}_q}{\sum_{q=0}^{3} \dot{m}_{\text{ov},q}}, \qquad \dot{m}_{\text{ov},q} = A_{\text{ov},q}\,\bar{G}_q$$
+     onde $\bar{\rho}_q$, $\bar{T}_q$ e $\bar{G}_q$ são médias axiais nodais no volume $n$ (com *fallback* ponderado por $A_{\text{ov},q}\bar{\rho}_q$ caso $\sum_q \dot{m}_{\text{ov},q} \le 10^{-30}$).
+   - **Convenção de Eixo $Y$ em `openmc.RectLattice`:** em `openmc.RegularMesh` e no PySubchannel, $r_y = 0$ corresponde a $-y$ e $r_y = N-1$ a $+y$; já em `openmc.RectLattice`, a linha `r = 0` corresponde a $+y$ e `r = N-1` a $-y$. O mapeamento exato de índices é $r = (N - 1) - r_y$, $c = r_x$ e $k = i_z$.
+
+2. **Temperatura Efetiva Doppler na Pastilha:**
+   Sem anéis radiais explícitos dentro do OpenMC, a temperatura Doppler do combustível $T_{f,\text{eff}}$ [$\text{K}$] é obtida a partir da temperatura de superfície da pastilha $T_s$ e de linha de centro $T_c$:
+   - **Arnold & Dannels (1969, padrão OpenMC/COBRA-EN/SUBSC):** $T_{f,\text{eff}} = T_s + 0.35\,(T_c - T_s)$;
+   - **Rowlands (1962):** $T_{f,\text{eff}} = \frac{5}{9} T_s + \frac{4}{9} T_c$;
+   - **Média volumétrica:** $T_{f,\text{eff}} = T_{f,\text{avg}}$.
+
+3. **Refletores Axiais Não Aquecidos:**
+   Para regiões de refletor inferior ($z < z_{\text{act,bot}}$) e superior ($z > z_{\text{act,top}}$) fora da região ativa aquecida do subcanal, atribuem-se as médias globais de fronteira nos planos $n = 0$ (entrada) e $n = N_z$ (saída):
+   $$T_{\text{refl}} = \frac{\sum_i \dot{m}_i T_i}{\sum_i \dot{m}_i}, \qquad \rho_{\text{refl}} = \frac{\sum_i A_i \rho_i}{\sum_i A_i}$$
+
+4. **Critério de Convergência Hierárquica em 3 Níveis:**
+   Definindo o incremento entre iterações $\Delta X^{(n)} = X^{(n)} - X^{(n-1)}$ sobre $m$ nós ativos, o erro RMS $\text{RMS}(X^{(n)}) = \sqrt{\frac{1}{m}\sum_{i=1}^{m}|x_i^{(n)} - x_i^{(n-1)}|^2}$, a potência normalizada $s_i = P_i / \tilde{P}$ ($\tilde{P} = \frac{1}{m}\sum_i P_i$) e a incerteza estatística normalizada $u_i = \sigma_{P,i} / \tilde{P}$:
+   - **Nível 1 (Autovalor global):** $|\Delta k_{\text{eff}}| \le \max(\varepsilon_k,\; k_{\text{cov}}\,\sigma_{k_{\text{eff}}})$;
+   - **Nível 2 (Estabilidade RMS dos campos):** $\text{RMS}(T_f^{(n)}) \le \varepsilon_{T_f}$, $\text{RMS}(T_c^{(n)}) \le \varepsilon_{T_c}$ e $\text{RMS}(\rho_c^{(n)}) \le \varepsilon_\rho$;
+   - **Nível 3 (Piso de ruído estatístico MC):** $\text{RMS}(S^{(n)}) \le \varepsilon_S$ ou $\text{RMS}(S^{(n)}) \le \text{RMS}(U^{(n)})$.
+
 ---
 
 ## 13. Referências Bibliográficas
@@ -558,3 +585,6 @@ Para permitir reutilizar resultados convergidos (`<NOME>_RES/checkpoint.npz` ou 
 22. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
 23. **Vieira, T. A. S., Barros, G. P., Campolina, D., Vasconcelos, V., & Santos, A. A. C. dos (2020).** *Study of a fine-mesh 1:1 Computational Fluid Dynamics – Monte Carlo neutron transport coupling method with discretization uncertainty estimation*, Annals of Nuclear Energy, 148, 107718, doi:10.1016/j.anucene.2020.107718.
 24. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.
+25. **Arnold, W. H., & Dannels, R. A. (1969).** *The Effective Resonance Integral of Uranium Dioxide Rods*, WCAP-7403 (relação Doppler efetiva $T_{f,\text{eff}} = T_s + 0.35(T_c - T_s)$).
+26. **Jareteg, K., Vinai, P., & Demazière, C. (2014).** *Fine-mesh deterministic modeling of PWR fuel assemblies: Proof-of-principle of coupled neutronic/thermal–hydraulic calculations*, Ann. Nucl. Energy, 68, 247–256.
+27. **Xie, Q., Li, W., Guan, C., Sun, Q., Chai, X., & Liu, X. (2023).** *Development of 3D transient neutronics and thermal-hydraulics coupling procedure and its application to a fuel pin analysis*, Nucl. Eng. Des., 404, 112164.

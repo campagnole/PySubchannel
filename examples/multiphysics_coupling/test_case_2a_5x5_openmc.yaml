@@ -1,0 +1,122 @@
+# PySubchannel — Benchmark Test Case 2A: Feixe PWR 5×5 3D (Xie et al., 2023 / Jareteg et al., 2014)
+#
+# Especificação de referência: test-case-2a-benchmark-spec.md
+#
+# Notas de modelagem física:
+#   1. Geometria: arranjo quadrado 5×5 (25 varetas, sem grades espaçadoras) em padrão xadrez:
+#      - 13 pinos de 4% U-235 em (ry + rx) % 2 == 0 (cantos e centro)
+#      - 12 pinos de 2% U-235 em (ry + rx) % 2 == 1
+#      Região ativa de 3.0 m (z ∈ [0.2, 3.2] m). Os refletores axiais de água de 0.2 m
+#      inferior (z ∈ [0.0, 0.2] m) e superior (z ∈ [3.2, 3.4] m) são atualizados no OpenMC
+#      com as médias de entrada e saída pelo script acoplado `run_test_case_2a_openmc.py`.
+#   2. Potência total: 1.25 MW (correção do typo "1.25 W" na Tabela 7 da especificação,
+#      consistente com a Fig. 31 q''' ~ 3.16e8 W/m³ e com `postprocess_test_case_2a.py`).
+#   3. Fluxo mássico de entrada: G = 4559.1 kg/(m²·s) (u_in = 6.0 m/s com rho = 759.85 kg/m³
+#      da Tabela 8, m_dot = 9.5590 kg/s sobre A_flow = 2.09669263e-3 m²), produzindo
+#      T_out,mixed = 566.69 K (prop. constantes Tabela 8) ou 565.75 K (IAPWS-IF97),
+#      aderente à Fig. 30 (549.7–568.8 K).
+#   4. Gap de Hélio (0.1 mm, k_gap = 0.152 W/(m·K)): condutância cilíndrica equivalente exata
+#      h_gap = k_gap / (r_fuel * ln(r_clad_inner / r_fuel)) = 1538.46 W/(m²·K).
+#   5. Perfil radial inicial: mapa xadrez 4%/2% (normalizado à média 1.0) usado apenas como
+#      chute inicial na verificação standalone (Gate 2); no acoplamento é substituído pelo
+#      tally 3D pino-a-pino do OpenMC.
+
+case:
+  is_example: true
+  name: test_case_2a_5x5_openmc
+  description: Benchmark Test Case 2A — Feixe PWR 5×5 em xadrez 4%/2% U-235 para acoplamento OpenMC 3D (Xie et al., 2023 / Jareteg et al., 2014)
+
+geometry:
+  type: bundle
+  n_rods: 5
+  pitch: 12.5 mm
+  rod_diameter: 9.6 mm
+  height: 3.0 m
+  n_z: 30
+  boundary_condition: symmetry
+  wall_distance: 6.25 mm
+  guide_tube_arrangement: none
+
+spacer_grids:
+  preset: none
+
+operating:
+  pressure_out: 15.5 MPa
+  t_inlet: 540.0 K
+  mass_flux: 4559.1 kg/(m^2*s)
+  total_power: 1.25 MW
+  axial_profile: sine
+  radial_profile: custom
+  normalize_custom: true
+  radial_power_map:
+    - [1.23, 0.75, 1.23, 0.75, 1.23]
+    - [0.75, 1.23, 0.75, 1.23, 0.75]
+    - [1.23, 0.75, 1.23, 0.75, 1.23]
+    - [0.75, 1.23, 0.75, 1.23, 0.75]
+    - [1.23, 0.75, 1.23, 0.75, 1.23]
+
+fluid:
+  source: auto
+  p_min: 12.0 MPa
+  p_max: 17.5 MPa
+  h_min: 1.05 MJ/kg
+  h_max: 2.70 MJ/kg
+
+fuel:
+  enabled: true
+  r_fuel: 4.1 mm
+  r_clad_inner: 4.2 mm
+  r_clad_outer: 4.8 mm
+  h_gap: 1538.46 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+  constant_k: true
+  k_fuel_const: 3.0 W/(m*K)
+  k_clad_const: 11.0 W/(m*K)
+
+solver:
+  two_phase: false
+  beta_mixing: 0.01
+  k_lateral: 0.5
+  f_turb_momentum: 0.5
+  gravity: 9.80665
+  max_outer_iter: 200
+  tol_pressure: 1.0e-8
+  tol_enthalpy: 1.0e-8
+
+limits:
+  dnbr_min: 1.3
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.7
+  max_velocity: 8.0 m/s
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: true
+  vtk_binary: true
+  vtk_fuel_rods: true
+  print_summary: true
+
+coupling:
+  mode: openmc
+  relaxation:
+    scheme: picard
+    omega: 0.5
+    omega_min: 0.1
+    omega_max: 1.0
+  mapping:
+    mode: conservative_mesh
+    power_tol: 1.0e-12
+  openmc:
+    driver: subprocess
+    max_iterations: 15
+    tol_power: 1.0e-3
+    tol_t_fuel_k: 0.5
+    tol_rho_kg_m3: 0.5
+    tol_keff_pcm: 5.0
+    use_mc_sigma: true
+    working_dir: ./openmc_test_case_2a_run

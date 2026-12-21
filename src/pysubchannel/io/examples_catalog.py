@@ -115,6 +115,8 @@ _COMPAT_ALIASES: dict[str, str] = {
     "transiente_ria_cinetica": "transients/transient_ria_kinetics.yaml",
     "transiente_psbt_7t_dp": "transients/transient_psbt_7t_dp.yaml",
     "acoplamento_multifisico_demo": "multiphysics_coupling/multiphysics_coupling_demo.yaml",
+    "test_case_2a": "multiphysics_coupling/test_case_2a_5x5_openmc.yaml",
+    "test_case_2a_5x5": "multiphysics_coupling/test_case_2a_5x5_openmc.yaml",
 }
 
 
