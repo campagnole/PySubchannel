@@ -1102,6 +1102,7 @@ def map_pin_power_w_to_session(
         z_src = z_dst
         needs_remap = False
 
+    p_th_rod: NDArray[np.float64]
     if needs_remap:
         mapper = MeshMapper.from_axial_grids(z_src, z_dst, n_lateral=n_r * n_r)
         p_th_rod = mapper.map_power_total_w(p_arr.reshape((n_z_mc, n_r * n_r))).reshape(
