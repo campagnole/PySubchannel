@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import csv
 import importlib.util
+import json
 import math
 import os
 import tempfile
@@ -15,6 +16,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 import yaml
@@ -59,18 +61,24 @@ from pysubchannel.io.examples_catalog import (
 from pysubchannel.io.input_file import SimulationInput
 from pysubchannel.io.result_store import (
     inspect_checkpoint_compatibility,
+    list_result_dirs,
     load_checkpoint_from_source,
     load_result_bundle,
     resolve_result_dir,
     sanitize_case_stem,
     save_result_bundle,
 )
-from pysubchannel.io.runner import build_simulation
+from pysubchannel.io.runner import (
+    BuiltSimulation,
+    build_simulation,
+    export_standard_outputs,
+)
 from pysubchannel.io.schema import InputValidationError
 from pysubchannel.io.transient_runner import TransientRunner, TransientRunResult
 from pysubchannel.io.vtk_export import (
     export_core_vtu,
     export_fuel_rods_vtu,
+    export_multiblock_vtm,
     export_subchannels_vtu,
 )
 from pysubchannel.optimization.case_spec import (
@@ -939,6 +947,268 @@ def _atomic_write_text(path: Path, text: str) -> Path:
     return path
 
 
+_INTERNAL_RES_FILES = frozenset(
+    {
+        "manifest.json",
+        "gui_result.json",
+        "transient_frames.json",
+        "core_drilldowns.json",
+        "input_snapshot.yaml",
+        "checkpoint.npz",
+    }
+)
+
+
+def _sanitize_json_obj(val: Any) -> Any:
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, dict):
+        return {k: _sanitize_json_obj(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_sanitize_json_obj(v) for v in val]
+    return val
+
+
+def _classify_artifact_file(p: Path) -> tuple[str, str]:
+    ext = p.suffix.lower()
+    stem = p.stem.lower()
+    if ext == ".vtm":
+        return "paraview", "vtk_multiblock"
+    if ext == ".vtu":
+        if "fuel_rod" in stem or stem.endswith("_rods"):
+            return "paraview", "vtk_fuel_rods"
+        if "core" in stem:
+            return "paraview", "vtk_core"
+        if "subchannel" in stem:
+            return "paraview", "vtk_subchannels"
+        return "paraview", "vtk_mesh"
+    if ext == ".pvd":
+        return "paraview", "vtk_pvd"
+    if ext == ".zip" and "pvd" in stem:
+        return "paraview", "vtk_pvd_zip"
+    if ext == ".csv":
+        return "csv", "csv"
+    if ext == ".json":
+        return "json", "json"
+    if ext == ".npz":
+        return "npz", "npz"
+    return "other", "file"
+
+
+def _collect_result_artifacts(
+    res_dir: Path,
+    manifest: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    target = res_dir.resolve()
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(cand: Path) -> None:
+        try:
+            rp = cand.resolve()
+            if not rp.is_file():
+                return
+            if rp.name in _INTERNAL_RES_FILES and rp.parent == target:
+                return
+            key = os.path.normcase(str(rp))
+            if key in seen:
+                return
+            seen.add(key)
+            candidates.append(rp)
+        except OSError:
+            return
+
+    vtk_sub = target / "vtk"
+    if vtk_sub.is_dir():
+        for p in sorted(vtk_sub.iterdir()):
+            if p.suffix.lower() in (".vtm", ".vtu", ".pvd", ".zip", ".csv"):
+                _add(p)
+
+    if target.is_dir():
+        for p in sorted(target.iterdir()):
+            if p.is_file() and p.name not in _INTERNAL_RES_FILES:
+                if p.suffix.lower() in (".vtm", ".vtu", ".pvd", ".zip", ".csv", ".json", ".npz"):
+                    _add(p)
+
+    if manifest and isinstance(manifest.get("files"), Mapping):
+        for raw_v in manifest["files"].values():
+            if not isinstance(raw_v, str) or not raw_v.strip():
+                continue
+            pv = Path(raw_v)
+            _add(pv if pv.is_absolute() else (target / pv))
+
+    group_order = {"paraview": 0, "csv": 1, "json": 2, "npz": 3, "other": 4}
+    kind_order = {
+        "vtk_multiblock": 0,
+        "vtk_core": 1,
+        "vtk_subchannels": 2,
+        "vtk_fuel_rods": 3,
+        "vtk_pvd": 4,
+        "vtk_pvd_zip": 5,
+        "vtk_mesh": 6,
+    }
+    artifacts: list[dict[str, Any]] = []
+    for rp in candidates:
+        group, kind = _classify_artifact_file(rp)
+        try:
+            rel = rp.relative_to(target).as_posix()
+        except ValueError:
+            rel = rp.name
+        try:
+            size_b = int(rp.stat().st_size)
+        except OSError:
+            size_b = 0
+        url_p = str(rp).replace("\\", "/")
+        artifacts.append(
+            {
+                "kind": kind,
+                "group": group,
+                "filename": rp.name,
+                "rel_path": rel,
+                "path": str(rp),
+                "size_bytes": size_b,
+                "download_url": f"/api/download-artifact?path={quote(url_p, safe='')}",
+            }
+        )
+    artifacts.sort(
+        key=lambda a: (
+            group_order.get(str(a["group"]), 9),
+            kind_order.get(str(a["kind"]), 9),
+            str(a["rel_path"]).lower(),
+        )
+    )
+    return artifacts
+
+
+def _load_coupling_metadata(res_dir: Path) -> dict[str, Any] | None:
+    target = res_dir.resolve()
+    summary_candidates = [target / "coupling_summary.json", target.parent / "coupling_summary.json"]
+    for cand in summary_candidates:
+        if cand.is_file():
+            try:
+                raw = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return dict(_sanitize_json_obj(raw))
+            except (OSError, json.JSONDecodeError, ValueError):
+                continue
+
+    hist_candidates = [target / "coupling_history.csv", target.parent / "coupling_history.csv"]
+    for cand in hist_candidates:
+        if cand.is_file():
+            try:
+                rows: list[dict[str, Any]] = []
+                with cand.open("r", encoding="utf-8", newline="") as fh:
+                    for row in csv.DictReader(fh):
+                        parsed_row: dict[str, Any] = {}
+                        for k, v in row.items():
+                            if v is None or v == "":
+                                parsed_row[k] = None
+                                continue
+                            if v.lower() in ("true", "false"):
+                                parsed_row[k] = v.lower() == "true"
+                                continue
+                            try:
+                                fv = float(v)
+                                parsed_row[k] = fv if math.isfinite(fv) else None
+                            except ValueError:
+                                parsed_row[k] = v
+                        rows.append(parsed_row)
+                if rows:
+                    last = rows[-1]
+                    return {
+                        "source": cand.name,
+                        "iterations": len(rows),
+                        "k_eff": last.get("k_eff"),
+                        "k_eff_std": last.get("k_eff_std"),
+                        "converged": bool(last.get("converged", False)),
+                        "history": rows,
+                    }
+            except OSError:
+                continue
+    return None
+
+
+def _enrich_loaded_payload(
+    payload: dict[str, Any],
+    target: Path,
+    manifest: Mapping[str, Any] | None,
+    result_status: str,
+) -> dict[str, Any]:
+    payload.setdefault("meta", {})
+    payload["meta"]["result_dir"] = str(target)
+    payload["meta"]["result_status"] = result_status
+    payload["meta"]["artifacts"] = _collect_result_artifacts(target, manifest)
+    coup_data = _load_coupling_metadata(target)
+    if coup_data is not None and not payload.get("coupling"):
+        payload["coupling"] = coup_data
+    return payload
+
+
+def _resolve_target_result_dir(raw_dir: str | Path) -> Path:
+    target = Path(raw_dir).expanduser().resolve()
+    if target.is_file():
+        target = target.parent
+    if not target.is_dir():
+        raise FileNotFoundError(f"Pasta de resultado não encontrada: '{target}'.")
+    if (target / "manifest.json").is_file():
+        return target
+    nested = list_result_dirs(target, max_depth=1)
+    if len(nested) == 1:
+        return Path(str(nested[0]["result_dir"])).resolve()
+    if len(nested) > 1:
+        names = ", ".join(str(r.get("dir_name", "")) for r in nested[:8])
+        raise FileNotFoundError(
+            f"Foram encontradas múltiplas pastas *_RES em '{target}': {names}. Selecione uma delas diretamente."
+        )
+    raise FileNotFoundError(
+        f"Pasta de resultado válida (com manifest.json) não encontrada em '{target}'."
+    )
+
+
+def _normalize_metrics_dict(raw_metrics: Mapping[str, Any] | None, *, default_converged: bool = True) -> dict[str, float]:
+    m = dict(raw_metrics or {})
+    return {
+        "converged": float(m.get("converged", 1.0 if default_converged else 0.0)),
+        "iterations": float(m.get("iterations", 0.0)),
+        "res_pressure": float(m.get("res_pressure", 0.0)),
+        "res_enthalpy": float(m.get("res_enthalpy", 0.0)),
+        "res_momentum": float(m.get("res_momentum", 0.0)),
+        "res_plenum": float(m.get("res_plenum", 0.0)),
+        "mass_balance_error": float(m.get("mass_balance_error", 0.0)),
+        "energy_balance_error": float(m.get("energy_balance_error", 0.0)),
+    }
+
+
+def build_gui_result_from_built_session(
+    sim: SimulationInput,
+    built: BuiltSimulation,
+    *,
+    metrics: Mapping[str, Any] | None = None,
+    source_kind: str = "yaml",
+    elapsed_s: float = 0.0,
+    converged_override: bool | None = None,
+    coupling_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Serializa uma `BuiltSimulation` já resolvida em `gui_result.json` sem rodar o solver."""
+    svc = SimulationService(persist_state=False)
+    eff_metrics = _normalize_metrics_dict(
+        metrics if metrics is not None else built.session.last_metrics,
+        default_converged=True if converged_override is None else bool(converged_override),
+    )
+    if converged_override is not None:
+        eff_metrics["converged"] = 1.0 if converged_override else 0.0
+    payload, _, _ = svc._build_payload_and_artifacts_from_built(
+        sim=sim,
+        built=built,
+        metrics=eff_metrics,
+        source_kind=source_kind,
+        t0=time.perf_counter() - max(float(elapsed_s), 0.0),
+    )
+    if coupling_payload is not None:
+        payload["coupling"] = _sanitize_json_obj(coupling_payload)
+    return dict(_sanitize_json_obj(payload))
+
+
 class SimulationService:
     """Orquestra casos YAML em arquivo, resultados `<workdir>/<NOME>_RES/`, IC e acoplamentos."""
 
@@ -966,9 +1236,37 @@ class SimulationService:
         self._loaded_transient_records: list[dict[str, Any]] = []
         self._loaded_core_drilldowns: dict[str, dict[str, Any]] = {}
         self._last_result_dir: Path | None = None
+        self._allowed_artifact_paths: set[str] = set()
         self._study_jobs: dict[str, _StudyJob] = {}
         self._sim_jobs: dict[str, _SimJob] = {}
         self._active_sim_id: str | None = None
+
+    @property
+    def last_result_dir(self) -> Path | None:
+        with self._lock:
+            return self._last_result_dir
+
+    def is_allowed_artifact_path(self, fpath: Path) -> bool:
+        try:
+            key = os.path.normcase(str(fpath.resolve()))
+        except OSError:
+            return False
+        with self._lock:
+            return key in self._allowed_artifact_paths
+
+    def _remember_artifacts(self, payload: dict[str, Any] | None) -> None:
+        keys: set[str] = set()
+        if isinstance(payload, dict):
+            arts = payload.get("meta", {}).get("artifacts") if isinstance(payload.get("meta"), dict) else None
+            if isinstance(arts, list):
+                for item in arts:
+                    if isinstance(item, dict) and item.get("path"):
+                        try:
+                            keys.add(os.path.normcase(str(Path(str(item["path"])).resolve())))
+                        except OSError:
+                            continue
+        with self._lock:
+            self._allowed_artifact_paths = keys
 
     @property
     def output_dir(self) -> Path:
@@ -1065,6 +1363,92 @@ class SimulationService:
             "workspace": self.workspace.get_state_dict(),
         }
 
+    def _load_or_reconstruct_result_bundle(
+        self,
+        res_dir: Path,
+        *,
+        current_yaml_text: str | None = None,
+    ) -> tuple[dict[str, Any], _LastSimulationArtifacts | None]:
+        bundle = load_result_bundle(res_dir, current_yaml_text=current_yaml_text)
+        reconstructed_art: _LastSimulationArtifacts | None = None
+        if bundle["gui_result"] is None:
+            snap_yaml = str(bundle.get("input_snapshot_yaml") or "")
+            ckpt_path = res_dir / "checkpoint.npz"
+            if not snap_yaml.strip() or not ckpt_path.is_file():
+                raise ValueError(
+                    f"A pasta '{res_dir.name}' não possui gui_result.json nem checkpoint.npz/input_snapshot.yaml para reconstrução."
+                )
+            sim = SimulationInput.from_yaml(
+                snap_yaml,
+                source_name=res_dir / "input_snapshot.yaml",
+                base_dir=res_dir,
+            )
+            cached_tbl, cached_src = self._maybe_get_cached_fluid_for_sim(sim)
+            built = build_simulation(sim, fluid_table=cached_tbl, fluid_source_label=cached_src)
+            ckpt, _ = load_checkpoint_from_source(ckpt_path)
+            built.session.restore_checkpoint(ckpt)
+            manifest = bundle["manifest"] or {}
+            eff_metrics = _normalize_metrics_dict(
+                built.session.last_metrics,
+                default_converged=bool(manifest.get("converged", True)),
+            )
+            if "converged" in manifest:
+                eff_metrics["converged"] = 1.0 if bool(manifest["converged"]) else 0.0
+            payload, reconstructed_art, core_drilldowns = self._build_payload_and_artifacts_from_built(
+                sim=sim,
+                built=built,
+                metrics=eff_metrics,
+                source_kind="checkpoint",
+                t0=time.perf_counter(),
+            )
+            payload = dict(_sanitize_json_obj(payload))
+            bundle["gui_result"] = payload
+            if not bundle["core_drilldowns"] and core_drilldowns:
+                bundle["core_drilldowns"] = core_drilldowns
+            try:
+                (res_dir / "gui_result.json").write_text(
+                    json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+        return bundle, reconstructed_art
+
+    def _reconstruct_artifacts_from_result_dir(self, res_dir: Path) -> _LastSimulationArtifacts:
+        bundle = load_result_bundle(res_dir)
+        snap_yaml = str(bundle.get("input_snapshot_yaml") or "")
+        ckpt_path = res_dir / "checkpoint.npz"
+        if not snap_yaml.strip() or not ckpt_path.is_file():
+            raise RuntimeError(
+                "Execute a simulação na sessão atual para exportar arquivos VTK (.vtu)."
+            )
+        sim = SimulationInput.from_yaml(
+            snap_yaml,
+            source_name=res_dir / "input_snapshot.yaml",
+            base_dir=res_dir,
+        )
+        cached_tbl, cached_src = self._maybe_get_cached_fluid_for_sim(sim)
+        built = build_simulation(sim, fluid_table=cached_tbl, fluid_source_label=cached_src)
+        ckpt, _ = load_checkpoint_from_source(ckpt_path)
+        built.session.restore_checkpoint(ckpt)
+        manifest = bundle["manifest"] or {}
+        eff_metrics = _normalize_metrics_dict(
+            built.session.last_metrics,
+            default_converged=bool(manifest.get("converged", True)),
+        )
+        _, art, _ = self._build_payload_and_artifacts_from_built(
+            sim=sim,
+            built=built,
+            metrics=eff_metrics,
+            source_kind="checkpoint",
+            t0=time.perf_counter(),
+        )
+        if art is None:
+            raise RuntimeError(
+                "Não foi possível reconstruir artefatos VTK a partir da pasta de resultado."
+            )
+        return art
+
     def open_case(self, file_path: str | Path) -> dict[str, Any]:
         target = Path(file_path).expanduser().resolve()
         if not target.is_file():
@@ -1085,19 +1469,22 @@ class SimulationService:
             self._loaded_transient_records = []
             self._loaded_core_drilldowns = {}
             self._last_result_dir = None
+            self._allowed_artifact_paths = set()
 
-        if (res_dir / "manifest.json").is_file() and (res_dir / "gui_result.json").is_file():
+        if (res_dir / "manifest.json").is_file() and (
+            (res_dir / "gui_result.json").is_file() or (res_dir / "checkpoint.npz").is_file()
+        ):
             try:
-                bundle = load_result_bundle(res_dir, current_yaml_text=yaml_text)
+                bundle, rec_art = self._load_or_reconstruct_result_bundle(res_dir, current_yaml_text=yaml_text)
                 manifest = bundle["manifest"]
                 result_payload = bundle["gui_result"]
                 is_stale = bool(bundle["is_stale"])
                 result_status = "stale" if is_stale else "loaded"
                 if isinstance(result_payload, dict):
-                    result_payload.setdefault("meta", {})
-                    result_payload["meta"]["result_dir"] = str(res_dir)
-                    result_payload["meta"]["result_status"] = result_status
+                    _enrich_loaded_payload(result_payload, res_dir, manifest, result_status)
+                    self._remember_artifacts(result_payload)
                 with self._lock:
+                    self._last_artifacts = rec_art
                     self._loaded_transient_frames = bundle["transient_frames"]
                     self._loaded_core_drilldowns = bundle["core_drilldowns"]
                     self._last_result_dir = res_dir
@@ -1142,19 +1529,22 @@ class SimulationService:
             self._loaded_transient_records = []
             self._loaded_core_drilldowns = {}
             self._last_result_dir = None
+            self._allowed_artifact_paths = set()
 
-        if (res_dir / "manifest.json").is_file() and (res_dir / "gui_result.json").is_file():
+        if (res_dir / "manifest.json").is_file() and (
+            (res_dir / "gui_result.json").is_file() or (res_dir / "checkpoint.npz").is_file()
+        ):
             try:
-                bundle = load_result_bundle(res_dir, current_yaml_text=yaml_text)
+                bundle, rec_art = self._load_or_reconstruct_result_bundle(res_dir, current_yaml_text=yaml_text)
                 manifest = bundle["manifest"]
                 result_payload = bundle["gui_result"]
                 is_stale = bool(bundle["is_stale"])
                 result_status = "stale" if is_stale else "loaded"
                 if isinstance(result_payload, dict):
-                    result_payload.setdefault("meta", {})
-                    result_payload["meta"]["result_dir"] = str(res_dir)
-                    result_payload["meta"]["result_status"] = result_status
+                    _enrich_loaded_payload(result_payload, res_dir, manifest, result_status)
+                    self._remember_artifacts(result_payload)
                 with self._lock:
+                    self._last_artifacts = rec_art
                     self._loaded_transient_frames = bundle["transient_frames"]
                     self._loaded_core_drilldowns = bundle["core_drilldowns"]
                     self._last_result_dir = res_dir
@@ -1249,12 +1639,18 @@ class SimulationService:
         res_dir = resolve_result_dir(dst, self.workspace.workdir)
         result_payload: dict[str, Any] | None = None
         result_status = "none"
-        if (res_dir / "manifest.json").is_file() and (res_dir / "gui_result.json").is_file():
+        if (res_dir / "manifest.json").is_file() and (
+            (res_dir / "gui_result.json").is_file() or (res_dir / "checkpoint.npz").is_file()
+        ):
             try:
-                bundle = load_result_bundle(res_dir, current_yaml_text=out_yaml)
+                bundle, rec_art = self._load_or_reconstruct_result_bundle(res_dir, current_yaml_text=out_yaml)
                 result_payload = bundle["gui_result"]
                 result_status = "stale" if bundle["is_stale"] else "loaded"
+                if isinstance(result_payload, dict):
+                    _enrich_loaded_payload(result_payload, res_dir, bundle["manifest"], result_status)
+                    self._remember_artifacts(result_payload)
                 with self._lock:
+                    self._last_artifacts = rec_art
                     self._loaded_transient_frames = bundle["transient_frames"]
                     self._loaded_core_drilldowns = bundle["core_drilldowns"]
                     self._last_result_dir = res_dir
@@ -1263,6 +1659,7 @@ class SimulationService:
         else:
             with self._lock:
                 self._last_result_dir = None
+                self._allowed_artifact_paths = set()
 
         return {
             "ok": True,
@@ -1280,17 +1677,18 @@ class SimulationService:
         }
 
     def load_result_dir(self, res_dir: str | Path) -> dict[str, Any]:
-        target = Path(res_dir).expanduser().resolve()
-        bundle = load_result_bundle(target)
+        target = _resolve_target_result_dir(res_dir)
+        bundle, rec_art = self._load_or_reconstruct_result_bundle(target)
         snap_yaml = bundle["input_snapshot_yaml"]
         parsed = parse_yaml_for_gui(snap_yaml, base_dir=target) if snap_yaml.strip() else None
         result_payload = bundle["gui_result"]
         if isinstance(result_payload, dict):
-            result_payload.setdefault("meta", {})
-            result_payload["meta"]["result_dir"] = str(target)
-            result_payload["meta"]["result_status"] = "loaded"
+            _enrich_loaded_payload(result_payload, target, bundle["manifest"], "loaded")
+            self._remember_artifacts(result_payload)
+        else:
+            self._remember_artifacts(None)
         with self._lock:
-            self._last_artifacts = None
+            self._last_artifacts = rec_art
             self._loaded_transient_frames = bundle["transient_frames"]
             self._loaded_core_drilldowns = bundle["core_drilldowns"]
             self._last_result_dir = target
@@ -1347,6 +1745,11 @@ class SimulationService:
     def export_last_vtk(self) -> dict[str, Any]:
         with self._lock:
             art = self._last_artifacts
+            res_dir = self._last_result_dir
+        if art is None and res_dir is not None:
+            art = self._reconstruct_artifacts_from_result_dir(res_dir)
+            with self._lock:
+                self._last_artifacts = art
         if art is None:
             raise RuntimeError("Execute a simulação na sessão atual para exportar arquivos VTK (.vtu).")
 
@@ -1354,8 +1757,13 @@ class SimulationService:
         out_dir.mkdir(parents=True, exist_ok=True)
         safe_name = sanitize_case_stem(art.preset)
 
+        def _register_path(p: Path) -> None:
+            with self._lock:
+                self._allowed_artifact_paths.add(os.path.normcase(str(p.resolve())))
+
         if art.mode == "core" and art.core_model is not None:
             core_path = export_core_vtu(out_dir / f"{safe_name}_core.vtu", art.core_model, art.state, binary=True)
+            _register_path(core_path)
             rel_q = str(core_path.resolve()).replace("\\", "/")
             return {
                 "output_dir": str(out_dir.resolve()),
@@ -1379,7 +1787,10 @@ class SimulationService:
             n_rods=art.n_rods,
             pitch=art.pitch_m,
             wall_distance=art.wall_distance_m,
+            binary=True,
         )
+        _register_path(sub_path)
+        mb_entries: list[tuple[str, Path]] = [("Subchannels", sub_path)]
         files: list[dict[str, str]] = [
             {
                 "kind": "subchannels",
@@ -1400,7 +1811,10 @@ class SimulationService:
                 n_theta=8 if art.n_rods >= 10 else 12,
                 guide_tube_mask=art.guide_tube_mask,
                 guide_tube_diameter=art.guide_tube_diameter_m,
+                binary=True,
             )
+            _register_path(rod_path)
+            mb_entries.append(("FuelRods", rod_path))
             files.append(
                 {
                     "kind": "fuel_rods",
@@ -1409,6 +1823,17 @@ class SimulationService:
                     "download_url": f"/api/download-artifact?path={str(rod_path.resolve()).replace(chr(92), '/')}",
                 }
             )
+        vtm_path = export_multiblock_vtm(mb_entries, out_dir / f"{safe_name}_paraview.vtm")
+        _register_path(vtm_path)
+        files.insert(
+            0,
+            {
+                "kind": "vtk_multiblock",
+                "filename": vtm_path.name,
+                "path": str(vtm_path.resolve()),
+                "download_url": f"/api/download-artifact?path={str(vtm_path.resolve()).replace(chr(92), '/')}",
+            },
+        )
         return {"output_dir": str(out_dir.resolve()), "files": files}
 
     def get_transient_frame(self, idx: int) -> dict[str, Any]:
@@ -1702,189 +2127,81 @@ class SimulationService:
                     frame_doc["core_assemblies"] = core_assy_rows
                 trans_frames.append(_clean_json(frame_doc))
 
-        preset_label = sim.case.name or stem
-        req_meta = _request_from_simulation_input(sim, preset_label=preset_label)
-        core_drilldowns: dict[str, dict[str, Any]] = {}
-
-        if sim.mode == "core" and built.core_model is not None:
-            payload = self._package_core_payload(
-                req=req_meta,
-                core_model=built.core_model,
-                state=built.session.state,
-                spec=built.fuel_spec,
-                fstate=built.session.fuel_state,
-                metrics=metrics,
-                actual_fluid_source=built.actual_fluid_source,
-                t_sat_in=built.t_sat_out_k,
-                t0=t0,
-                source_kind=source_kind,
-                case_name=sim.case.name,
-                log_callback=None if (trans_res is not None and not trans_res.converged_all) else log_callback,
-            )
-            # Pré-captura drill-downs para funcionar ao reabrir NOME_RES sem re-simular
-            if built.core_model.n_assemblies <= 60:
-                for slot in built.core_model.assembly_slots:
-                    try:
-                        core_drilldowns[f"{slot.ay},{slot.ax}"] = self.get_last_core_assembly_drilldown(slot.ay, slot.ax)
-                    except Exception:  # noqa: BLE001
-                        continue
-            if trans_res is not None and trans_summary is not None:
-                if not trans_res.converged_all:
-                    payload["summary"]["converged"] = False
-                with self._lock:
-                    if self._last_artifacts is not None:
-                        self._last_artifacts.transient_frames = trans_frames
-                        self._last_artifacts.transient_records = trans_records
-                        self._last_artifacts.transient_summary = trans_summary
-                        self._last_artifacts.transient_export_dir = trans_export_dir
-                payload["transient"] = {
-                    "summary": trans_summary,
-                    "records": trans_records,
-                    "n_frames": len(trans_frames),
-                    "times": [float(f["t_s"]) for f in trans_frames],
-                }
-        else:
-            state = built.session.state
-            spec = built.fuel_spec
-            fstate = built.session.fuel_state
-            if trans_res is not None:
-                mass_err = float(trans_res.max_mass_balance_error)
-                energy_err = float(trans_res.max_energy_balance_error)
-            else:
-                m_in_tot = float(np.sum(state.mass_flow[0, :]))
-                m_planes = np.sum(state.mass_flow, axis=1)
-                mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
-                h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
-                h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
-                q_tot_chk = float(np.sum(state.linear_power * geom.dz[:, None]))
-                energy_err = float(abs((h_out_flux - h_in_flux) - q_tot_chk) / max(abs(q_tot_chk), abs(h_out_flux), 1.0))
-            q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
-            h_in = float(np.mean(state.enthalpy[0, :]))
-
-            mode = "bundle"
-            n_rods = built.n_rods_vtk
-            pitch_m = built.pitch_vtk or 12.60e-3
-            rod_d_m = 9.50e-3
-            wall_dist_m = built.wall_distance_vtk if built.wall_distance_vtk is not None else 0.5 * pitch_m
-            gt_mask: np.ndarray | None = None
-            gt_d_m: float | None = built.guide_tube_diameter_vtk
-            benchmark_info: dict[str, Any] | None = None
-
-            if sim.mode == "bundle" and built.assembly is not None:
-                mode = "bundle"
-                n_rods = built.assembly.n_rods
-                pitch_m = built.assembly.pitch
-                rod_d_m = built.assembly.rod_diameter
-                wall_dist_m = (
-                    0.5 * pitch_m
-                    if built.assembly.boundary_condition == "symmetry" or built.assembly.wall_distance is None
-                    else float(built.assembly.wall_distance)
-                )
-                gt_mask = built.assembly.guide_tube_mask()
-                gt_d_m = built.assembly.effective_guide_tube_diameter
-            elif sim.mode == "psbt" and sim.psbt is not None:
-                if sim.psbt.benchmark == "b5":
-                    mode = "psbt_b5"
-                    n_rods = 5
-                    pitch_m = 12.60e-3
-                    rod_d_m = 9.50e-3
-                    wall_dist_m = 7.25e-3
-                    gt_mask = np.zeros((5, 5), dtype=np.bool_)
-                    gt_d_m = rod_d_m
-                    if built.benchmark_info is not None:
-                        central4 = [14, 15, 20, 21]
-                        alpha_profile = np.mean(state.void_fraction[:, central4], axis=1)
-                        z_m = float(built.benchmark_info["z_meas_m"])
-                        a_exp = float(built.benchmark_info["alpha_exp"])
-                        a_sim = float(np.interp(z_m, geom.z_nodes, alpha_profile))
-                        benchmark_info = {
-                            "run_id": built.benchmark_info["run_id"],
-                            "label": f"PSBT Ex. 2 — Feixe 5×5 B5 (Run {built.benchmark_info['run_id']})",
-                            "regime": "bundle_two_phase",
-                            "z_meas_m": z_m,
-                            "alpha_exp": a_exp,
-                            "alpha_sim": a_sim,
-                            "abs_error": a_sim - a_exp,
-                            "channels": central4,
-                        }
-                else:
-                    mode = "psbt_s1"
-                    n_rods = 0
-                    pitch_m = 12.60e-3
-                    rod_d_m = 9.50e-3
-                    wall_dist_m = 6.30e-3
-                    if built.benchmark_info is not None:
-                        z_m = float(built.benchmark_info["z_meas_m"])
-                        a_exp = float(built.benchmark_info["alpha_exp"])
-                        a_sim = float(np.interp(z_m, geom.z_nodes, state.void_fraction[:, 0]))
-                        benchmark_info = {
-                            "run_id": built.benchmark_info["run_id"],
-                            "label": f"PSBT Ex. 1 — {sim.psbt.benchmark.upper()} (Run {built.benchmark_info['run_id']})",
-                            "regime": "single_channel",
-                            "z_meas_m": z_m,
-                            "alpha_exp": a_exp,
-                            "alpha_sim": a_sim,
-                            "abs_error": a_sim - a_exp,
-                            "channels": [0],
-                        }
-
-            with self._lock:
-                self._last_artifacts = _LastSimulationArtifacts(
-                    preset=preset_label,
-                    mode=mode,
-                    geom=geom,
-                    state=state,
-                    n_rods=n_rods,
-                    pitch_m=pitch_m,
-                    wall_distance_m=wall_dist_m,
-                    spec=spec,
-                    fstate=fstate,
-                    guide_tube_mask=gt_mask,
-                    guide_tube_diameter_m=gt_d_m,
-                    transient_frames=trans_frames,
-                    transient_records=trans_records,
-                    transient_summary=trans_summary,
-                    transient_export_dir=trans_export_dir,
-                )
-
-            elapsed_s = time.perf_counter() - t0
-            payload = self._serialize_result(
-                req=req_meta,
-                mode=mode,
-                actual_fluid_source=built.actual_fluid_source,
-                geom=geom,
-                state=state,
-                spec=spec,
-                fstate=fstate,
-                n_rods=n_rods,
-                pitch_m=pitch_m,
-                rod_d_m=rod_d_m,
-                wall_dist_m=wall_dist_m,
-                gt_mask=gt_mask,
-                gt_d_m=gt_d_m,
-                metrics=metrics,
-                mass_err=mass_err,
-                energy_err=energy_err,
-                h_in=h_in,
-                t_sat_in=built.t_sat_out_k,
-                q_tot=q_tot,
-                benchmark_info=benchmark_info,
-                elapsed_s=elapsed_s,
-            )
-            payload["meta"]["source"] = source_kind
-            payload["meta"]["case_name"] = sim.case.name
-            if trans_res is not None and trans_summary is not None:
-                if not trans_res.converged_all:
-                    payload["summary"]["converged"] = False
-                payload["transient"] = {
-                    "summary": trans_summary,
-                    "records": trans_records,
-                    "n_frames": len(trans_frames),
-                    "times": [float(f["t_s"]) for f in trans_frames],
-                }
+        payload, _, core_drilldowns = self._build_payload_and_artifacts_from_built(
+            sim=sim,
+            built=built,
+            metrics=metrics,
+            source_kind=source_kind,
+            t0=t0,
+            trans_res=trans_res,
+            trans_frames=trans_frames,
+            trans_records=trans_records,
+            trans_summary=trans_summary,
+            trans_export_dir=trans_export_dir,
+            log_callback=log_callback,
+        )
 
         converged_ok = bool(payload.get("summary", {}).get("converged", False))
         if save_results:
+            exported_extra: dict[str, Path] = {}
+            o = sim.outputs
+            if o.vtk or o.outlet_csv or o.axial_csv or o.summary_json:
+                asm_sums = (
+                    tuple(
+                        built.core_model.summarize_by_assembly(
+                            built.session.state, built.session.fuel_state
+                        )
+                    )
+                    if built.core_model is not None
+                    else ()
+                )
+                exported_extra = export_standard_outputs(
+                    res_dir,
+                    prefix=stem,
+                    geom=built.session.geom,
+                    state=built.session.state,
+                    fuel_spec=built.fuel_spec,
+                    fuel_state=built.session.fuel_state,
+                    core_model=built.core_model,
+                    assembly_summaries=asm_sums,
+                    n_rods_vtk=built.n_rods_vtk,
+                    pitch_vtk=built.pitch_vtk,
+                    wall_distance_vtk=built.wall_distance_vtk,
+                    guide_tube_mask=built.session.guide_tube_mask,
+                    guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
+                    write_vtk=bool(o.vtk),
+                    vtk_binary=bool(o.vtk_binary),
+                    vtk_fuel_rods=bool(o.vtk_fuel_rods),
+                    write_outlet_csv=bool(o.outlet_csv),
+                    write_axial_csv=bool(o.axial_csv),
+                )
+                if o.summary_json:
+                    sum_path = res_dir / f"{stem}_summary.json"
+                    exported_extra["summary_json"] = sum_path
+                    perf_sum = evaluate_performance(
+                        built.session.geom,
+                        built.session.state,
+                        built.session.fuel_state,
+                        _normalize_metrics_dict(metrics, default_converged=converged_ok),
+                        limits=built.limits,
+                        wall_time_s=time.perf_counter() - t0,
+                    )
+                    sum_doc = _sanitize_json_obj(
+                        {
+                            "pysubchannel_version": __version__,
+                            "case": {"name": sim.case.name, "mode": sim.mode},
+                            "performance": perf_sum.to_flat_dict(),
+                            "summary": payload.get("summary", {}),
+                            "exported_files": {k: str(v) for k, v in exported_extra.items()},
+                        }
+                    )
+                    sum_path.write_text(
+                        json.dumps(sum_doc, indent=2, ensure_ascii=False, allow_nan=False),
+                        encoding="utf-8",
+                    )
+
+            _enrich_loaded_payload(payload, res_dir, {"files": {k: str(v) for k, v in exported_extra.items()}}, "saved")
+            payload = dict(_sanitize_json_obj(payload))
             save_result_bundle(
                 res_dir,
                 case_stem=stem,
@@ -1899,21 +2216,229 @@ class SimulationService:
                 gui_payload=payload,
                 transient_frames=trans_frames if trans_frames else None,
                 core_drilldowns=core_drilldowns if core_drilldowns else None,
+                extra_files=exported_extra if exported_extra else None,
             )
             with self._lock:
                 self._last_result_dir = res_dir
                 self._loaded_transient_frames = trans_frames
                 self._loaded_transient_records = trans_records
                 self._loaded_core_drilldowns = core_drilldowns
-            payload.setdefault("meta", {})
-            payload["meta"]["result_dir"] = str(res_dir)
-            payload["meta"]["result_status"] = "saved"
+            self._remember_artifacts(payload)
             _log("ok", f"Resultados salvos em '{res_dir}'.")
+            if exported_extra.get("vtk_multiblock"):
+                _log("ok", f"ParaView MultiBlock: '{exported_extra['vtk_multiblock']}'.")
+            elif exported_extra.get("vtk_core"):
+                _log("ok", f"ParaView Core VTU: '{exported_extra['vtk_core']}'.")
 
         if ic_info is not None:
             payload.setdefault("meta", {})
             payload["meta"]["initial_condition"] = ic_info
         return payload
+
+    def _build_payload_and_artifacts_from_built(
+        self,
+        *,
+        sim: SimulationInput,
+        built: BuiltSimulation,
+        metrics: Mapping[str, Any],
+        source_kind: str,
+        t0: float,
+        trans_res: TransientRunResult | None = None,
+        trans_frames: list[dict[str, Any]] | None = None,
+        trans_records: list[dict[str, Any]] | None = None,
+        trans_summary: dict[str, Any] | None = None,
+        trans_export_dir: Path | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+    ) -> tuple[dict[str, Any], _LastSimulationArtifacts | None, dict[str, dict[str, Any]]]:
+        t_frames = trans_frames or []
+        t_records = trans_records or []
+        stem = sanitize_case_stem(sim.source_path or sim.case.name)
+        preset_label = sim.case.name or stem
+        req_meta = _request_from_simulation_input(sim, preset_label=preset_label)
+        geom = built.session.geom
+        eff_metrics = _normalize_metrics_dict(metrics)
+        core_drilldowns: dict[str, dict[str, Any]] = {}
+        artifacts: _LastSimulationArtifacts | None = None
+
+        if sim.mode == "core" and built.core_model is not None:
+            payload = self._package_core_payload(
+                req=req_meta,
+                core_model=built.core_model,
+                state=built.session.state,
+                spec=built.fuel_spec,
+                fstate=built.session.fuel_state,
+                metrics=eff_metrics,
+                actual_fluid_source=built.actual_fluid_source,
+                t_sat_in=built.t_sat_out_k,
+                t0=t0,
+                source_kind=source_kind,
+                case_name=sim.case.name,
+                log_callback=None if (trans_res is not None and not trans_res.converged_all) else log_callback,
+            )
+            if built.core_model.n_assemblies <= 60:
+                for slot in built.core_model.assembly_slots:
+                    try:
+                        core_drilldowns[f"{slot.ay},{slot.ax}"] = self.get_last_core_assembly_drilldown(slot.ay, slot.ax)
+                    except Exception:  # noqa: BLE001
+                        continue
+            with self._lock:
+                artifacts = self._last_artifacts
+                if artifacts is not None and trans_res is not None and trans_summary is not None:
+                    artifacts.transient_frames = t_frames
+                    artifacts.transient_records = t_records
+                    artifacts.transient_summary = trans_summary
+                    artifacts.transient_export_dir = trans_export_dir
+            if trans_res is not None and trans_summary is not None:
+                if not trans_res.converged_all:
+                    payload["summary"]["converged"] = False
+                payload["transient"] = {
+                    "summary": trans_summary,
+                    "records": t_records,
+                    "n_frames": len(t_frames),
+                    "times": [float(f["t_s"]) for f in t_frames],
+                }
+            return payload, artifacts, core_drilldowns
+
+        state = built.session.state
+        spec = built.fuel_spec
+        fstate = built.session.fuel_state
+        if trans_res is not None:
+            mass_err = float(trans_res.max_mass_balance_error)
+            energy_err = float(trans_res.max_energy_balance_error)
+        else:
+            m_in_tot = float(np.sum(state.mass_flow[0, :]))
+            m_planes = np.sum(state.mass_flow, axis=1)
+            mass_err = float(np.max(np.abs(m_planes - m_in_tot)) / max(m_in_tot, 1e-12))
+            h_in_flux = float(np.sum(state.mass_flow[0, :] * state.enthalpy[0, :]))
+            h_out_flux = float(np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :]))
+            q_tot_chk = float(np.sum(state.linear_power * geom.dz[:, None]))
+            energy_err = float(abs((h_out_flux - h_in_flux) - q_tot_chk) / max(abs(q_tot_chk), abs(h_out_flux), 1.0))
+        q_tot = float(np.sum(state.linear_power * geom.dz[:, None]))
+        h_in = float(np.mean(state.enthalpy[0, :]))
+
+        mode = "bundle"
+        n_rods = built.n_rods_vtk
+        pitch_m = built.pitch_vtk or 12.60e-3
+        rod_d_m = 9.50e-3
+        wall_dist_m = built.wall_distance_vtk if built.wall_distance_vtk is not None else 0.5 * pitch_m
+        gt_mask: np.ndarray | None = None
+        gt_d_m: float | None = built.guide_tube_diameter_vtk
+        benchmark_info: dict[str, Any] | None = None
+
+        if sim.mode == "bundle" and built.assembly is not None:
+            mode = "bundle"
+            n_rods = built.assembly.n_rods
+            pitch_m = built.assembly.pitch
+            rod_d_m = built.assembly.rod_diameter
+            wall_dist_m = (
+                0.5 * pitch_m
+                if built.assembly.boundary_condition == "symmetry" or built.assembly.wall_distance is None
+                else float(built.assembly.wall_distance)
+            )
+            gt_mask = built.assembly.guide_tube_mask()
+            gt_d_m = built.assembly.effective_guide_tube_diameter
+        elif sim.mode == "psbt" and sim.psbt is not None:
+            if sim.psbt.benchmark == "b5":
+                mode = "psbt_b5"
+                n_rods = 5
+                pitch_m = 12.60e-3
+                rod_d_m = 9.50e-3
+                wall_dist_m = 7.25e-3
+                gt_mask = np.zeros((5, 5), dtype=np.bool_)
+                gt_d_m = rod_d_m
+                if built.benchmark_info is not None:
+                    central4 = [14, 15, 20, 21]
+                    alpha_profile = np.mean(state.void_fraction[:, central4], axis=1)
+                    z_m = float(built.benchmark_info["z_meas_m"])
+                    a_exp = float(built.benchmark_info["alpha_exp"])
+                    a_sim = float(np.interp(z_m, geom.z_nodes, alpha_profile))
+                    benchmark_info = {
+                        "run_id": built.benchmark_info["run_id"],
+                        "label": f"PSBT Ex. 2 — Feixe 5×5 B5 (Run {built.benchmark_info['run_id']})",
+                        "regime": "bundle_two_phase",
+                        "z_meas_m": z_m,
+                        "alpha_exp": a_exp,
+                        "alpha_sim": a_sim,
+                        "abs_error": a_sim - a_exp,
+                        "channels": central4,
+                    }
+            else:
+                mode = "psbt_s1"
+                n_rods = 0
+                pitch_m = 12.60e-3
+                rod_d_m = 9.50e-3
+                wall_dist_m = 6.30e-3
+                if built.benchmark_info is not None:
+                    z_m = float(built.benchmark_info["z_meas_m"])
+                    a_exp = float(built.benchmark_info["alpha_exp"])
+                    a_sim = float(np.interp(z_m, geom.z_nodes, state.void_fraction[:, 0]))
+                    benchmark_info = {
+                        "run_id": built.benchmark_info["run_id"],
+                        "label": f"PSBT Ex. 1 — {sim.psbt.benchmark.upper()} (Run {built.benchmark_info['run_id']})",
+                        "regime": "single_channel",
+                        "z_meas_m": z_m,
+                        "alpha_exp": a_exp,
+                        "alpha_sim": a_sim,
+                        "abs_error": a_sim - a_exp,
+                        "channels": [0],
+                    }
+
+        artifacts = _LastSimulationArtifacts(
+            preset=preset_label,
+            mode=mode,
+            geom=geom,
+            state=state,
+            n_rods=n_rods,
+            pitch_m=pitch_m,
+            wall_distance_m=wall_dist_m,
+            spec=spec,
+            fstate=fstate,
+            guide_tube_mask=gt_mask,
+            guide_tube_diameter_m=gt_d_m,
+            transient_frames=t_frames,
+            transient_records=t_records,
+            transient_summary=trans_summary,
+            transient_export_dir=trans_export_dir,
+        )
+        with self._lock:
+            self._last_artifacts = artifacts
+
+        elapsed_s = time.perf_counter() - t0
+        payload = self._serialize_result(
+            req=req_meta,
+            mode=mode,
+            actual_fluid_source=built.actual_fluid_source,
+            geom=geom,
+            state=state,
+            spec=spec,
+            fstate=fstate,
+            n_rods=n_rods,
+            pitch_m=pitch_m,
+            rod_d_m=rod_d_m,
+            wall_dist_m=wall_dist_m,
+            gt_mask=gt_mask,
+            gt_d_m=gt_d_m,
+            metrics=eff_metrics,
+            mass_err=mass_err,
+            energy_err=energy_err,
+            h_in=h_in,
+            t_sat_in=built.t_sat_out_k,
+            q_tot=q_tot,
+            benchmark_info=benchmark_info,
+            elapsed_s=elapsed_s,
+        )
+        payload["meta"]["source"] = source_kind
+        payload["meta"]["case_name"] = sim.case.name
+        if trans_res is not None and trans_summary is not None:
+            if not trans_res.converged_all:
+                payload["summary"]["converged"] = False
+            payload["transient"] = {
+                "summary": trans_summary,
+                "records": t_records,
+                "n_frames": len(t_frames),
+                "times": [float(f["t_s"]) for f in t_frames],
+            }
+        return payload, artifacts, core_drilldowns
 
     def start_yaml_simulation(
         self,
@@ -2176,7 +2701,7 @@ class SimulationService:
             conv_core = bool(metrics.get("converged", 1.0) >= 0.5)
             log_callback(
                 "ok" if conv_core else "warn",
-                f"Concluído em {elapsed_s:.2f} s ({int(metrics['iterations'])} iters) | "
+                f"Concluído em {elapsed_s:.2f} s ({int(metrics.get('iterations', 0))} iters) | "
                 f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
                 f"T_out,max={float(np.max(state.temperature[-1, active_mask])):.2f} K.",
             )
@@ -2333,10 +2858,10 @@ class SimulationService:
             },
             "summary": {
                 "converged": bool(metrics.get("converged", 1.0) >= 0.5),
-                "iterations": int(metrics["iterations"]),
-                "res_pressure": float(metrics["res_pressure"]),
-                "res_enthalpy": float(metrics["res_enthalpy"]),
-                "res_momentum": float(metrics["res_momentum"]),
+                "iterations": int(metrics.get("iterations", 0)),
+                "res_pressure": float(metrics.get("res_pressure", 0.0)),
+                "res_enthalpy": float(metrics.get("res_enthalpy", 0.0)),
+                "res_momentum": float(metrics.get("res_momentum", 0.0)),
                 "res_plenum": float(metrics.get("res_plenum", 0.0)),
                 "mass_conservation_rel_err": mass_err,
                 "energy_conservation_rel_err": energy_err,
@@ -2657,10 +3182,10 @@ class SimulationService:
 
         summary: dict[str, Any] = {
             "converged": bool(metrics.get("converged", 1.0) >= 0.5),
-            "iterations": int(metrics["iterations"]),
-            "res_pressure": float(metrics["res_pressure"]),
-            "res_enthalpy": float(metrics["res_enthalpy"]),
-            "res_momentum": float(metrics["res_momentum"]),
+            "iterations": int(metrics.get("iterations", 0)),
+            "res_pressure": float(metrics.get("res_pressure", 0.0)),
+            "res_enthalpy": float(metrics.get("res_enthalpy", 0.0)),
+            "res_momentum": float(metrics.get("res_momentum", 0.0)),
             "mass_conservation_rel_err": mass_err,
             "energy_conservation_rel_err": energy_err,
             "h_inlet_kJ_kg": round(h_in * 1e-3, 2),

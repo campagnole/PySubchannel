@@ -91,12 +91,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--vtk",
         action="store_true",
-        help="Força exportação de malhas 3D VTK (.vtu) mesmo se `outputs.vtk: false`.",
+        help="Garante exportação de malhas 3D ParaView (.vtu/.vtm) (já habilitado por padrão).",
     )
     p_run.add_argument(
         "--no-vtk",
         action="store_true",
-        help="Desativa exportação VTK mesmo se habilitada no arquivo.",
+        help="Desativa exportação ParaView VTK (.vtu/.vtm) mesmo se habilitada no arquivo.",
     )
     p_run.add_argument(
         "-q",

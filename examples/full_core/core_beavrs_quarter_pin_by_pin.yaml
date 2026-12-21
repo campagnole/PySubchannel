@@ -146,6 +146,6 @@ solver:
 outputs:
   summary_json: true
   outlet_csv: true
-  vtk: false
+  vtk: true
   vtk_binary: true
   print_summary: true

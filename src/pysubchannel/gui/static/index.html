@@ -1026,6 +1026,7 @@
               <p>Abra um arquivo <code>.yaml</code>, explore os exemplos organizados por tema ou crie um novo caso. Os resultados são salvos automaticamente em <code>&lt;workdir&gt;/NOME_RES/</code>.</p>
               <div class="welcome-actions">
                 <button type="button" id="welcome-open-btn" class="btn-primary">Abrir Arquivo .yaml...</button>
+                <button type="button" id="welcome-open-result-btn" class="btn-secondary">Abrir Resultado (*_RES)...</button>
                 <button type="button" id="welcome-examples-btn" class="btn-secondary">Explorar Exemplos</button>
                 <button type="button" id="welcome-new-btn" class="btn-secondary">Novo Caso PWR</button>
               </div>
@@ -1216,6 +1217,23 @@
             <div class="data-card">
               <h3>Desempenho, Margens de Projeto &amp; PEC</h3>
               <div id="performance-summary" class="kv-grid"></div>
+            </div>
+            <div id="artifacts-card" class="data-card data-table-card hidden">
+              <div class="table-header-row">
+                <h3>Arquivos ParaView &amp; Pós-Processamento</h3>
+                <span id="artifacts-dir-label" class="mono-badge"></span>
+              </div>
+              <div id="artifacts-list" class="artifacts-list"></div>
+            </div>
+            <div id="coupling-data-card" class="data-card data-table-card hidden">
+              <div class="table-header-row">
+                <h3>Acoplamento Neutrônica ↔ Termohidráulica (OpenMC / Externo)</h3>
+                <span id="coupling-badge" class="mono-badge"></span>
+              </div>
+              <div id="coupling-data-summary" class="kv-grid"></div>
+              <div class="table-scroll" style="margin-top:8px;">
+                <table class="data-table" id="coupling-history-table"></table>
+              </div>
             </div>
             <div class="data-card data-table-card">
               <div class="table-header-row">
@@ -1667,7 +1685,8 @@
           <span class="mono-badge" id="results-modal-workdir">—</span>
           <div class="results-modal-actions">
             <button type="button" id="results-refresh-btn" class="btn-mini">↻ Atualizar</button>
-            <button type="button" id="results-pick-external-btn" class="btn-secondary">Procurar outro *_RES / .npz...</button>
+            <button type="button" id="results-open-external-btn" class="btn-primary">Abrir Pasta *_RES...</button>
+            <button type="button" id="results-pick-external-btn" class="btn-secondary">Usar *_RES / .npz como IC...</button>
           </div>
         </div>
         <div id="results-modal-list" class="results-modal-list"></div>

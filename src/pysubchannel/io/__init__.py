@@ -74,6 +74,7 @@ from pysubchannel.io.schema import (
 from pysubchannel.io.vtk_export import (
     export_core_vtu,
     export_fuel_rods_vtu,
+    export_multiblock_vtm,
     export_subchannels_vtu,
 )
 
@@ -111,6 +112,7 @@ __all__ = [
     "describe_schema",
     "export_core_vtu",
     "export_fuel_rods_vtu",
+    "export_multiblock_vtm",
     "export_subchannels_vtu",
     "generate_template",
     "get_examples_root",

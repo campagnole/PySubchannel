@@ -13,7 +13,7 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -86,6 +86,7 @@ from pysubchannel.io.transient_runner import (
 from pysubchannel.io.vtk_export import (
     export_core_vtu,
     export_fuel_rods_vtu,
+    export_multiblock_vtm,
     export_subchannels_vtu,
 )
 from pysubchannel.performance.metrics import (
@@ -1128,79 +1129,95 @@ def _compute_benchmark_comparison(
     }
 
 
-def _export_outputs(
-    result: SimulationRunResult,
-    built: BuiltSimulation,
-    output_dir_override: str | Path | None,
+def export_standard_outputs(
+    out_dir: str | Path,
+    *,
+    prefix: str,
+    geom: Any,
+    state: Any,
+    fuel_spec: FuelRodSpec | None = None,
+    fuel_state: Any | None = None,
+    core_model: CoreModel | None = None,
+    assembly_summaries: Sequence[AssemblySummary] = (),
+    n_rods_vtk: int = 0,
+    pitch_vtk: float = 0.0,
+    wall_distance_vtk: float | None = None,
+    guide_tube_mask: NDArray[np.bool_] | None = None,
+    guide_tube_diameter_vtk: float | None = None,
+    write_vtk: bool = True,
+    vtk_binary: bool = True,
+    vtk_fuel_rods: bool = True,
+    write_outlet_csv: bool = True,
+    write_axial_csv: bool = True,
+    extra_subchannel_vtk_data: Mapping[str, NDArray[np.float64]] | None = None,
+    extra_rod_vtk_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> dict[str, Path]:
-    o = built.input.outputs
-    if not (o.summary_json or o.outlet_csv or o.axial_csv or o.vtk):
-        return {}
-
-    if output_dir_override is not None:
-        out_dir = Path(output_dir_override).resolve()
-    else:
-        out_dir = _resolve_path(o.directory, built.input.base_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    prefix = _sanitize_prefix(o.prefix or built.input.case.name)
-
+    """Exporta saídas padrão ParaView (``vtk/*.vtu`` + ``*.vtm``) e CSVs de pós-processamento."""
+    target_dir = Path(out_dir).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_prefix = _sanitize_prefix(prefix)
     exported: dict[str, Path] = {}
-    geom = result.session.geom
-    state = result.session.state
 
-    # 1. VTK (.vtu)
-    if o.vtk:
-        if result.core_model is not None:
+    # 1. VTK (.vtu + .vtm MultiBlock) dentro de vtk/
+    if write_vtk and (core_model is not None or n_rods_vtk >= 1):
+        vtk_dir = target_dir / "vtk"
+        vtk_dir.mkdir(parents=True, exist_ok=True)
+        if core_model is not None:
             vtu_path = export_core_vtu(
-                out_dir / f"{prefix}_core.vtu",
-                result.core_model,
+                vtk_dir / f"{safe_prefix}_core.vtu",
+                core_model,
                 state,
-                binary=o.vtk_binary,
+                binary=vtk_binary,
             )
             exported["vtk_core"] = vtu_path
-        elif built.n_rods_vtk >= 1:
+        elif n_rods_vtk >= 1:
             vtu_sub = export_subchannels_vtu(
-                out_dir / f"{prefix}_subchannels.vtu",
+                vtk_dir / f"{safe_prefix}_subchannels.vtu",
                 geom,
                 state,
-                n_rods=built.n_rods_vtk,
-                pitch=built.pitch_vtk,
-                wall_distance=built.wall_distance_vtk,
-                binary=o.vtk_binary,
+                n_rods=n_rods_vtk,
+                pitch=pitch_vtk,
+                wall_distance=wall_distance_vtk,
+                binary=vtk_binary,
+                extra_cell_data=extra_subchannel_vtk_data,
             )
             exported["vtk_subchannels"] = vtu_sub
-            if (
-                o.vtk_fuel_rods
-                and built.fuel_spec is not None
-                and result.session.fuel_state is not None
-            ):
+            mb_entries: list[tuple[str, Path]] = [("Subchannels", vtu_sub)]
+            if vtk_fuel_rods and fuel_spec is not None and fuel_state is not None:
                 vtu_rods = export_fuel_rods_vtu(
-                    out_dir / f"{prefix}_fuel_rods.vtu",
+                    vtk_dir / f"{safe_prefix}_fuel_rods.vtu",
                     geom,
-                    built.fuel_spec,
-                    result.session.fuel_state,
-                    n_rods=built.n_rods_vtk,
-                    pitch=built.pitch_vtk,
-                    wall_distance=built.wall_distance_vtk,
-                    guide_tube_mask=result.session.guide_tube_mask,
-                    guide_tube_diameter=built.guide_tube_diameter_vtk,
-                    binary=o.vtk_binary,
+                    fuel_spec,
+                    fuel_state,
+                    n_rods=n_rods_vtk,
+                    pitch=pitch_vtk,
+                    wall_distance=wall_distance_vtk,
+                    guide_tube_mask=guide_tube_mask,
+                    guide_tube_diameter=guide_tube_diameter_vtk,
+                    binary=vtk_binary,
+                    extra_rod_data=extra_rod_vtk_data,
                 )
                 exported["vtk_fuel_rods"] = vtu_rods
+                mb_entries.append(("FuelRods", vtu_rods))
+            vtm_path = export_multiblock_vtm(
+                mb_entries,
+                vtk_dir / f"{safe_prefix}_paraview.vtm",
+            )
+            exported["vtk_multiblock"] = vtm_path
 
     # 2. CSV de saída (subcanais ou elementos do núcleo)
-    if o.outlet_csv:
-        if result.assembly_summaries:
-            csv_path = out_dir / f"{prefix}_assemblies.csv"
-            fields = list(asdict(result.assembly_summaries[0]).keys())
+    if write_outlet_csv:
+        if assembly_summaries:
+            csv_path = target_dir / f"{safe_prefix}_assemblies.csv"
+            fields = list(asdict(assembly_summaries[0]).keys())
             with csv_path.open("w", encoding="utf-8", newline="") as fh:
                 dict_writer = csv.DictWriter(fh, fieldnames=fields)
                 dict_writer.writeheader()
-                for item in result.assembly_summaries:
+                for item in assembly_summaries:
                     dict_writer.writerow(asdict(item))
             exported["assemblies_csv"] = csv_path
         else:
-            csv_path = out_dir / f"{prefix}_outlet.csv"
+            csv_path = target_dir / f"{safe_prefix}_outlet.csv"
             header = [
                 "channel_id",
                 "area_m2",
@@ -1246,9 +1263,9 @@ def _export_outputs(
             exported["outlet_csv"] = csv_path
 
     # 3. CSV axial do canal quente
-    if o.axial_csv:
+    if write_axial_csv:
         hot_ch = int(np.argmax(state.enthalpy[-1, :]))
-        ax_path = out_dir / f"{prefix}_axial_hot.csv"
+        ax_path = target_dir / f"{safe_prefix}_axial_hot.csv"
         header = [
             "plane_idx",
             "z_m",
@@ -1293,6 +1310,46 @@ def _export_outputs(
                     ]
                 )
         exported["axial_csv"] = ax_path
+
+    return exported
+
+
+def _export_outputs(
+    result: SimulationRunResult,
+    built: BuiltSimulation,
+    output_dir_override: str | Path | None,
+) -> dict[str, Path]:
+    o = built.input.outputs
+    if not (o.summary_json or o.outlet_csv or o.axial_csv or o.vtk):
+        return {}
+
+    if output_dir_override is not None:
+        out_dir = Path(output_dir_override).resolve()
+    else:
+        out_dir = _resolve_path(o.directory, built.input.base_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = _sanitize_prefix(o.prefix or built.input.case.name)
+
+    exported = export_standard_outputs(
+        out_dir,
+        prefix=prefix,
+        geom=result.session.geom,
+        state=result.session.state,
+        fuel_spec=built.fuel_spec,
+        fuel_state=result.session.fuel_state,
+        core_model=result.core_model,
+        assembly_summaries=result.assembly_summaries,
+        n_rods_vtk=built.n_rods_vtk,
+        pitch_vtk=built.pitch_vtk,
+        wall_distance_vtk=built.wall_distance_vtk,
+        guide_tube_mask=result.session.guide_tube_mask,
+        guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
+        write_vtk=o.vtk,
+        vtk_binary=o.vtk_binary,
+        vtk_fuel_rods=o.vtk_fuel_rods,
+        write_outlet_csv=o.outlet_csv,
+        write_axial_csv=o.axial_csv,
+    )
 
     # 4. Resumo JSON (salvo por último para já registrar os demais caminhos exportados)
     if o.summary_json:
@@ -1341,6 +1398,21 @@ def run_simulation_input(
     t0 = time.perf_counter()
     built = build_simulation(sim)
     out_dir_eff = _resolve_effective_output_dir(sim, output_dir, workdir)
+    has_custom_dir = bool((sim.outputs.directory or "results").strip() not in ("", "results"))
+    should_save_bundle = (
+        bool(save_bundle)
+        if save_bundle is not None
+        else bool(
+            output_dir is not None
+            or workdir is not None
+            or sim.source_path is not None
+            or has_custom_dir
+        )
+    )
+    should_export_files = bool(
+        should_save_bundle or output_dir is not None or workdir is not None
+    )
+
     trans_res: TransientRunResult | None = None
     extra_exported: dict[str, Path] = {}
     is_trans = bool(sim.transient is not None and sim.transient.enabled and built.schedule_bundle is not None)
@@ -1362,10 +1434,10 @@ def run_simulation_input(
                 pitch_vtk=built.pitch_vtk,
                 wall_distance_vtk=built.wall_distance_vtk,
                 guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
-                output_dir=out_dir_eff,
+                output_dir=out_dir_eff if should_export_files else None,
                 prefix=prefix,
-                write_timeseries_csv=sim.outputs.timeseries_csv,
-                write_vtk_pvd=sim.outputs.vtk_pvd,
+                write_timeseries_csv=bool(sim.outputs.timeseries_csv and should_export_files),
+                write_vtk_pvd=bool(sim.outputs.vtk_pvd and should_export_files),
                 vtk_binary=sim.outputs.vtk_binary,
                 vtk_fuel_rods=sim.outputs.vtk_fuel_rods,
                 progress_callback=progress_callback,
@@ -1448,22 +1520,9 @@ def run_simulation_input(
         transient=trans_res,
     )
     exported = dict(extra_exported)
-    exported.update(_export_outputs(prelim, built, out_dir_eff))
+    if should_export_files:
+        exported.update(_export_outputs(prelim, built, out_dir_eff))
 
-    o = sim.outputs
-    has_explicit_outputs = bool(
-        o.summary_json or o.outlet_csv or o.axial_csv or o.vtk or o.vtk_pvd or (is_trans and o.timeseries_csv)
-    )
-    should_save_bundle = (
-        bool(save_bundle)
-        if save_bundle is not None
-        else bool(
-            output_dir is not None
-            or workdir is not None
-            or sim.source_path is not None
-            or has_explicit_outputs
-        )
-    )
     if should_save_bundle:
         # Salva pacote canônico <NOME>_RES/ (manifest.json, input_snapshot.yaml, checkpoint.npz)
         yaml_snap = (

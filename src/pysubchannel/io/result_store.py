@@ -247,18 +247,42 @@ def inspect_result_dir(res_dir: str | Path) -> dict[str, Any] | None:
         return None
 
 
-def list_result_dirs(workdir: str | Path) -> list[dict[str, Any]]:
-    """Lista todas as pastas `*_RES` válidas diretamente em `workdir`, mais recentes primeiro."""
+def list_result_dirs(workdir: str | Path, *, max_depth: int = 1) -> list[dict[str, Any]]:
+    """Lista pastas `*_RES` válidas em `workdir` (mais recentes primeiro).
+
+    Com `max_depth >= 2`, inclui também resultados salvos em subpastas diretas de
+    `workdir` (por exemplo `<workdir>/test_case_2a_coupled_run/test_case_2a_RES/`).
+    """
     root = Path(workdir).resolve()
     if not root.is_dir():
         return []
     items: list[dict[str, Any]] = []
-    for child in root.iterdir():
-        if not child.is_dir() or not child.name.endswith(RESULT_DIR_SUFFIX):
-            continue
-        meta = inspect_result_dir(child)
-        if meta is not None:
-            items.append(meta)
+    seen: set[str] = set()
+
+    def _collect(folder: Path, depth: int) -> None:
+        try:
+            children = list(folder.iterdir())
+        except OSError:
+            return
+        for child in children:
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if child.name.endswith(RESULT_DIR_SUFFIX):
+                meta = inspect_result_dir(child)
+                if meta is not None:
+                    key = str(child.resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        try:
+                            meta["rel_dir"] = child.resolve().relative_to(root).as_posix()
+                        except ValueError:
+                            meta["rel_dir"] = child.name
+                        items.append(meta)
+                continue
+            if depth < max_depth:
+                _collect(child, depth + 1)
+
+    _collect(root, 1)
     items.sort(key=lambda d: str(d.get("created_at", "")), reverse=True)
     return items
 

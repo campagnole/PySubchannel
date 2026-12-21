@@ -59,4 +59,4 @@ outputs:
   summary_json: true
   outlet_csv: true
   axial_csv: true
-  vtk: false
+  vtk: true

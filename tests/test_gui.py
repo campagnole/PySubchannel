@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from pysubchannel import __version__
 from pysubchannel.gui.server import create_server
 from pysubchannel.gui.service import SimulationService, is_pyamg_available
 from pysubchannel.io.examples_catalog import (
@@ -76,7 +77,9 @@ def test_gui_service_pwr_3x3_conservation_and_fuel(tmp_path: Path) -> None:
     assert len(res["outlet_table"]) == 16
 
     exported = svc.export_last_vtk()
-    assert len(exported["files"]) == 2
+    assert len(exported["files"]) == 3
+    kinds = {item["kind"] for item in exported["files"]}
+    assert kinds == {"vtk_multiblock", "subchannels", "fuel_rods"}
     for item in exported["files"]:
         assert Path(item["path"]).is_file()
 
@@ -209,7 +212,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         # 2. Bootstrap, examples, workspace e fs/list
         st, boot = _http_json(f"{base}/api/bootstrap")
         assert st == 200
-        assert boot["version"] == "0.5.3"
+        assert boot["version"] == __version__
         assert "guide_tube_arrangements" in boot
         assert "optimization_variables" in boot
         assert "databases" in boot
@@ -355,6 +358,9 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         res_a_dir = workdir / "caso_a_RES"
         for fname in ("manifest.json", "input_snapshot.yaml", "checkpoint.npz", "gui_result.json"):
             assert (res_a_dir / fname).is_file()
+        assert (res_a_dir / "vtk").is_dir()
+        assert any(p.suffix == ".vtm" for p in (res_a_dir / "vtk").iterdir())
+        assert any(a["group"] == "paraview" for a in run_a["meta"].get("artifacts", []))
 
         # Download de artefato VTK em caso_a_RES/vtk/ + proteção contra path traversal
         st, vtk_exp = _http_json(f"{base}/api/export-vtk", method="POST", body={})
@@ -776,6 +782,87 @@ def test_gui_coupling_studio_endpoints(tmp_path: Path) -> None:
         assert st == 200 and fmi_sim["converged"] is True
         assert fmi_sim["max_mass_err"] < 1e-12 and fmi_sim["max_energy_err"] < 1e-11
         assert len(fmi_sim["times_s"]) == 3
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+
+
+def test_gui_loads_cli_and_external_res_without_gui_result_json(tmp_path: Path) -> None:
+    """GUI carrega `*_RES/` externo gerado pela CLI (sem `gui_result.json`), reconstrói e baixa VTK."""
+    from pysubchannel.io.cli import main as cli_main
+
+    ext_dir = tmp_path / "external_cli"
+    ext_dir.mkdir()
+    case_yaml = ext_dir / "ext_case.yaml"
+    case_yaml.write_text(
+        """
+case:
+  name: ext_case
+geometry:
+  type: bundle
+  n_rods: 2
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 1.5 m
+  n_z: 6
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3000.0
+  t_inlet: 292 C
+  q_rod_avg: 18 kW/m
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+solver:
+  two_phase: false
+""",
+        encoding="utf-8",
+    )
+    assert cli_main(["run", str(case_yaml), "--workdir", str(ext_dir), "-q"]) == 0
+    res_dir = ext_dir / "ext_case_RES"
+    assert (res_dir / "checkpoint.npz").is_file()
+    assert not (res_dir / "gui_result.json").exists()
+
+    gui_wd = tmp_path / "gui_workdir"
+    gui_wd.mkdir()
+    httpd = create_server(host="127.0.0.1", port=0, workdir=gui_wd, persist_state=False)
+    port = int(httpd.server_address[1])
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, loaded = _http_json(
+            f"{base}/api/results/load",
+            method="POST",
+            body={"result_dir": str(res_dir)},
+        )
+        assert st == 200 and loaded["ok"] is True
+        res = loaded["result"]
+        assert res["summary"]["converged"] is True
+        assert res["summary"]["mass_conservation_rel_err"] < 1e-12
+        assert res["fields_cell"] and res["fields_node"] and res["fuel"]
+        assert len(res["outlet_table"]) == 9
+        artifacts = res["meta"]["artifacts"]
+        pv_arts = [a for a in artifacts if a["group"] == "paraview"]
+        assert any(a["filename"].endswith(".vtm") for a in pv_arts)
+        assert any(a["filename"].endswith(".vtu") for a in pv_arts)
+
+        # Download de arquivo ParaView externo do resultado carregado funciona
+        vtm_art = next(a for a in pv_arts if a["filename"].endswith(".vtm"))
+        with urlopen(f"{base}{vtm_art['download_url']}") as resp:
+            assert resp.status == 200
+            assert b"vtkMultiBlockDataSet" in resp.read()
+
+        # Exportar VTK novamente a partir do resultado carregado funciona sem re-simular
+        st_vtk, vtk_exp = _http_json(f"{base}/api/export-vtk", method="POST", body={})
+        assert st_vtk == 200
+        assert any(f["filename"].endswith(".vtm") for f in vtk_exp["files"])
+
+        # Proteção contra path traversal continua ativa
+        st_trav, _ = _http_json(f"{base}/api/download-artifact?path=..%2Fsecret.xml")
+        assert st_trav in (400, 403, 404)
     finally:
         httpd.shutdown()
         httpd.server_close()

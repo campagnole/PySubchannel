@@ -298,6 +298,6 @@ outputs:
   summary_json: true
   outlet_csv: true                   # Exporta resumo completo de cada um dos 21 elementos
   axial_csv: true                    # Exporta perfil axial do canal mais quente
-  vtk: false                         # Altere para true (ou passe `--vtk` na CLI) para ParaView
+  vtk: true                         # ParaView habilitado por padrão (use `vtk: false` ou `--no-vtk` para desativar)
   vtk_binary: true
   print_summary: true

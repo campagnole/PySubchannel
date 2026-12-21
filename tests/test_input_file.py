@@ -477,13 +477,14 @@ outputs:
     assert res.session.fuel_state is not None
     assert res.report.max_t_fuel_centerline_k > res.report.max_t_clad_outer_k > 600.0
 
-    # Verifica todos os arquivos exportados (incluindo bundle v0.5.3: manifest/input_snapshot/checkpoint)
+    # Verifica todos os arquivos exportados (incluindo MultiBlock .vtm e bundle v0.5.3)
     assert set(res.exported_files.keys()) == {
         "summary_json",
         "outlet_csv",
         "axial_csv",
         "vtk_subchannels",
         "vtk_fuel_rods",
+        "vtk_multiblock",
         "manifest",
         "input_snapshot",
         "checkpoint",
@@ -502,6 +503,8 @@ outputs:
 
     assert "<VTKFile" in res.exported_files["vtk_subchannels"].read_text(encoding="utf-8")
     assert "<VTKFile" in res.exported_files["vtk_fuel_rods"].read_text(encoding="utf-8")
+    assert "vtkMultiBlockDataSet" in res.exported_files["vtk_multiblock"].read_text(encoding="utf-8")
+    assert res.exported_files["vtk_subchannels"].parent.name == "vtk"
 
 
 def test_input_file_westinghouse_17x17_preset_with_total_power_and_flow() -> None:
@@ -1219,3 +1222,60 @@ coupling:
 
     cli_main(["coupling", "fmi-manifest", "--inlet-bc", "temperature"])
     cli_main(["coupling", "gci-demo"])
+
+
+def test_default_paraview_and_csv_outputs_on_cli_run(tmp_path: Path) -> None:
+    """Sem bloco `outputs:`, CLI gera ParaView (.vtu/.vtm) + CSV/JSON por padrão; `--no-vtk` desativa."""
+    case_yaml = tmp_path / "padrao_pv.yaml"
+    case_yaml.write_text(
+        """
+case:
+  name: padrao_pv
+geometry:
+  type: bundle
+  n_rods: 2
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 1.2 m
+  n_z: 6
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3000.0
+  t_inlet: 292 C
+  q_rod_avg: 18 kW/m
+fluid:
+  source: analytic
+fuel:
+  enabled: true
+solver:
+  two_phase: false
+""",
+        encoding="utf-8",
+    )
+    wd = tmp_path / "wd_default"
+    wd.mkdir()
+    assert cli_main(["run", str(case_yaml), "--workdir", str(wd), "-q"]) == 0
+    res_dir = wd / "padrao_pv_RES"
+    for rel in (
+        "manifest.json",
+        "input_snapshot.yaml",
+        "checkpoint.npz",
+        "padrao_pv_summary.json",
+        "padrao_pv_outlet.csv",
+        "padrao_pv_axial_hot.csv",
+        "vtk/padrao_pv_subchannels.vtu",
+        "vtk/padrao_pv_fuel_rods.vtu",
+        "vtk/padrao_pv_paraview.vtm",
+    ):
+        assert (res_dir / rel).is_file(), f"Saída padrão ausente: {rel}"
+
+    vtm_txt = (res_dir / "vtk" / "padrao_pv_paraview.vtm").read_text(encoding="utf-8")
+    assert "vtkMultiBlockDataSet" in vtm_txt
+    assert "padrao_pv_subchannels.vtu" in vtm_txt
+    assert "padrao_pv_fuel_rods.vtu" in vtm_txt
+
+    wd_no_vtk = tmp_path / "wd_no_vtk"
+    wd_no_vtk.mkdir()
+    assert cli_main(["run", str(case_yaml), "--workdir", str(wd_no_vtk), "--no-vtk", "-q"]) == 0
+    assert not (wd_no_vtk / "padrao_pv_RES" / "vtk").exists()
+    assert (wd_no_vtk / "padrao_pv_RES" / "padrao_pv_outlet.csv").is_file()

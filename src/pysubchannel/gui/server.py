@@ -25,12 +25,23 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 def _rewrite_artifact_urls(payload: dict[str, Any]) -> dict[str, Any]:
     """Garante URL encoding seguro nos links `/api/download-artifact?path=...`."""
-    files = payload.get("files")
-    if isinstance(files, list):
-        for item in files:
-            if isinstance(item, dict) and item.get("path"):
-                p = str(item["path"]).replace("\\", "/")
-                item["download_url"] = f"/api/download-artifact?path={quote(p, safe='')}"
+
+    def _rewrite_list(items: Any) -> None:
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and item.get("path"):
+                    p = str(item["path"]).replace("\\", "/")
+                    item["download_url"] = f"/api/download-artifact?path={quote(p, safe='')}"
+
+    _rewrite_list(payload.get("files"))
+    meta = payload.get("meta")
+    if isinstance(meta, dict):
+        _rewrite_list(meta.get("artifacts"))
+    nested_res = payload.get("result")
+    if isinstance(nested_res, dict):
+        res_meta = nested_res.get("meta")
+        if isinstance(res_meta, dict):
+            _rewrite_list(res_meta.get("artifacts"))
     if isinstance(payload.get("download_url"), str) and payload["download_url"].startswith("/api/download-artifact?path="):
         raw_p = payload["download_url"].removeprefix("/api/download-artifact?path=")
         payload["download_url"] = f"/api/download-artifact?path={quote(unquote(raw_p), safe='')}"
@@ -100,19 +111,27 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
     def _serve_download_file(self, fpath: Path) -> None:
         resolved = fpath.resolve()
         wd_root = self.server.service.workspace.workdir.resolve()
-        if not resolved.is_file() or (resolved != wd_root and wd_root not in resolved.parents):
+        res_root = self.server.service.last_result_dir
+        in_workdir = resolved == wd_root or wd_root in resolved.parents
+        in_loaded_res = res_root is not None and (
+            resolved == res_root.resolve() or res_root.resolve() in resolved.parents
+        )
+        explicitly_allowed = self.server.service.is_allowed_artifact_path(resolved)
+        if not resolved.is_file() or not (in_workdir or in_loaded_res or explicitly_allowed):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
                 {"error": "Acesso negado: arquivo fora da pasta de trabalho ativa."},
             )
             return
         ext = resolved.suffix.lower()
-        if ext in (".vtu", ".pvd", ".xml"):
+        if ext in (".vtu", ".vtm", ".pvd", ".xml"):
             ctype = "application/xml; charset=utf-8"
         elif ext == ".csv":
             ctype = "text/csv; charset=utf-8"
         elif ext in (".zip", ".fmu"):
             ctype = "application/zip"
+        elif ext == ".npz":
+            ctype = "application/octet-stream"
         elif ext == ".json":
             ctype = "application/json; charset=utf-8"
         else:
@@ -132,6 +151,8 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             for ev in event_iter:
+                if isinstance(ev, dict) and ev.get("type") == "done" and isinstance(ev.get("result"), dict):
+                    _rewrite_artifact_urls(ev["result"])
                 chunk = f"data: {json.dumps(ev, allow_nan=False)}\n\n".encode()
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -334,7 +355,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'path' do arquivo YAML."})
                 return
             try:
-                self._send_json(HTTPStatus.OK, svc.open_case(raw_p))
+                self._send_json(HTTPStatus.OK, _rewrite_artifact_urls(svc.open_case(raw_p)))
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -348,7 +369,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Campo 'yaml' deve ser texto."})
                 return
             try:
-                self._send_json(HTTPStatus.OK, svc.open_case_content(filename, yaml_text))
+                self._send_json(HTTPStatus.OK, _rewrite_artifact_urls(svc.open_case_content(filename, yaml_text)))
             except Exception as exc:  # noqa: BLE001
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Falha ao importar caso: {exc}"})
             return
@@ -374,7 +395,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
             try:
                 self._send_json(
                     HTTPStatus.OK,
-                    svc.save_case_as(yaml_text, target_path, keep_as_example=keep_ex),
+                    _rewrite_artifact_urls(svc.save_case_as(yaml_text, target_path, keep_as_example=keep_ex)),
                 )
             except Exception as exc:  # noqa: BLE001
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Falha ao salvar como: {exc}"})
@@ -416,7 +437,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                     case_file=body_dict.get("case_file"),
                     save_results=bool(body_dict.get("save_results", True)),
                 )
-                self._send_json(HTTPStatus.OK, res)
+                self._send_json(HTTPStatus.OK, _rewrite_artifact_urls(res))
             except InputValidationError as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
@@ -462,7 +483,7 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Informe 'result_dir' da pasta *_RES."})
                 return
             try:
-                self._send_json(HTTPStatus.OK, svc.load_result_dir(raw_dir))
+                self._send_json(HTTPStatus.OK, _rewrite_artifact_urls(svc.load_result_dir(raw_dir)))
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001

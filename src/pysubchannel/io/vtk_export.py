@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import math
 import struct
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -101,6 +101,7 @@ def export_subchannels_vtu(
     wall_distance: float | None = None,
     *,
     binary: bool = False,
+    extra_cell_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> Path:
     """Exporta os campos termohidráulicos (monofásico + bifásico) dos subcanais para ParaView."""
     w_dist = 0.5 * pitch if wall_distance is None else wall_distance
@@ -196,36 +197,46 @@ def export_subchannels_vtu(
                 )
                 cid += 1
 
+    cell_data: dict[str, NDArray[np.float64]] = {
+        "temperature_K": temp_c,
+        "enthalpy_J_kg": enth_c,
+        "density_kg_m3": rho_c,
+        "pressure_Pa": pres_c,
+        "mass_flux_kg_m2s": gflux_c,
+        "linear_power_W_m": q_c,
+        "void_fraction": void_c,
+        "quality_eq": xeq_c,
+        "quality_flow": xflow_c,
+        "dnbr": dnbr_c,
+        "f_delta_h": fdh_c,
+        "f_q": fq_c,
+        "f_radial": fr_c,
+        "k_grid": kgrid_c,
+        "k_grid_eff": kgrid_eff_c,
+        "htc_grid_mult": htc_mult_c,
+        "f_chf_grid": fchf_c,
+        "axial_velocity_m_s": vel_c,
+        "pressure_drop_total_Pa": dp_tot_c,
+        "pressure_drop_local_Pa": dp_loc_c,
+        "pressure_drop_friction_Pa": dp_fric_c,
+        "loss_coeff_local": kloss_loc_c,
+        "loss_coeff_cum": kloss_cum_c,
+    }
+    if extra_cell_data:
+        for name, arr in extra_cell_data.items():
+            flat = np.ascontiguousarray(np.asarray(arr, dtype=np.float64)).ravel()
+            if flat.size != n_cells:
+                raise ValueError(
+                    f"Campo extra VTK '{name}' tem {flat.size} elementos; esperado {n_cells}."
+                )
+            cell_data[name] = flat
+
     out_path = Path(filepath)
     _write_vtu_hexahedra(
         out_path,
         points,
         conn,
-        {
-            "temperature_K": temp_c,
-            "enthalpy_J_kg": enth_c,
-            "density_kg_m3": rho_c,
-            "pressure_Pa": pres_c,
-            "mass_flux_kg_m2s": gflux_c,
-            "linear_power_W_m": q_c,
-            "void_fraction": void_c,
-            "quality_eq": xeq_c,
-            "quality_flow": xflow_c,
-            "dnbr": dnbr_c,
-            "f_delta_h": fdh_c,
-            "f_q": fq_c,
-            "f_radial": fr_c,
-            "k_grid": kgrid_c,
-            "k_grid_eff": kgrid_eff_c,
-            "htc_grid_mult": htc_mult_c,
-            "f_chf_grid": fchf_c,
-            "axial_velocity_m_s": vel_c,
-            "pressure_drop_total_Pa": dp_tot_c,
-            "pressure_drop_local_Pa": dp_loc_c,
-            "pressure_drop_friction_Pa": dp_fric_c,
-            "loss_coeff_local": kloss_loc_c,
-            "loss_coeff_cum": kloss_cum_c,
-        },
+        cell_data,
         binary=binary,
     )
     return out_path
@@ -244,6 +255,7 @@ def export_fuel_rods_vtu(
     guide_tube_diameter: float | None = None,
     *,
     binary: bool = False,
+    extra_rod_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> Path:
     """Exporta varetas combustíveis (UO2 + Zry-4) e tubos guias em 3D (.vtu).
 
@@ -294,6 +306,35 @@ def export_fuel_rods_vtu(
     doppler_c = np.empty(n_cells, dtype=np.float64)
     htc_c = np.empty(n_cells, dtype=np.float64)
     q_c = np.empty(n_cells, dtype=np.float64)
+
+    n_rods_tot = n_rods * n_rods
+    extra_rod_2d: dict[str, NDArray[np.float64]] = {}
+    extra_rod_cells: dict[str, NDArray[np.float64]] = {}
+    if extra_rod_data:
+        for name, raw_arr in extra_rod_data.items():
+            arr = np.asarray(raw_arr, dtype=np.float64)
+            if arr.shape == (geom.n_z, n_rods_tot):
+                arr_2d = np.ascontiguousarray(arr, dtype=np.float64)
+            elif arr.shape == (geom.n_z, n_rods, n_rods):
+                arr_2d = np.ascontiguousarray(arr.reshape(geom.n_z, n_rods_tot), dtype=np.float64)
+            elif arr.shape == (n_rods, n_rods):
+                arr_2d = np.ascontiguousarray(
+                    np.broadcast_to(arr.reshape(1, n_rods_tot), (geom.n_z, n_rods_tot)),
+                    dtype=np.float64,
+                )
+            elif arr.shape == (n_rods_tot,):
+                arr_2d = np.ascontiguousarray(
+                    np.broadcast_to(arr.reshape(1, n_rods_tot), (geom.n_z, n_rods_tot)),
+                    dtype=np.float64,
+                )
+            else:
+                raise ValueError(
+                    f"Campo extra de vareta '{name}' tem shape {arr.shape}; esperado "
+                    f"({geom.n_z}, {n_rods_tot}), ({geom.n_z}, {n_rods}, {n_rods}), "
+                    f"({n_rods}, {n_rods}) ou ({n_rods_tot},)."
+                )
+            extra_rod_2d[name] = arr_2d
+            extra_rod_cells[name] = np.empty(n_cells, dtype=np.float64)
 
     z0_arr = geom.z_nodes[:-1]
     z1_arr = geom.z_nodes[1:]
@@ -347,6 +388,8 @@ def export_fuel_rods_vtu(
                 doppler_c[sl] = np.repeat(fstate.t_fuel_doppler[:, r_id], n_theta)
                 htc_c[sl] = np.repeat(fstate.htc[:, r_id], n_theta)
                 q_c[sl] = 0.0
+                for ename, arr_2d in extra_rod_2d.items():
+                    extra_rod_cells[ename][sl] = np.repeat(arr_2d[:, r_id], n_theta)
                 cursor += block
             else:
                 block = geom.n_z * n_r * n_theta
@@ -370,20 +413,25 @@ def export_fuel_rods_vtu(
                 doppler_c[sl] = np.repeat(fstate.t_fuel_doppler[:, r_id], n_r * n_theta)
                 htc_c[sl] = np.repeat(fstate.htc[:, r_id], n_r * n_theta)
                 q_c[sl] = np.repeat(fstate.linear_power[:, r_id], n_r * n_theta)
+                for ename, arr_2d in extra_rod_2d.items():
+                    extra_rod_cells[ename][sl] = np.repeat(arr_2d[:, r_id], n_r * n_theta)
                 cursor += block
+
+    rod_cell_data: dict[str, NDArray[np.float64]] = {
+        "temperature_K": temp_c,
+        "material_id": mat_c,
+        "t_fuel_doppler_K": doppler_c,
+        "htc_W_m2K": htc_c,
+        "linear_power_W_m": q_c,
+    }
+    rod_cell_data.update(extra_rod_cells)
 
     out_path = Path(filepath)
     _write_vtu_hexahedra(
         out_path,
         points.reshape(-1, 3),
         conn,
-        {
-            "temperature_K": temp_c,
-            "material_id": mat_c,
-            "t_fuel_doppler_K": doppler_c,
-            "htc_W_m2K": htc_c,
-            "linear_power_W_m": q_c,
-        },
+        rod_cell_data,
         binary=binary,
     )
     return out_path
@@ -529,5 +577,35 @@ def export_pvd_collection(
             f'    <DataSet timestep="{float(t_val):.8g}" group="" part="0" file={quoteattr(rel)}/>'
         )
     lines.extend(["  </Collection>", "</VTKFile>", ""])
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return target
+
+
+def export_multiblock_vtm(
+    entries: Sequence[tuple[str, str | Path]],
+    out_path: str | Path,
+) -> Path:
+    """Exporta um conjunto VTK MultiBlock `.vtm` para abrir subcanais + varetas juntos no ParaView."""
+    target = Path(out_path)
+    if target.suffix.lower() != ".vtm":
+        target = target.with_suffix(".vtm")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    base_dir = target.parent.resolve()
+
+    lines = [
+        '<?xml version="1.0"?>',
+        '<VTKFile type="vtkMultiBlockDataSet" version="1.0" byte_order="LittleEndian">',
+        "  <vtkMultiBlockDataSet>",
+    ]
+    for idx, (name, vtu_path) in enumerate(entries):
+        vp = Path(vtu_path)
+        try:
+            rel = vp.resolve().relative_to(base_dir).as_posix()
+        except ValueError:
+            rel = vp.as_posix()
+        lines.append(
+            f'    <DataSet index="{idx}" name={quoteattr(str(name))} file={quoteattr(rel)}/>'
+        )
+    lines.extend(["  </vtkMultiBlockDataSet>", "</VTKFile>", ""])
     target.write_text("\n".join(lines), encoding="utf-8")
     return target

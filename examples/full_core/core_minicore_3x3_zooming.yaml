@@ -76,5 +76,5 @@ solver:
 outputs:
   summary_json: true
   outlet_csv: true
-  vtk: false
+  vtk: true
   print_summary: true

@@ -373,10 +373,10 @@ class LimitsInput:
 class OutputsInput:
     directory: str = "results"
     prefix: str | None = None
-    summary_json: bool = False
-    outlet_csv: bool = False
-    axial_csv: bool = False
-    vtk: bool = False
+    summary_json: bool = True
+    outlet_csv: bool = True
+    axial_csv: bool = True
+    vtk: bool = True
     vtk_binary: bool = True
     vtk_fuel_rods: bool = True
     print_summary: bool = True
@@ -3855,10 +3855,10 @@ def _parse_outputs(
         return OutputsInput()
     directory = _validate_string(sec, "directory", OUTPUTS_FIELDS["directory"], "outputs.directory", line_map, issues, default="results")
     prefix = _validate_string(sec, "prefix", OUTPUTS_FIELDS["prefix"], "outputs.prefix", line_map, issues, default=None)
-    sjson = _validate_bool(sec, "summary_json", OUTPUTS_FIELDS["summary_json"], "outputs.summary_json", line_map, issues, default=False)
-    ocsv = _validate_bool(sec, "outlet_csv", OUTPUTS_FIELDS["outlet_csv"], "outputs.outlet_csv", line_map, issues, default=False)
-    acsv = _validate_bool(sec, "axial_csv", OUTPUTS_FIELDS["axial_csv"], "outputs.axial_csv", line_map, issues, default=False)
-    vtk = _validate_bool(sec, "vtk", OUTPUTS_FIELDS["vtk"], "outputs.vtk", line_map, issues, default=False)
+    sjson = _validate_bool(sec, "summary_json", OUTPUTS_FIELDS["summary_json"], "outputs.summary_json", line_map, issues, default=True)
+    ocsv = _validate_bool(sec, "outlet_csv", OUTPUTS_FIELDS["outlet_csv"], "outputs.outlet_csv", line_map, issues, default=True)
+    acsv = _validate_bool(sec, "axial_csv", OUTPUTS_FIELDS["axial_csv"], "outputs.axial_csv", line_map, issues, default=True)
+    vtk = _validate_bool(sec, "vtk", OUTPUTS_FIELDS["vtk"], "outputs.vtk", line_map, issues, default=True)
     vtk_bin = _validate_bool(sec, "vtk_binary", OUTPUTS_FIELDS["vtk_binary"], "outputs.vtk_binary", line_map, issues, default=True)
     vtk_rods = _validate_bool(sec, "vtk_fuel_rods", OUTPUTS_FIELDS["vtk_fuel_rods"], "outputs.vtk_fuel_rods", line_map, issues, default=True)
     ps = _validate_bool(sec, "print_summary", OUTPUTS_FIELDS["print_summary"], "outputs.print_summary", line_map, issues, default=True)
@@ -3869,10 +3869,10 @@ def _parse_outputs(
     return OutputsInput(
         directory="results" if directory is None else directory,
         prefix=prefix,
-        summary_json=False if sjson is None else sjson,
-        outlet_csv=False if ocsv is None else ocsv,
-        axial_csv=False if acsv is None else acsv,
-        vtk=False if vtk is None else vtk,
+        summary_json=True if sjson is None else sjson,
+        outlet_csv=True if ocsv is None else ocsv,
+        axial_csv=True if acsv is None else acsv,
+        vtk=True if vtk is None else vtk,
         vtk_binary=True if vtk_bin is None else vtk_bin,
         vtk_fuel_rods=True if vtk_rods is None else vtk_rods,
         print_summary=True if ps is None else ps,

@@ -70,13 +70,13 @@ limits:                  # Opcional: limites de projeto (DesignLimits) para marg
   dnbr_min: 1.30
   ...
 
-outputs:                 # Opcional: exportação automática de resultados
+outputs:                 # Opcional: exportação automática de resultados (padrão: true para ParaView + CSV/JSON)
   directory: results
   summary_json: true
-  outlet_csv: false
-  axial_csv: false
+  outlet_csv: true
+  axial_csv: true
   timeseries_csv: true   # CSV de KPIs temporais no modo transiente
-  vtk: false
+  vtk: true              # Malhas 3D .vtu + conjunto MultiBlock .vtm em vtk/ para o ParaView
   vtk_pvd: false         # Coleção ParaView .pvd/.vtu no modo transiente
   vtk_interval: null     # Intervalo opcional entre frames .vtu [s]
   checkpoint_interval: null # Intervalo opcional de checkpoints .npz [s]
@@ -217,7 +217,7 @@ Ao executar um caso (`caso1.yaml`), todos os resultados são gravados em `<workd
 - `checkpoint.npz` — `SessionCheckpoint` completo (incluindo `geom_z_nodes`) reutilizável em `initial_condition.source` ou `transient.init_checkpoint`.
 - `gui_result.json` — payload serializado para recarregamento instantâneo na GUI (mais `transient_frames.json` em casos transientes e `core_drilldowns.json` em núcleos).
 - `summary.json`, CSVs (`outlet.csv` / `assemblies.csv`, `axial_hot.csv`, `timeseries.csv`).
-- Subpastas sob demanda: `vtk/`, `dakota/`, `coupling/`.
+- Subpastas: `vtk/` (gerada por padrão com `*_subchannels.vtu`, `*_fuel_rods.vtu`, `*_paraview.vtm` ou `*_core.vtu` — desative com `outputs.vtk: false` ou `--no-vtk`), `dakota/`, `coupling/`.
 
 ### 4.4 API Python (`pysubchannel.io`)
 - `sim = SimulationInput.from_file("caso.yaml")` / `load_input("caso.yaml")`

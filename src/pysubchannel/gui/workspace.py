@@ -150,7 +150,7 @@ class WorkspaceManager:
         return self._workdir
 
     def list_results(self) -> list[dict[str, Any]]:
-        return list_result_dirs(self._workdir)
+        return list_result_dirs(self._workdir, max_depth=2)
 
     def get_state_dict(self) -> dict[str, Any]:
         active_res = (

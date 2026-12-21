@@ -2802,3 +2802,59 @@ body {
   font-weight: 600;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
 }
+
+.artifacts-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.artifact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--text);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.artifact-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.artifact-group-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  text-transform: uppercase;
+}
+
+.artifact-group-tag.grp-paraview {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.artifact-group-tag.grp-csv {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.artifact-group-tag.grp-json {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.artifact-size {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}

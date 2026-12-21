@@ -867,7 +867,7 @@ outputs:
   summary_json: true
   outlet_csv: true
   axial_csv: true
-  vtk: false
+  vtk: true
 """
     if k == "transient":
         return """# PySubchannel v0.5.3 — Novo Caso: Transiente em Feixe PWR 3×3
@@ -938,6 +938,7 @@ transient:
 outputs:
   summary_json: true
   timeseries_csv: true
+  vtk: true
   vtk_pvd: false
 """
     if k == "psbt":
@@ -980,7 +981,7 @@ outputs:
   summary_json: true
   outlet_csv: true
   axial_csv: true
-  vtk: false
+  vtk: true
 """
     return """# PySubchannel v0.5.3 — Novo Caso: Feixe PWR 3×3
 case:

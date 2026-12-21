@@ -2363,11 +2363,87 @@
     }
   }
 
+  function renderVtkToolbarLinks(artifacts) {
+    if (!vtkLinks) return;
+    const pvFiles = (artifacts || []).filter((a) => a && a.group === "paraview" && a.download_url);
+    vtkLinks.innerHTML = "";
+    if (!pvFiles.length) {
+      vtkLinks.classList.add("hidden");
+      return;
+    }
+    for (const f of pvFiles.slice(0, 4)) {
+      const a = document.createElement("a");
+      a.href = f.download_url;
+      a.download = f.filename;
+      const prefix = f.kind === "vtk_multiblock" ? "ParaView" : "⬇";
+      a.textContent = `${prefix} ${f.filename}`;
+      a.title = `Salvo em ${f.path || f.rel_path || f.filename}`;
+      vtkLinks.appendChild(a);
+    }
+    vtkLinks.classList.remove("hidden");
+  }
+
+  function renderLoadedCouplingInStudio(data) {
+    const coup = data && data.coupling;
+    if (!coup) return;
+    const hist = Array.isArray(coup.history) ? coup.history : [];
+    const kEffVal = Number(coup.k_eff);
+    const kStdPcm = Number(coup.k_eff_std) * 1e5;
+    const kpiItems = [
+      { label: "Status", value: coup.converged ? "Convergido" : "Parcial" },
+      { label: "Iterações", value: coup.iterations ?? hist.length },
+      { label: "k_eff", value: Number.isFinite(kEffVal) ? `${kEffVal.toFixed(5)}${Number.isFinite(kStdPcm) ? ` ± ${kStdPcm.toFixed(1)} pcm` : ""}` : "—" },
+      { label: "T_fuel,eff 4%", value: coup.t_fuel_eff_4pct_avg_k != null ? `${Number(coup.t_fuel_eff_4pct_avg_k).toFixed(1)} K` : "—" },
+      { label: "T_out máx", value: coup.t_outlet_max_k != null ? `${Number(coup.t_outlet_max_k).toFixed(2)} K` : "—" },
+      { label: "P(4%)/P(2%)", value: coup.power_ratio_4pct_to_2pct != null ? Number(coup.power_ratio_4pct_to_2pct).toFixed(3) : "—" },
+      { label: "Erro massa", value: coup.mass_balance_error != null ? Number(coup.mass_balance_error).toExponential(2) : "—" },
+      { label: "Erro energia", value: coup.energy_balance_error != null ? Number(coup.energy_balance_error).toExponential(2) : "—" },
+    ];
+    if ($("cp-omc-kpis")) {
+      renderCpKpis("cp-omc-kpis", kpiItems);
+    }
+    const charts = $("cp-omc-charts");
+    if (charts && hist.length > 0) {
+      charts.classList.remove("hidden");
+      const its = hist.map((r, i) => Number(r.iteration ?? i + 1));
+      const resSeries = hist.map((r) => {
+        const raw = r.rms_s ?? r.residual;
+        const val = Number(raw);
+        return Number.isFinite(val) && val > 0 ? val : 1e-12;
+      });
+      if ($("cp-omc-svg-res")) {
+        $("cp-omc-svg-res").innerHTML = buildCpSvgLine(its, resSeries, {
+          logY: true,
+          color: "#2563eb",
+          xLabel: "Iteração",
+          yLabel: "RMS(S) / Resíduo",
+        });
+      }
+      if ($("cp-omc-svg-ax") && data.geometry && data.fields_cell && Array.isArray(data.fields_cell.linear_power_kW_m)) {
+        const zM = data.geometry.z_mid || [];
+        const qAx = data.fields_cell.linear_power_kW_m.map((row) =>
+          Array.isArray(row) ? row.reduce((acc, v) => acc + (Number(v) || 0), 0) : 0
+        );
+        if (zM.length === qAx.length && zM.length > 0) {
+          $("cp-omc-svg-ax").innerHTML = buildCpSvgLine(zM, qAx, {
+            color: "#dc2626",
+            xLabel: "Altura z [m]",
+            yLabel: "q' total [kW/m]",
+          });
+        }
+      }
+    }
+  }
+
   function onSimulationComplete(data, opts = {}) {
     const keepConsole = Boolean(opts.keepConsoleIfActive);
     const keepYaml = Boolean(opts.keepYamlIfActive);
     emptyState.classList.add("hidden");
     exportVtkBtn.disabled = !data.meta.can_export_vtk;
+    renderVtkToolbarLinks((data.meta && data.meta.artifacts) || []);
+    if (data.coupling) {
+      renderLoadedCouplingInStudio(data);
+    }
 
     // Atualiza KPIs
     const s = data.summary;
@@ -4082,6 +4158,94 @@
         });
       });
       highlightSelectedTableRow();
+    }
+
+    // Card de Arquivos ParaView & Pós-Processamento
+    const artCard = $("artifacts-card");
+    const artList = $("artifacts-list");
+    const artDirLbl = $("artifacts-dir-label");
+    const artifacts = Array.isArray(m.artifacts) ? m.artifacts : [];
+    if (artCard && artList) {
+      if (artifacts.length > 0) {
+        artCard.classList.remove("hidden");
+        if (artDirLbl) artDirLbl.textContent = m.result_dir || "";
+        const grpLabel = { paraview: "ParaView", csv: "CSV", json: "JSON", npz: "NPZ", other: "Arq" };
+        artList.innerHTML = artifacts
+          .map((a) => {
+            const grp = String(a.group || "other");
+            const szKb = Math.max(1, Math.round((Number(a.size_bytes) || 0) / 1024));
+            return (
+              `<a class="artifact-chip" href="${escapeHtmlText(a.download_url)}" download="${escapeHtmlText(a.filename)}" title="${escapeHtmlText(a.path || a.rel_path || a.filename)}">` +
+              `<span class="artifact-group-tag grp-${escapeHtmlText(grp)}">${escapeHtmlText(grpLabel[grp] || grp)}</span>` +
+              `<span>⬇ ${escapeHtmlText(a.filename)}</span>` +
+              `<span class="artifact-size">${szKb} KB</span>` +
+              `</a>`
+            );
+          })
+          .join("");
+      } else {
+        artCard.classList.add("hidden");
+        artList.innerHTML = "";
+      }
+    }
+
+    // Card de Acoplamento Neutrônica <-> TH (quando presente)
+    const coupCard = $("coupling-data-card");
+    const coupSum = $("coupling-data-summary");
+    const coupTbl = $("coupling-history-table");
+    const coupBadge = $("coupling-badge");
+    const coup = data.coupling;
+    if (coupCard && coupSum && coupTbl) {
+      if (coup) {
+        coupCard.classList.remove("hidden");
+        if (coupBadge) {
+          coupBadge.textContent = `${coup.openmc_backend || coup.source || "coupled"} · ${coup.converged ? "Convergido" : "Parcial"}`;
+        }
+        const kVal = Number(coup.k_eff);
+        const kPcm = Number(coup.k_eff_std) * 1e5;
+        const cRows = [
+          ["k_eff", Number.isFinite(kVal) ? `${kVal.toFixed(5)}${Number.isFinite(kPcm) ? ` ± ${kPcm.toFixed(1)} pcm` : ""}` : "—"],
+          ["Iterações Acopladas", `${coup.iterations ?? (coup.history ? coup.history.length : 0)}`],
+          ["Backend / Fluido", `${coup.openmc_backend || "—"} / ${coup.fluid_source || "—"}`],
+          ["Doppler", `${coup.doppler_formula || "—"}`],
+          ["Razão P(4%)/P(2%)", coup.power_ratio_4pct_to_2pct != null ? Number(coup.power_ratio_4pct_to_2pct).toFixed(3) : "—"],
+          ["z_pico (4%)", coup.z_peak_4pct_global_m != null ? `${Number(coup.z_peak_4pct_global_m).toFixed(3)} m` : "—"],
+          ["T_fuel,eff (4% / 2%)", (coup.t_fuel_eff_4pct_avg_k != null && coup.t_fuel_eff_2pct_avg_k != null) ? `${Number(coup.t_fuel_eff_4pct_avg_k).toFixed(1)} / ${Number(coup.t_fuel_eff_2pct_avg_k).toFixed(1)} K` : "—"],
+          ["T_out faixa", (coup.t_outlet_min_k != null && coup.t_outlet_max_k != null) ? `${Number(coup.t_outlet_min_k).toFixed(2)} – ${Number(coup.t_outlet_max_k).toFixed(2)} K` : "—"],
+        ];
+        coupSum.innerHTML = cRows
+          .map(([k, v]) => `<div class="kv-row"><span>${escapeHtmlText(k)}</span><strong>${escapeHtmlText(String(v))}</strong></div>`)
+          .join("");
+        const hist = Array.isArray(coup.history) ? coup.history : [];
+        if (hist.length > 0) {
+          const fmtNum = (val, fn) => (val === null || val === undefined || !Number.isFinite(Number(val)) ? "—" : fn(Number(val)));
+          const hdr = "<thead><tr><th>Iter</th><th>k_eff</th><th>Δk [pcm]</th><th>RMS(S)</th><th>RMS(U)</th><th>RMS(Tf) [K]</th><th>RMS(Tc) [K]</th><th>ω</th><th>Δm</th><th>ΔE</th></tr></thead>";
+          const body = hist
+            .map(
+              (r) =>
+                `<tr>` +
+                `<td>${escapeHtmlText(String(r.iteration ?? "—"))}</td>` +
+                `<td>${fmtNum(r.k_eff, (v) => v.toFixed(5))}</td>` +
+                `<td>${fmtNum(r.delta_keff_pcm, (v) => v.toFixed(2))}</td>` +
+                `<td>${fmtNum(r.rms_s ?? r.residual, (v) => v.toExponential(2))}</td>` +
+                `<td>${fmtNum(r.rms_u, (v) => v.toExponential(2))}</td>` +
+                `<td>${fmtNum(r.rms_t_fuel_k, (v) => v.toFixed(3))}</td>` +
+                `<td>${fmtNum(r.rms_t_cool_k, (v) => v.toFixed(3))}</td>` +
+                `<td>${fmtNum(r.omega, (v) => v.toFixed(2))}</td>` +
+                `<td>${fmtNum(r.mass_balance_error, (v) => v.toExponential(1))}</td>` +
+                `<td>${fmtNum(r.energy_balance_error, (v) => v.toExponential(1))}</td>` +
+                `</tr>`
+            )
+            .join("");
+          coupTbl.innerHTML = `${hdr}<tbody>${body}</tbody>`;
+        } else {
+          coupTbl.innerHTML = "";
+        }
+      } else {
+        coupCard.classList.add("hidden");
+        coupSum.innerHTML = "";
+        coupTbl.innerHTML = "";
+      }
     }
   }
 
@@ -6092,7 +6256,7 @@
           const kp = r.kpis_preview || {};
           row.innerHTML = `
             <div class="welcome-item-main">
-              <div class="welcome-item-title">${escapeHtmlText(r.dir_name || r.case_stem)}</div>
+              <div class="welcome-item-title">${escapeHtmlText(r.rel_dir || r.dir_name || r.case_stem)}</div>
               <div class="welcome-item-sub">${escapeHtmlText(r.mode)} · ${r.n_z}×${r.n_ch} · T<sub>out</sub>=${kp.t_out_max_k ?? "—"} K</div>
             </div>
             <div class="welcome-item-btns">
@@ -6359,27 +6523,46 @@
       showError(data.error || "Falha ao carregar resultado.");
       return;
     }
+    if (!data.result) {
+      showError("A pasta selecionada não contém dados de visualização carregáveis.");
+      return;
+    }
     if (data.yaml) {
       appState.yamlText = data.yaml;
       if (yamlEditor) yamlEditor.value = data.yaml;
       updateYamlMetaBadge();
     }
+    const targetMaster =
+      (data.parsed && data.parsed.mode === "core") || (data.result.meta && data.result.meta.mode === "core")
+        ? "core"
+        : "subchannel";
     if (data.parsed && data.parsed.ok) {
       applyFormStateFromParsed(data.parsed);
-      setMasterMode(data.parsed.mode === "core" ? "core" : "subchannel");
     }
     appState.activeResultDir = data.result_dir;
     appState.resultStatus = "loaded";
     appState.isDirty = false;
-    if (data.result) {
-      appState.result = data.result;
-      appState.transientFramesCache = {};
-      appState.transientRecords = (data.result.transient && data.result.transient.records) || [];
-      onSimulationComplete(data.result, { keepConsoleIfActive: false, keepYamlIfActive: false });
-    }
+    appState.result = data.result;
+    appState.resultByMaster[targetMaster] = data.result;
+    appState.transientFramesCache = {};
+    appState.transientRecords = (data.result.transient && data.result.transient.records) || [];
+    setMasterMode(targetMaster);
+    onSimulationComplete(data.result, { keepConsoleIfActive: false, keepYamlIfActive: false });
     $("results-modal").classList.add("hidden");
     updateProjectBarUI();
-    showToast(`Resultado carregado de ${String(resDir).split(/[\\/]/).pop()}.`, "ok");
+    showToast(`Resultado carregado de ${String(data.result_dir || resDir).split(/[\\/]/).pop()}.`, "ok");
+  }
+
+  async function pickAndLoadExternalResult() {
+    const picked = await pickPathWithDialogOrFallback({
+      kind: "select_dir",
+      filter: "dirs",
+      initial_dir: appState.workdir,
+      title: "Abrir Pasta de Resultado (*_RES)",
+    });
+    if (picked && picked.path) {
+      await loadResultFolderIntoGui(picked.path);
+    }
   }
 
   async function applyResultAsIC(sourcePath) {
@@ -6484,11 +6667,19 @@
     }
     for (const r of appState.resultsInWorkdir) {
       const kp = r.kpis_preview || {};
+      const fMap = r.files || {};
+      const fKeys = Object.keys(fMap);
+      const hasVtk = fKeys.some((k) => k.startsWith("vtk_") || String(fMap[k]).endsWith(".vtm") || String(fMap[k]).endsWith(".vtu"));
+      const hasCoup = fKeys.some((k) => k.includes("coupling"));
+      const badges = [
+        hasVtk ? '<span class="mono-badge">VTK</span>' : "",
+        hasCoup ? '<span class="mono-badge">Coupling</span>' : "",
+      ].filter(Boolean).join(" ");
       const row = document.createElement("div");
       row.className = "res-row-card";
       row.innerHTML = `
         <div>
-          <div class="res-row-title">${escapeHtmlText(r.dir_name)}</div>
+          <div class="res-row-title">${escapeHtmlText(r.rel_dir || r.dir_name)} ${badges}</div>
           <div class="res-row-meta">
             Modo: <strong>${escapeHtmlText(r.mode)}</strong>${r.is_transient ? " (transiente)" : ""} ·
             Malha: ${r.n_z}×${r.n_ch} (gaps=${r.n_gap}) ·
@@ -6690,6 +6881,7 @@
     };
     if ($("btn-open-case")) $("btn-open-case").addEventListener("click", doOpen);
     if ($("welcome-open-btn")) $("welcome-open-btn").addEventListener("click", doOpen);
+    if ($("welcome-open-result-btn")) $("welcome-open-result-btn").addEventListener("click", pickAndLoadExternalResult);
     if ($("yaml-open-btn")) $("yaml-open-btn").addEventListener("click", doOpen);
     if ($("btn-browse-examples")) $("btn-browse-examples").addEventListener("click", openExamplesModal);
     if ($("welcome-examples-btn")) $("welcome-examples-btn").addEventListener("click", openExamplesModal);
@@ -6702,6 +6894,9 @@
     if ($("yaml-sync-btn")) $("yaml-sync-btn").addEventListener("click", syncSidebarFromYamlEditor);
     if ($("btn-results-drawer")) $("btn-results-drawer").addEventListener("click", openResultsModal);
     if ($("results-refresh-btn")) $("results-refresh-btn").addEventListener("click", refreshWorkdirResults);
+    if ($("results-open-external-btn")) {
+      $("results-open-external-btn").addEventListener("click", pickAndLoadExternalResult);
+    }
     if ($("results-pick-external-btn")) {
       $("results-pick-external-btn").addEventListener("click", async () => {
         const picked = await pickPathWithDialogOrFallback({ kind: "select_dir", filter: "dirs", initial_dir: appState.workdir, title: "Selecionar Pasta *_RES" });
