@@ -27,8 +27,12 @@ validation/psbt/cache/
 validation/psbt/results/local_run/
 *.vtu
 *.vtk
+*.vtm
+*.pvd
 *.h5
 *.hdf5
+*_RES/
+*_coupled_run/
 
 # IDEs e Sistema Operacional
 .vscode/

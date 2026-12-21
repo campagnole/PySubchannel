@@ -6,11 +6,32 @@ Todas as mudanças relevantes de física, solver numérico, arquitetura e valida
 
 ## [Unreleased] — Próxima Versão (`0.6.0+`)
 
-> **Fronteira de versão:** A versão **`v0.5.3`** migra o fluxo de trabalho (GUI, CLI, exemplos e resultados) para um paradigma clássico baseado em arquivos `.yaml`, pasta de trabalho com subpastas automáticas `<NOME>_RES/`, proteção de arquivos-exemplo (`case.is_example` / `# pysubchannel-example: true`) e reaproveitamento de resultados como condição inicial (estacionário e transiente) com interpolação axial automática — mantendo os kernels 1D originais (`numba_cpu.py` e `core/fuel.py`) e os contratos `CouplableThermalHydraulics` intocados.
+> **Fronteira de versão:** A versão **`v0.5.4`** adiciona o benchmark acoplado 3D OpenMC ↔ PySubchannel **Test Case 2A (5×5 PWR)**, torna as exportações ParaView (`.vtu` + `.vtm` MultiBlock) e CSV/JSON saídas padrão (CLI, GUI e acoplamento) e habilita a abertura e reconstrução automática de qualquer pasta `*_RES/` na Web GUI — mantendo os kernels 1D originais (`numba_cpu.py` e `core/fuel.py`) e os contratos `CouplableThermalHydraulics` intocados.
 > **Regra obrigatória:** Qualquer futuro aprimoramento físico ou numérico deve avançar a versão em `pyproject.toml` e `src/pysubchannel/__init__.py` e executar `validation/psbt/run_psbt_validation.bat` (ou `.sh`) para registrar e comparar a nova linha de base em `validation/psbt/results/v<nova_versao>/`.
 
 ### Aprimoramentos Planejados (`0.6.0+`)
 - **`v0.6.0` (Pós-CHF & Reversão):** curva completa de ebulição pós-CHF, `FluidTable2D` `format_version = 2` (vapor superaquecido $h > h_g$) e *upwind* axial bidirecional ($\dot{m} < 0$).
+
+---
+
+## [0.5.4] — 2026-12-21 *(Acoplamento OpenMC Test Case 2A, ParaView Padrão & Carregamento de Resultados na GUI)*
+
+### Adicionado
+- **Acoplamento Serial OpenMC ↔ PySubchannel — Test Case 2A (`docs/PHYSICS_SPEC.md` §12.8):**
+  - Helpers pino-a-pino em `src/pysubchannel/coupling/openmc_adapter.py`: `PinCellFeedback`, `HierarchicalConvergenceReport`, `pysc_pin_to_openmc_lattice_rc`, `compute_pin_effective_fuel_temperature` (Arnold & Dannels), `extract_pin_cell_feedback`, `map_pin_power_w_to_session`, `evaluate_hierarchical_convergence` e `build_constant_property_fluid_table`.
+  - Input declarativo [`examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml`](examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml) (aliases `test_case_2a` / `test_case_2a_5x5` em `io/examples_catalog.py`) e runner [`examples/multiphysics_coupling/run_test_case_2a_openmc.py`](examples/multiphysics_coupling/run_test_case_2a_openmc.py) com backends `auto|docker|native|surrogate`, fluido `iapws|constant`, `export_vtk=True` por padrão e pacote `test_case_2a_RES/` autossuficiente (ParaView `.vtm`/`.vtu` enriquecidos, `test_case_2a_axial_profiles.csv`, `test_case_2a_pins_3d.csv`, `test_case_2a_subchannels_3d.csv`, `test_case_2a_outlet.csv`, `test_case_2a_axial_hot.csv`, `coupling_history.csv`, `coupling_summary.json`, `coupled_fields_3d.npz` e `gui_result.json`).
+- **ParaView & Pós-Processamento Padrão (`src/pysubchannel/io/`):**
+  - `vtk_export.py`: suporte a `extra_cell_data` / `extra_rod_data` e nova função `export_multiblock_vtm(...)` (exportada em `pysubchannel.io`).
+  - `input_file.py` / `schema.py` / `cli.py` / `yaml_bridge.py` / `examples/**/*.yaml`: defaults de `outputs.summary_json`, `outputs.outlet_csv`, `outputs.axial_csv` e `outputs.vtk` alterados para `true` (opt-out via `vtk: false` ou `--no-vtk`).
+  - `runner.py`: helper reutilizável `export_standard_outputs(...)` gravando malhas em `vtk/` e guarda em `run_simulation_input(...)` evitando escrita em `Path.cwd()` em execuções puramente em memória.
+- **Carregamento Completo de `*_RES/` na Web GUI (`src/pysubchannel/gui/`):**
+  - `result_store.py` (`list_result_dirs(..., max_depth=1)`) e `workspace.py` (`max_depth=2`) para detectar automaticamente resultados em subpastas do `workdir`.
+  - `service.py`: reconstrução automática de `gui_result.json` a partir de `checkpoint.npz` + `input_snapshot.yaml` quando ausente, resolução automática de pasta pai contendo um único `*_RES`, `build_gui_result_from_built_session(...)`, coleta de artefatos (`meta.artifacts`) e metadados de acoplamento (`coupling`), e `export_last_vtk()` funcional também sobre resultados carregados.
+  - `server.py`: suporte a download seguro de artefatos do resultado carregado (inclusive fora do `workdir`, mantendo bloqueio contra *path traversal* `403`) e MIME types para `.vtm`/`.npz`.
+  - `static/index.html`, `static/app.js`, `static/styles.css`: botões **Abrir Resultado (`*_RES`)...**, links ParaView automáticos na barra superior, cards **Arquivos ParaView & Pós-Processamento** e **Acoplamento Neutrônica ↔ Termohidráulica** na aba **Dados & Tabela** e preenchimento automático dos gráficos de acoplamento.
+
+### Alterado
+- `.gitignore`: adicionados `*_RES/`, `*_coupled_run/`, `*.vtm` e `*.pvd` para manter saídas locais fora do controle de versão.
 
 ---
 

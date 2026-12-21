@@ -794,7 +794,7 @@ def create_new_case_yaml(kind: str = "bundle") -> str:
     """Gera YAML limpo e pronto para edição (sem `is_example: true`)."""
     k = (kind or "bundle").strip().lower()
     if k == "core":
-        return """# PySubchannel v0.5.3 — Novo Caso: Mini-Núcleo 3×3 PWR
+        return """# PySubchannel v0.5.4 — Novo Caso: Mini-Núcleo 3×3 PWR
 case:
   name: novo_nucleo_3x3
   description: "Mini-núcleo 3×3 editável"
@@ -870,7 +870,7 @@ outputs:
   vtk: true
 """
     if k == "transient":
-        return """# PySubchannel v0.5.3 — Novo Caso: Transiente em Feixe PWR 3×3
+        return """# PySubchannel v0.5.4 — Novo Caso: Transiente em Feixe PWR 3×3
 case:
   name: novo_transiente_pwr3x3
   description: "Simulação transiente editável (LOFA / rampa / SCRAM)"
@@ -942,7 +942,7 @@ outputs:
   vtk_pvd: false
 """
     if k == "psbt":
-        return """# PySubchannel v0.5.3 — Novo Caso: Benchmark OECD/NEA PSBT (B5)
+        return """# PySubchannel v0.5.4 — Novo Caso: Benchmark OECD/NEA PSBT (B5)
 case:
   name: novo_psbt_b5
   description: "Benchmark OECD/NEA PSBT feixe 5×5 B5"
@@ -983,7 +983,7 @@ outputs:
   axial_csv: true
   vtk: true
 """
-    return """# PySubchannel v0.5.3 — Novo Caso: Feixe PWR 3×3
+    return """# PySubchannel v0.5.4 — Novo Caso: Feixe PWR 3×3
 case:
   name: novo_feixe_pwr3x3
   description: "Feixe PWR 3×3 editável"
