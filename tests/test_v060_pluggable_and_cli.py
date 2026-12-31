@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
-import tomllib
 from numba import njit
 
 import pysubchannel
@@ -493,8 +493,10 @@ outputs:
 
 def test_public_oss_hygiene_v060() -> None:
     """Verify single-source-of-truth v0.6.0, purged legacy artifacts, and zero hardcoded local paths."""
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "0.6.0"
+    pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    m_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', pyproject_text)
+    assert m_ver is not None, "Could not find project version in pyproject.toml"
+    assert m_ver.group(1) == "0.6.0"
     assert pysubchannel.__version__ == "0.6.0"
 
     # Purged legacy & publication artifacts must not exist
