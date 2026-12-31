@@ -10,7 +10,7 @@ from pysubchannel.core.state import FluidTable2D
 
 @njit(cache=True)
 def interp_1d(table: np.ndarray, p: float, p_min: float, dp: float) -> float:
-    """Interpolação linear O(1) para curvas de saturação 1D em função de P."""
+    """O(1) linear interpolation for 1D saturation curves as a function of P."""
     n = table.shape[0]
     fp = (p - p_min) / dp
     ip = int(np.floor(fp))
@@ -29,7 +29,7 @@ def interp_bilinear(
     h_min: float,
     dh: float,
 ) -> float:
-    """Interpolação bilinear O(1) com clamping seguro dentro da tabela termodinâmica."""
+    """O(1) bilinear interpolation with safe clamping inside the thermodynamic table."""
     n_p, n_h = table.shape
     fp = (p - p_min) / dp
     fh = (h - h_min) / dh
@@ -56,17 +56,17 @@ def save_fluid_table(
     *,
     compressed: bool = False,
 ) -> Path:
-    """Salva uma `FluidTable2D` em arquivo binário `.npz`."""
+    """Save a `FluidTable2D` to a binary `.npz` file."""
     return table.save_npz(path, compressed=compressed)
 
 
 def load_fluid_table(path: str | Path) -> FluidTable2D:
-    """Carrega uma `FluidTable2D` a partir de arquivo binário `.npz`."""
+    """Load a `FluidTable2D` from a binary `.npz` file."""
     return FluidTable2D.load_npz(path)
 
 
 def enthalpy_from_pt(fluid: FluidTable2D, pressure_pa: float, temp_k: float) -> float:
-    """Inverte T(P, h) na `FluidTable2D` para obter a entalpia de líquido `h` [J/kg]."""
+    """Invert T(P, h) on `FluidTable2D` to obtain the liquid enthalpy `h` [J/kg]."""
     n_p, n_h = fluid.temp.shape
     h_grid = fluid.h_min + np.arange(n_h, dtype=np.float64) * fluid.dh
     fp = (pressure_pa - fluid.p_min) / fluid.dp
@@ -76,7 +76,7 @@ def enthalpy_from_pt(fluid: FluidTable2D, pressure_pa: float, temp_k: float) -> 
     t_row = (1.0 - tp) * fluid.temp[ip, :] + tp * fluid.temp[ip + 1, :]
     h_f = (1.0 - tp) * float(fluid.h_f[ip]) + tp * float(fluid.h_f[ip + 1])
 
-    # Restringe a inversão ao ramo estritamente sub-resfriado/monotônico (h <= h_f)
+    # Restrict inversion to the strictly subcooled/monotonic branch (h <= h_f)
     valid = h_grid <= h_f + 1.0e-6
     t_sub = t_row[valid]
     h_sub = h_grid[valid]
@@ -85,6 +85,17 @@ def enthalpy_from_pt(fluid: FluidTable2D, pressure_pa: float, temp_k: float) -> 
         h_sub = h_grid
 
     return float(np.interp(temp_k, t_sub, h_sub))
+
+
+COOLANT_COOLPROP_SPECS: dict[str, tuple[str, bool]] = {
+    "light_water": ("IF97::Water", False),
+    "heavy_water": ("HEOS::HeavyWater", False),
+    "helium": ("HEOS::Helium", True),
+    "co2": ("HEOS::CarbonDioxide", True),
+    "nitrogen": ("HEOS::Nitrogen", True),
+    "air": ("HEOS::Air", True),
+    "ammonia": ("HEOS::Ammonia", True),
+}
 
 
 def build_or_load_iapws_table(
@@ -97,8 +108,9 @@ def build_or_load_iapws_table(
     h_max: float = 2.70e6,
     n_h: int = 166,
     force_rebuild: bool = False,
+    coolant: str = "light_water",
 ) -> FluidTable2D:
-    """Carrega tabela IAPWS-IF97 em cache `.npz` (sem CoolProp) ou constrói e persiste uma vez."""
+    """Load a cached CoolProp `.npz` table (without CoolProp) or build and persist it once."""
     path = Path(cache_path)
     if path.suffix.lower() != ".npz":
         path = path.with_suffix(".npz")
@@ -112,6 +124,7 @@ def build_or_load_iapws_table(
         h_min=h_min,
         h_max=h_max,
         n_h=n_h,
+        coolant=coolant,
     )
     table.save_npz(path)
     return table
@@ -124,15 +137,23 @@ def build_iapws_table(
     h_min: float = 1.05e6,
     h_max: float = 2.70e6,
     n_h: int = 166,
+    coolant: str = "light_water",
 ) -> FluidTable2D:
-    """Gera tabela 2D (P, h) + curvas 1D de saturação via CoolProp (IAPWS-IF97)."""
+    """Generate a 2D (P, h) table + 1D saturation curves via CoolProp (`IF97::Water`, `HEOS::HeavyWater`, or single-phase fluid)."""
     try:
         from CoolProp.CoolProp import PropsSI
     except ImportError as exc:
         raise ImportError(
-            "CoolProp não encontrado. Instale com `pip install CoolProp` ou use "
-            "`build_analytic_pwr_table()` para testes didáticos."
+            "CoolProp not found. Install it with `pip install CoolProp` or use "
+            "`build_analytic_pwr_table()` for didactic tests."
         ) from exc
+
+    coolant_key = coolant.strip().lower()
+    if coolant_key not in COOLANT_COOLPROP_SPECS:
+        raise ValueError(
+            f"Unsupported CoolProp coolant '{coolant}'. Supported: {sorted(COOLANT_COOLPROP_SPECS)}."
+        )
+    fluid_backend, single_phase_only = COOLANT_COOLPROP_SPECS[coolant_key]
 
     p_grid = np.linspace(p_min, p_max, n_p, dtype=np.float64)
     h_grid = np.linspace(h_min, h_max, n_h, dtype=np.float64)
@@ -153,32 +174,49 @@ def build_iapws_table(
     sigma = np.empty(n_p, dtype=np.float64)
 
     for ip, p in enumerate(p_grid):
-        t_sat[ip] = PropsSI("T", "P", p, "Q", 0.0, "IF97::Water")
-        h_f[ip] = PropsSI("H", "P", p, "Q", 0.0, "IF97::Water")
-        h_g[ip] = PropsSI("H", "P", p, "Q", 1.0, "IF97::Water")
-        rho_f[ip] = PropsSI("D", "P", p, "Q", 0.0, "IF97::Water")
-        rho_g[ip] = PropsSI("D", "P", p, "Q", 1.0, "IF97::Water")
-        mu_f[ip] = PropsSI("V", "P", p, "Q", 0.0, "IF97::Water")
-        mu_g[ip] = PropsSI("V", "P", p, "Q", 1.0, "IF97::Water")
-        sigma[ip] = PropsSI("I", "P", p, "Q", 0.0, "IF97::Water")
+        if single_phase_only:
+            for ih, h in enumerate(h_grid):
+                rho[ip, ih] = PropsSI("D", "P", p, "H", h, fluid_backend)
+                temp[ip, ih] = PropsSI("T", "P", p, "H", h, fluid_backend)
+                mu[ip, ih] = PropsSI("V", "P", p, "H", h, fluid_backend)
+                k[ip, ih] = PropsSI("L", "P", p, "H", h, fluid_backend)
+                cp[ip, ih] = PropsSI("C", "P", p, "H", h, fluid_backend)
+            # Single-phase sentinel saturation bounds strictly above the enthalpy/temperature grid
+            t_sat[ip] = float(np.max(temp[ip, :])) + 1000.0
+            h_f[ip] = float(h_max) + 1.0e6
+            h_g[ip] = float(h_max) + 2.0e6
+            rho_f[ip] = float(np.min(rho[ip, :]))
+            rho_g[ip] = max(0.1 * rho_f[ip], 1.0e-3)
+            mu_f[ip] = float(np.min(mu[ip, :]))
+            mu_g[ip] = mu_f[ip]
+            sigma[ip] = 1.0e-2
+        else:
+            t_sat[ip] = PropsSI("T", "P", p, "Q", 0.0, fluid_backend)
+            h_f[ip] = PropsSI("H", "P", p, "Q", 0.0, fluid_backend)
+            h_g[ip] = PropsSI("H", "P", p, "Q", 1.0, fluid_backend)
+            rho_f[ip] = PropsSI("D", "P", p, "Q", 0.0, fluid_backend)
+            rho_g[ip] = PropsSI("D", "P", p, "Q", 1.0, fluid_backend)
+            mu_f[ip] = PropsSI("V", "P", p, "Q", 0.0, fluid_backend)
+            mu_g[ip] = PropsSI("V", "P", p, "Q", 1.0, fluid_backend)
+            sigma[ip] = PropsSI("I", "P", p, "Q", 0.0, fluid_backend)
 
-        # Propriedades de líquido saturado para clamping suave na tabela 2D quando h >= h_f
-        k_f = PropsSI("L", "P", p, "Q", 0.0, "IF97::Water")
-        cp_f = PropsSI("C", "P", p, "Q", 0.0, "IF97::Water")
+            # Saturated liquid properties for smooth clamping in the 2D table when h >= h_f
+            k_f = PropsSI("L", "P", p, "Q", 0.0, fluid_backend)
+            cp_f = PropsSI("C", "P", p, "Q", 0.0, fluid_backend)
 
-        for ih, h in enumerate(h_grid):
-            if h < h_f[ip] - 500.0:
-                rho[ip, ih] = PropsSI("D", "P", p, "H", h, "IF97::Water")
-                temp[ip, ih] = PropsSI("T", "P", p, "H", h, "IF97::Water")
-                mu[ip, ih] = PropsSI("V", "P", p, "H", h, "IF97::Water")
-                k[ip, ih] = PropsSI("L", "P", p, "H", h, "IF97::Water")
-                cp[ip, ih] = PropsSI("C", "P", p, "H", h, "IF97::Water")
-            else:
-                rho[ip, ih] = rho_f[ip]
-                temp[ip, ih] = t_sat[ip]
-                mu[ip, ih] = mu_f[ip]
-                k[ip, ih] = k_f
-                cp[ip, ih] = cp_f
+            for ih, h in enumerate(h_grid):
+                if h < h_f[ip] - 500.0:
+                    rho[ip, ih] = PropsSI("D", "P", p, "H", h, fluid_backend)
+                    temp[ip, ih] = PropsSI("T", "P", p, "H", h, fluid_backend)
+                    mu[ip, ih] = PropsSI("V", "P", p, "H", h, fluid_backend)
+                    k[ip, ih] = PropsSI("L", "P", p, "H", h, fluid_backend)
+                    cp[ip, ih] = PropsSI("C", "P", p, "H", h, fluid_backend)
+                else:
+                    rho[ip, ih] = rho_f[ip]
+                    temp[ip, ih] = t_sat[ip]
+                    mu[ip, ih] = mu_f[ip]
+                    k[ip, ih] = k_f
+                    cp[ip, ih] = cp_f
 
     return FluidTable2D(
         p_min=p_min,
@@ -212,22 +250,22 @@ def build_analytic_pwr_table(
     n_h: int = 132,
     constant_properties: bool = False,
 ) -> FluidTable2D:
-    """Tabela sintética suave calibrada em água PWR (~14-17 MPa) incluindo curvas de saturação.
+    """Smooth synthetic table calibrated for PWR water (~14-17 MPa) including saturation curves.
 
-    Se `constant_properties=True`, produz fluido incompressível de propriedades fixas
-    para validação exata contra soluções analíticas 1D.
+    If `constant_properties=True`, produces an incompressible fluid with fixed properties
+    for exact validation against 1D analytical solutions.
     """
     p_grid = np.linspace(p_min, p_max, n_p, dtype=np.float64)
     h_grid = np.linspace(h_min, h_max, n_h, dtype=np.float64)
     P, H = np.meshgrid(p_grid, h_grid, indexing="ij")
 
-    # Ponto de referência PWR típico: P_ref = 15.5 MPa
+    # Typical PWR reference point: P_ref = 15.5 MPa
     p_ref = 15.5e6
     h_ref = 1.38e6
     t_ref = 580.0
     cp_ref = 5600.0
 
-    # Curvas de saturação 1D calibradas na faixa 12-17.5 MPa em torno de 15.5 MPa
+    # 1D saturation curves calibrated over 12-17.5 MPa around 15.5 MPa
     dp_mpa = (p_grid - p_ref) * 1.0e-6
     t_sat = 617.95 + 5.15 * dp_mpa - 0.12 * (dp_mpa ** 2)
     h_f = 1.630e6 + 0.047e6 * dp_mpa + 0.002e6 * (dp_mpa ** 2)
@@ -246,7 +284,7 @@ def build_analytic_pwr_table(
         cp = np.full_like(P, cp_ref)
     else:
         dp_rel = P - p_ref
-        # Clampa propriedades líquidas em h_f(P) para evitar temperaturas > T_sat na tabela 2D
+        # Clamp liquid properties at h_f(P) to avoid temperatures > T_sat in the 2D table
         h_eff = np.minimum(H, h_f[:, None])
         dh_eff = h_eff - h_ref
         temp = np.minimum(t_ref + dh_eff / cp_ref, t_sat[:, None])

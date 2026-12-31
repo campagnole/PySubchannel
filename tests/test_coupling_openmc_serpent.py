@@ -11,7 +11,8 @@ from pysubchannel.core.builders import PWRAssembly
 from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.properties import build_analytic_pwr_table, enthalpy_from_pt
 from pysubchannel.coupling.base import CouplingDependencyError
-from pysubchannel.coupling.openmc_adapter import (
+from pysubchannel.coupling.common.relaxation import RelaxationConfig
+from pysubchannel.coupling.openmc import (
     EV_TO_JOULE,
     OpenMCCoupler,
     OpenMCCouplingConfig,
@@ -21,8 +22,7 @@ from pysubchannel.coupling.openmc_adapter import (
     SurrogateNeutronicsDriver,
     normalize_heating_to_power_w,
 )
-from pysubchannel.coupling.relaxation import RelaxationConfig
-from pysubchannel.coupling.serpent_adapter import (
+from pysubchannel.coupling.serpent import (
     SerpentIFCDriver,
     read_serpent_ifc_power,
     read_serpent_keff,
@@ -66,7 +66,7 @@ def test_heating_unit_conversion_and_power_normalization() -> None:
 
 @pytest.mark.parametrize("scheme", ["picard", "robbins_monro", "aitken"])
 def test_openmc_coupler_convergence_and_real_doppler_feedback(scheme: str) -> None:
-    """Testa convergência Picard/Robbins-Monro/Aitken e feedback Doppler real com fuel_spec."""
+    """Test Picard/Robbins-Monro/Aitken convergence and real Doppler feedback with fuel_spec."""
     sess = _make_bundle(n_z=8, with_fuel=True)
     tot_p = 4.0 * 22.0e3 * 2.4
     drv = SurrogateNeutronicsDriver(
@@ -93,14 +93,14 @@ def test_openmc_coupler_convergence_and_real_doppler_feedback(scheme: str) -> No
     assert res.power_conservation_err < 1.0e-12
     assert res.mass_conservation_err < 1.0e-12
     assert res.energy_conservation_err < 1.0e-11
-    # Catch B: com fuel_spec, solver 1D de vareta deve rodar e gerar Doppler real (> t_cool + 50 K)
+    # Catch B: with fuel_spec, the 1D rod solver must run and produce real Doppler (> t_cool + 50 K)
     assert sess.fuel_state is not None
     fb = sess.get_neutronics_feedback()
     assert float(np.mean(fb["t_fuel"])) > float(np.mean(fb["t_cool"])) + 50.0
 
 
 def test_boiling_causes_downward_axial_power_shift() -> None:
-    """Ebulição no topo reduz densidade e desloca centro de massa axial da potência para baixo."""
+    """Boiling at the top reduces density and shifts the axial power center of mass downward."""
     s_cold = _make_bundle(n_z=10, with_fuel=True, t_in_c=270.0)
     s_hot = _make_bundle(n_z=10, with_fuel=True, t_in_c=320.0)
     tot_p = 4.0 * 30.0e3 * 2.4
@@ -184,7 +184,7 @@ def test_openmc_subprocess_driver_and_dependency_guard(tmp_path: Path) -> None:
 
 
 def test_serpent_ifc_regular_unstructured_and_res_parser(tmp_path: Path) -> None:
-    # Regular mesh tipo 2 (densidade negativa g/cm³ e coordenadas em cm)
+    # Regular mesh type 2 (negative density in g/cm^3 and coordinates in cm)
     ifc2 = tmp_path / "water.ifc"
     write_serpent_ifc_regular_mesh(
         ifc2,
@@ -199,7 +199,7 @@ def test_serpent_ifc_regular_unstructured_and_res_parser(tmp_path: Path) -> None
     assert "-0.72000000" in txt2[4]
     assert "100.000000" in txt2[3]
 
-    # Não estruturado tipo 7 (célula-a-célula 1:1)
+    # Unstructured type 7 (1:1 cell-by-cell)
     ifc7 = tmp_path / "fuel.ifc"
     pts = np.array([[0.01, 0.02, 0.25], [0.01, 0.02, 0.75]])
     write_serpent_ifc_unstructured_cells(

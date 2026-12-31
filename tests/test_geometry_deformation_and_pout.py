@@ -16,7 +16,7 @@ from pysubchannel.session import SessionCheckpoint, SubchannelSession
 
 
 def test_uniform_2d_deformation_matches_1d_kernel_exactly() -> None:
-    """Malha 2D uniforme deve reproduzir o solver 1D original (< 1e-13)."""
+    """Uniform 2D mesh must reproduce the original 1D solver (< 1e-13)."""
     fluid = build_analytic_pwr_table()
     cfg = SolverConfig(max_outer_iter=150, tol_pressure=1.0e-8, tol_enthalpy=1.0e-8, two_phase=False)
 
@@ -54,7 +54,7 @@ def test_uniform_2d_deformation_matches_1d_kernel_exactly() -> None:
 
 
 def test_analytical_1d_venturi_bernoulli_and_conservation() -> None:
-    """Contração–expansão 1D sem atrito/gravidade deve seguir Bernoulli e conservar massa/energia."""
+    """Frictionless/zero-gravity 1D contraction-expansion follows Bernoulli and conserves mass/energy."""
     n_z = 9
     height = 1.8
     z_nodes = np.linspace(0.0, height, n_z + 1)
@@ -90,7 +90,7 @@ def test_analytical_1d_venturi_bernoulli_and_conservation() -> None:
     )
     sess = SubchannelSession(geom, fluid, config=cfg)
 
-    # Garganta suave no centro (n = 4): área cai para 60%
+    # Smooth throat at center (n = 4): area drops to 60%
     a_z = np.full((n_z, 1), a0, dtype=np.float64)
     a_z[3, 0] = 0.8 * a0
     a_z[4, 0] = 0.6 * a0
@@ -109,8 +109,8 @@ def test_analytical_1d_venturi_bernoulli_and_conservation() -> None:
     assert metrics["mass_balance_error"] < 1.0e-12
     assert metrics["energy_balance_error"] < 1.0e-11
 
-    # Na malha deslocada (staggered), a queda de pressão por aceleração até a garganta (n=4)
-    # aparece no nó P[5], seguida por recuperação real de pressão na expansão (n=5..6)!
+    # On the staggered mesh, the acceleration pressure drop into the throat (n=4)
+    # appears at node P[5], followed by real pressure recovery in the expansion (n=5..6)!
     p = sess.state.pressure[:, 0]
     rho = float(np.mean(sess.state.density[1:, 0]))
     u0 = m_in[0] / (rho * a0)
@@ -118,21 +118,21 @@ def test_analytical_1d_venturi_bernoulli_and_conservation() -> None:
     dp_bernoulli = 0.5 * rho * (u_t * u_t - u0 * u0)
     dp_fric_cell = float(p[0] - p[1])
     assert p[5] < p[0]
-    assert p[5] < p[6] < p[7]  # recuperação real de pressão na seção divergente
-    # Queda de pressão através da contração (deduzindo atrito uniforme equivalente) vs. Bernoulli
+    assert p[5] < p[6] < p[7]  # real pressure recovery in the diverging section
+    # Pressure drop across the contraction (subtracting equivalent uniform friction) vs. Bernoulli
     dp_accel_num = float((p[0] - p[5]) - 5.0 * dp_fric_cell)
     assert math.isclose(dp_accel_num, dp_bernoulli, rel_tol=0.4)
-    # Recuperação na expansão (somando o atrito das 2 células divergentes)
+    # Recovery in the expansion (adding friction of the 2 diverging cells)
     dp_recov_num = float((p[7] - p[5]) + 2.0 * dp_fric_cell)
     assert dp_recov_num > 0.6 * dp_bernoulli
 
 
 def test_apply_rod_radius_deformation_conservation_symmetry_and_guards() -> None:
-    """Deformação radial de varetas conserva área sólida+fluida, simetria 2x2 e rejeita contato."""
+    """Radial rod deformation conserves solid+fluid area, 2x2 symmetry, and rejects contact."""
     fluid = build_analytic_pwr_table()
     cfg = SolverConfig(max_outer_iter=150, tol_pressure=1.0e-7, tol_enthalpy=1.0e-7, two_phase=False)
 
-    # 1. PWRAssembly 2x2 simétrico
+    # 1. Symmetric 2x2 PWRAssembly
     assy = PWRAssembly(
         n_rods=2,
         pitch=12.6e-3,
@@ -151,7 +151,7 @@ def test_apply_rod_radius_deformation_conservation_symmetry_and_guards() -> None
     dr = np.broadcast_to(dr_ax[:, None], (assy.n_z, n_rods)).copy()
     sess.apply_rod_radius_deformation(dr)
 
-    # Conservação exata de área sólida + fluida em cada nível axial (< 1e-15)
+    # Exact conservation of solid + fluid area at every axial level (< 1e-15)
     for n in range(assy.n_z):
         a_fluid_n = float(np.sum(sess.geom.area_z[n, :]))
         r_new = r_base + dr_ax[n]
@@ -169,18 +169,18 @@ def test_apply_rod_radius_deformation_conservation_symmetry_and_guards() -> None
     assert metrics["mass_balance_error"] < 1.0e-12
     assert metrics["energy_balance_error"] < 1.0e-11
 
-    # Simetria 2x2 nos 4 subcanais de canto (0, 2, 6, 8) sob deformação e potência uniformes
+    # 2x2 symmetry in the 4 corner subchannels (0, 2, 6, 8) under uniform deformation and power
     corners = [0, 2, 6, 8]
     h_out_c = sess.state.enthalpy[-1, corners]
     assert np.max(np.abs(h_out_c - np.mean(h_out_c))) / float(np.mean(h_out_c)) < 1.0e-12
 
-    # Transiente com malha 2D deformada
+    # Transient with deformed 2D mesh
     m_tr = sess.solve(dt=0.2)
     assert m_tr["converged"] == 1.0
     assert m_tr["mass_balance_error"] < 1.0e-12
     assert m_tr["energy_balance_error"] < 1.0e-11
 
-    # Guarda contra contato vareta-vareta (pitch - d_rod = 3.1 mm -> dr > 1.55 mm colapsa gap)
+    # Rod-to-rod contact guard (pitch - d_rod = 3.1 mm -> dr > 1.55 mm collapses gap)
     with pytest.raises(ValueError):
         sess.apply_rod_radius_deformation(np.full((assy.n_z, n_rods), 2.0e-3, dtype=np.float64))
 
@@ -201,12 +201,12 @@ def test_apply_rod_radius_deformation_conservation_symmetry_and_guards() -> None
 
 
 def test_vectorial_pressure_out_and_checkpoint_roundtrip(tmp_path: Path) -> None:
-    """pressure_out vetorial induz fluxo cruzado conservativo e checkpoint preserva 2D/overrides."""
+    """Vectorial pressure_out induces conservative cross-flow and checkpoint preserves 2D/overrides."""
     fluid = build_analytic_pwr_table()
     assy = PWRAssembly(n_rods=2, pitch=12.6e-3, rod_diameter=9.5e-3, height=1.5, n_z=6)
     cfg = SolverConfig(max_outer_iter=200, tol_pressure=1.0e-7, tol_enthalpy=1.0e-7, two_phase=False)
 
-    # Modo mass_flow com pressure_out vetorial
+    # mass_flow mode with vectorial pressure_out
     s_mf = SubchannelSession.from_assembly(assy, fluid, config=cfg)
     n_ch = s_mf.geom.n_ch
     p_vec = 15.5e6 + np.linspace(-8.0e3, 8.0e3, n_ch)
@@ -220,7 +220,7 @@ def test_vectorial_pressure_out_and_checkpoint_roundtrip(tmp_path: Path) -> None
     assert met_mf["energy_balance_error"] < 1.0e-11
     assert np.max(np.abs(s_mf.state.cross_flow)) > 1.0e-4
 
-    # Modo uniform_pressure com pressure_out vetorial
+    # uniform_pressure mode with vectorial pressure_out
     cfg_up = SolverConfig(
         max_outer_iter=400,
         tol_pressure=1.0e-6,
@@ -236,7 +236,7 @@ def test_vectorial_pressure_out_and_checkpoint_roundtrip(tmp_path: Path) -> None
     assert met_up["mass_balance_error"] < 1.0e-12
     assert met_up["energy_balance_error"] < 1.0e-11
 
-    # Round-trip SessionCheckpoint (memória + .npz) preservando deformação 2D e overrides externos
+    # SessionCheckpoint round-trip (memory + .npz) preserving 2D deformation and external overrides
     n_rods = assy.n_rods * assy.n_rods
     dr = np.full((6, n_rods), 25.0e-6, dtype=np.float64)
     q_ext = np.full((6, n_rods), 16.0e3, dtype=np.float64)

@@ -1,12 +1,12 @@
-# PySubchannel v0.5.3 — Núcleo BEAVRS 17x17 (360° Lumped)
+# PySubchannel v0.6.0 — BEAVRS 17x17 Core (360° Lumped)
 
 case:
   is_example: true
   name: core_beavrs_full_lumped
-  description: Núcleo BEAVRS 17x17 — 360° Completo Lumped (193 elem. + Bypass)
+  description: "BEAVRS 17x17 Core — Full 360° Lumped (193 assemblies + Bypass)"
 geometry:
   type: core
-  name: beavrs_17x17_quarter_zooming
+  name: core_beavrs_full_lumped
   core_mask:
   - '....XXXXXXX....'
   - ..XXXXXXXXXXX..
@@ -23,7 +23,7 @@ geometry:
   - .XXXXXXXXXXXXX.
   - ..XXXXXXXXXXX..
   - '....XXXXXXX....'
-  assembly_pitch: 215.036 mm
+  assembly_pitch: 215.0364 mm
   n_z: 16
   symmetry: full
   default_fidelity: lumped_1ch
@@ -31,9 +31,9 @@ geometry:
   include_baffle_wall_friction: true
   assembly:
     n_rods: 17
-    pitch: 12.60 mm
-    rod_diameter: 9.50 mm
-    guide_tube_diameter: 12.24 mm
+    pitch: 12.5984 mm
+    rod_diameter: 9.144 mm
+    guide_tube_diameter: 12.0396 mm
     height: 3.6576 m
     n_z: 12
     boundary_condition: symmetry
@@ -112,10 +112,10 @@ geometry:
           9,9: 1.0
           8,9: 0.5
 operating:
-  pressure_out: 15.5 MPa
-  t_inlet: 292.7 C
+  pressure_out: 15.513 MPa
+  t_inlet: 566.48 K
   total_power: 3411 MW
-  total_mass_flow: 17400 kg/s
+  total_mass_flow: 17185.6 kg/s
   is_full_core_power: true
   is_full_core_flow: true
   radial_profile: beavrs
@@ -124,11 +124,11 @@ fluid:
   source: auto
 fuel:
   enabled: true
-  fuel_material: uo2_95td
+  fuel_material: uo2_beavrs
   clad_material: zircaloy_4
-  r_fuel: 4.095 mm
-  r_clad_inner: 4.180 mm
-  r_clad_outer: 4.750 mm
+  r_fuel: 3.9218 mm
+  r_clad_inner: 4.0005 mm
+  r_clad_outer: 4.5720 mm
   h_gap: 10000 W/(m^2*K)
   n_fuel_rings: 8
   n_clad_rings: 2

@@ -1,8 +1,8 @@
-"""Compilação, execução e exportação de resultados a partir de ``SimulationInput`` (Anel 3).
+"""Compilation, execution, and result export from ``SimulationInput`` (Ring 3).
 
-Conecta o modelo declarativo validado (``input_file.py``) ao núcleo SI do Anel 2
+Connects the validated declarative model (``input_file.py``) to the Ring 2 SI core
 (``PWRAssembly``, ``ReactorCoreBuilder``, ``SubchannelSession``, ``evaluate_performance``)
-e aos exportadores JSON / CSV / VTK 3D (``.vtu``).
+and to the JSON / CSV / 3D VTK (``.vtu``) exporters.
 """
 
 from __future__ import annotations
@@ -44,8 +44,8 @@ from pysubchannel.core.core_map import (
 from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.grids import (
     SpacerGridSpec,
+    build_uniform_grids,
     get_standard_spacer_grid_bank,
-    uniform_mv_grids,
 )
 from pysubchannel.core.kinetics import DecayHeatSpec, KineticsSpec, PointKineticsSpec
 from pysubchannel.core.properties import (
@@ -65,6 +65,7 @@ from pysubchannel.io.input_file import (
     resolve_core_mask_array,
 )
 from pysubchannel.io.result_store import (
+    _sanitize_json,
     resolve_checkpoint_path,
     resolve_result_dir,
     sanitize_case_stem,
@@ -99,7 +100,7 @@ from pysubchannel.session import SubchannelSession
 
 @dataclass(frozen=True)
 class BuiltSimulation:
-    """Artefatos compilados em SI prontos para execução via ``SubchannelSession``."""
+    """Compiled SI artifacts ready for execution via ``SubchannelSession``."""
 
     input: SimulationInput
     session: SubchannelSession
@@ -127,19 +128,9 @@ class BuiltSimulation:
     initial_condition_reset_time: bool = False
 
 
-def _sanitize_json_value(val: Any) -> Any:
-    if isinstance(val, float):
-        return val if math.isfinite(val) else None
-    if isinstance(val, dict):
-        return {k: _sanitize_json_value(v) for k, v in val.items()}
-    if isinstance(val, (list, tuple)):
-        return [_sanitize_json_value(v) for v in val]
-    return val
-
-
 @dataclass(frozen=True)
 class SimulationRunResult:
-    """Resultado completo de uma simulação disparada a partir de arquivo único."""
+    """Complete result of a simulation launched from a single input file."""
 
     input: SimulationInput
     session: SubchannelSession
@@ -154,7 +145,7 @@ class SimulationRunResult:
     transient: TransientRunResult | None = None
 
     def summary_dict(self) -> dict[str, Any]:
-        """Retorna dicionário JSON-serializável com KPIs, margens, conservação e metadados."""
+        """Returns a JSON-serializable dict with KPIs, margins, conservation, and metadata."""
         geom = self.session.geom
         payload: dict[str, Any] = {
             "pysubchannel_version": __version__,
@@ -172,12 +163,12 @@ class SimulationRunResult:
                 "height_m": float(geom.z_nodes[-1] - geom.z_nodes[0]),
                 "fluid_source": self.actual_fluid_source,
             },
-            "performance": _sanitize_json_value(asdict(self.report)),
-            "solver_metrics": {k: _sanitize_json_value(float(v)) for k, v in self.metrics.items()},
+            "performance": _sanitize_json(asdict(self.report)),
+            "solver_metrics": {k: _sanitize_json(float(v)) for k, v in self.metrics.items()},
             "exported_files": {k: str(v) for k, v in self.exported_files.items()},
         }
         if self.transient is not None:
-            payload["transient"] = _sanitize_json_value(self.transient.to_summary_dict())
+            payload["transient"] = _sanitize_json(self.transient.to_summary_dict())
         if self.benchmark_comparison is not None:
             payload["benchmark"] = dict(self.benchmark_comparison)
         if self.assembly_summaries:
@@ -193,26 +184,26 @@ class SimulationRunResult:
         return payload
 
     def format_report(self) -> str:
-        """Formata um resumo técnico legível para exibição em terminal."""
+        """Formats a readable technical summary for terminal display."""
         r = self.report
         geom = self.session.geom
-        conv_str = "SIM" if r.converged else "NÃO"
-        lim_str = "OK (todas respeitadas)" if r.all_constraints_satisfied else "ALERTA (limite violado)"
-        dnbr_str = f"{r.min_dnbr:.3f}" if (math.isfinite(r.min_dnbr) and r.min_dnbr < 1.0e5) else "N/A (sem fluxo crítico)"
+        conv_str = "YES" if r.converged else "NO"
+        lim_str = "OK (all satisfied)" if r.all_constraints_satisfied else "ALERT (limit violated)"
+        dnbr_str = f"{r.min_dnbr:.3f}" if (math.isfinite(r.min_dnbr) and r.min_dnbr < 1.0e5) else "N/A (no critical flux)"
 
         lines = [
             "=" * 76,
-            f"PySubchannel v{__version__} — Resumo da Simulação: {self.input.case.name}",
+            f"PySubchannel v{__version__} — Simulation Summary: {self.input.case.name}",
             "=" * 76,
-            f"  Modo / Fluido  : {self.input.mode} | {self.actual_fluid_source.upper()}",
-            f"  Malha          : {geom.n_ch} subcanais | {geom.n_gap} gaps | {geom.n_z} volumes axiais ({geom.n_z * geom.n_ch:,} incógnitas)",
-            f"  Convergência   : {conv_str} ({r.iterations} iters, {self.wall_time_s:.2f} s) | res_P={r.res_pressure:.2e} | res_H={r.res_enthalpy:.2e}",
-            f"  Conservação    : massa={r.mass_balance_error:.2e} | energia={r.energy_balance_error:.2e}",
-            f"  Potência total : {r.total_power_w * 1e-6:.3f} MW ({r.total_power_w * 1e-3:.2f} kW)",
+            f"  Mode / Fluid   : {self.input.mode} | {self.actual_fluid_source.upper()}",
+            f"  Mesh           : {geom.n_ch} subchannels | {geom.n_gap} gaps | {geom.n_z} axial volumes ({geom.n_z * geom.n_ch:,} unknowns)",
+            f"  Convergence    : {conv_str} ({r.iterations} iters, {self.wall_time_s:.2f} s) | res_P={r.res_pressure:.2e} | res_H={r.res_enthalpy:.2e}",
+            f"  Conservation   : mass={r.mass_balance_error:.2e} | energy={r.energy_balance_error:.2e}",
+            f"  Total power    : {r.total_power_w * 1e-6:.3f} MW ({r.total_power_w * 1e-3:.2f} kW)",
             f"  T_cool,max(out): {r.max_t_coolant_out_k:.2f} K ({r.max_t_coolant_out_k - 273.15:.2f} °C)",
-            f"  Vazio máx. α   : {r.max_void_fraction:.4f} | Vel. máx.: {r.max_velocity_m_s:.3f} m/s",
-            f"  ΔP núcleo      : {r.delta_p_core_pa * 1e-3:.2f} kPa (atrito: {r.delta_p_friction_pa * 1e-3:.2f} kPa) | K_tot={r.k_loss_total_avg:.2f}",
-            f"  DNBR mínimo    : {dnbr_str} | F_ΔH={r.f_delta_h:.3f} | F_Q={r.f_q:.3f}",
+            f"  Max void α     : {r.max_void_fraction:.4f} | Max vel.: {r.max_velocity_m_s:.3f} m/s",
+            f"  Core ΔP        : {r.delta_p_core_pa * 1e-3:.2f} kPa (friction: {r.delta_p_friction_pa * 1e-3:.2f} kPa) | K_tot={r.k_loss_total_avg:.2f}",
+            f"  Min DNBR       : {dnbr_str} | F_ΔH={r.f_delta_h:.3f} | F_Q={r.f_q:.3f}",
         ]
         if self.transient is not None:
             ts = self.transient.to_summary_dict()
@@ -222,27 +213,27 @@ class SimulationRunResult:
                 else "N/A"
             )
             lines.append(
-                f"  Transiente     : {ts['n_steps']} passos [{ts['t_start_s']:.2f}, {ts['t_end_s']:.2f}] s "
-                f"| conv_all={'SIM' if ts['converged_all'] else 'NÃO'} | DNBR_min={d_min_t} "
+                f"  Transient      : {ts['n_steps']} steps [{ts['t_start_s']:.2f}, {ts['t_end_s']:.2f}] s "
+                f"| conv_all={'YES' if ts['converged_all'] else 'NO'} | DNBR_min={d_min_t} "
                 f"| T_clad,max={ts['max_t_clad_overall_k']:.1f} K | T_fuel,max={ts['max_t_fuel_overall_k']:.1f} K"
             )
             lines.append(
-                f"  Cons. Trans.   : massa_max={ts['max_mass_balance_error']:.2e} "
-                f"| energia_max={ts['max_energy_balance_error']:.2e}"
+                f"  Trans. Cons.   : mass_max={ts['max_mass_balance_error']:.2e} "
+                f"| energy_max={ts['max_energy_balance_error']:.2e}"
             )
         if self.session.fuel_state is not None:
             lines.append(
-                f"  Vareta 1D      : T_UO2,cl,max={r.max_t_fuel_centerline_k:.1f} K "
+                f"  1D Fuel Rod    : T_UO2,cl,max={r.max_t_fuel_centerline_k:.1f} K "
                 f"({r.max_t_fuel_centerline_k - 273.15:.1f} °C) | "
                 f"T_clad,max={r.max_t_clad_outer_k:.2f} K ({r.max_t_clad_outer_k - 273.15:.2f} °C)"
             )
-        lines.append(f"  Margens projeto: {lim_str}")
+        lines.append(f"  Design margins : {lim_str}")
 
         if self.assembly_summaries:
             hot = max(self.assembly_summaries, key=lambda s: s.t_out_max_k)
             type_tag = f"{hot.assembly_type} | " if (self.core_model is not None and self.core_model.is_heterogeneous) else ""
             lines.append(
-                f"  Núcleo ({len(self.assembly_summaries)} elem.): quente=({hot.ay},{hot.ax}) [{type_tag}{hot.fidelity}] "
+                f"  Core ({len(self.assembly_summaries)} assy.): hot=({hot.ay},{hot.ax}) [{type_tag}{hot.fidelity}] "
                 f"T_out,max={hot.t_out_max_k:.2f} K | α_max={hot.max_void:.4f} | DNBR={hot.min_dnbr:.3f}"
             )
             if self.core_model is not None and self.core_model.is_heterogeneous:
@@ -250,23 +241,23 @@ class SimulationRunResult:
                 for s in self.assembly_summaries:
                     counts[s.assembly_type] = counts.get(s.assembly_type, 0) + 1
                 dist_str = ", ".join(f"{k}={v}" for k, v in counts.items())
-                lines.append(f"  Tipos no núcleo: {len(counts)} ({dist_str})")
+                lines.append(f"  Core types     : {len(counts)} ({dist_str})")
         if self.benchmark_comparison is not None:
             bc = self.benchmark_comparison
             lines.append(
-                f"  Benchmark PSBT : Run {bc['run_id']} em z={bc['z_meas_m']:.3f} m | "
+                f"  PSBT Benchmark : Run {bc['run_id']} at z={bc['z_meas_m']:.3f} m | "
                 f"α_sim={bc['alpha_sim']:.4f} vs α_exp={bc['alpha_exp']:.4f} "
-                f"(erro={bc['abs_error']:+.4f})"
+                f"(error={bc['abs_error']:+.4f})"
             )
         if self.exported_files:
-            lines.append("  Arquivos gerados:")
+            lines.append("  Generated files:")
             for label, fpath in self.exported_files.items():
                 lines.append(f"    • {label}: {fpath}")
         lines.append("=" * 76)
         return "\n".join(lines)
 
 
-# ==================== CONSTRUTORES DE SUBSISTEMAS ====================
+# ==================== SUBSYSTEM BUILDERS ====================
 
 
 def _resolve_path(raw: str, base_dir: Path | None) -> Path:
@@ -295,7 +286,7 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
             t_hi = max(t_hi, max(t_vals))
     cache_path = _resolve_path(fl.cache_path, sim.base_dir) if fl.cache_path else None
 
-    # Ajusta faixa da tabela automaticamente quando não informada explicitamente
+    # Automatically adjust table range when not explicitly specified
     p_min = fl.p_min if fl.p_min is not None else min(12.0e6, max(1.0e6, 0.70 * p_lo))
     p_max = fl.p_max if fl.p_max is not None else max(17.5e6, min(21.5e6, 1.15 * p_hi))
     if p_min >= p_lo:
@@ -311,7 +302,7 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
             issue = InputIssue(
                 path="fluid.cache_path",
                 received=fl.cache_path,
-                reason=f"Arquivo `.npz` de tabela termodinâmica não encontrado: '{cache_path}'.",
+                reason=f"Thermodynamic table `.npz` file not found: '{cache_path}'.",
                 summary=FLUID_FIELDS["cache_path"].summary,
                 expected_lines=format_field_expectation(FLUID_FIELDS["cache_path"]),
                 example=FLUID_FIELDS["cache_path"].example,
@@ -324,6 +315,7 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
 
     if fl.source in ("iapws", "auto"):
         try:
+            coolant_key = getattr(fl, "coolant", "light_water") or "light_water"
             if cache_path is not None:
                 tbl = build_or_load_iapws_table(
                     cache_path,
@@ -333,6 +325,7 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
                     h_min=h_min,
                     h_max=h_max,
                     n_h=fl.n_h,
+                    coolant=coolant_key,
                 )
             else:
                 tbl = build_iapws_table(
@@ -342,17 +335,18 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
                     h_min=h_min,
                     h_max=h_max,
                     n_h=fl.n_h,
+                    coolant=coolant_key,
                 )
-            return tbl, "iapws"
+            return tbl, ("iapws" if coolant_key == "light_water" else f"coolprop:{coolant_key}")
         except ImportError as exc:
             if fl.source == "iapws":
                 issue = InputIssue(
                     path="fluid.source",
                     received="iapws",
                     reason=(
-                        "CoolProp não está instalado neste ambiente para gerar propriedades IAPWS-IF97. "
-                        "Instale com `pip install -e '.[thermo]'`, forneça um `cache_path` `.npz` "
-                        "ou mude `fluid.source` para `auto` ou `analytic`."
+                        "CoolProp is not installed in this environment to generate IAPWS-IF97 properties. "
+                        "Install with `pip install -e '.[thermo]'`, provide a `cache_path` `.npz`, "
+                        "or set `fluid.source` to `auto` or `analytic`."
                     ),
                     summary=FLUID_FIELDS["source"].summary,
                     expected_lines=format_field_expectation(FLUID_FIELDS["source"]),
@@ -374,6 +368,109 @@ def _build_fluid_table(sim: SimulationInput) -> tuple[FluidTable2D, str]:
     return tbl, "analytic"
 
 
+def _apply_section_grid_overrides(
+    grids: tuple[SpacerGridSpec, ...],
+    sg: SpacerGridsInput,
+    grids_db_path: str | None,
+) -> tuple[SpacerGridSpec, ...]:
+    """Apply section-level template/geometry/mixing overrides from `SpacerGridsInput` onto grids."""
+    if not grids or not sg.has_overrides:
+        return grids
+    vp_key = sg.vane_pattern.strip().lower()
+    out: list[SpacerGridSpec] = []
+    for g in grids:
+        cur = g
+        if sg.template is not None:
+            tpl_ovr: dict[str, object] = {"loss_model": sg.loss_model}
+            if vp_key == "none":
+                tpl_ovr["vane_pattern"] = "none"
+                tpl_ovr["vane_angle_deg"] = 0.0
+                tpl_ovr["eps_vane"] = 0.0
+                tpl_ovr["vane_drag_type"] = "none"
+                tpl_ovr["vanes_per_subchannel"] = 0.0
+                tpl_ovr["vane_force_strength"] = 0.0
+                tpl_ovr["delta_beta_mv"] = 0.0
+                tpl_ovr["grid_type"] = "nmv"
+            else:
+                tpl_ovr["vane_pattern"] = sg.vane_pattern
+            cur = SpacerGridSpec.from_template(
+                sg.template,
+                g.z_center,
+                grids_db_path=grids_db_path,
+                **tpl_ovr,
+            )
+        ovr: dict[str, Any] = {}
+        if sg.grid_type is not None:
+            ovr["grid_type"] = sg.grid_type
+            if sg.grid_type.strip().lower() in ("nmv", "simple", "support"):
+                ovr["vane_pattern"] = "none"
+                ovr["vane_angle_deg"] = 0.0
+                ovr["eps_vane"] = 0.0
+                ovr["vane_drag_type"] = "none"
+                ovr["vanes_per_subchannel"] = 0.0
+                ovr["vane_force_strength"] = 0.0
+                ovr["delta_beta_mv"] = 0.0
+        if sg.k_loss is not None:
+            ovr["k_loss"] = float(sg.k_loss)
+        if sg.strap_thickness is not None:
+            ovr["strap_thickness"] = float(sg.strap_thickness)
+        elif sg.eps_strap is not None:
+            # Explicit eps_strap without explicit strap_thickness takes precedence over template t_s
+            ovr["strap_thickness"] = None
+        if sg.strap_height is not None:
+            ovr["strap_height"] = float(sg.strap_height)
+        if sg.strap_shape is not None:
+            ovr["strap_shape"] = sg.strap_shape
+        if sg.spring_shape is not None:
+            ovr["spring_shape"] = sg.spring_shape
+        if sg.dimple_shape is not None:
+            ovr["dimple_shape"] = sg.dimple_shape
+        if sg.blockage_ratio is not None:
+            ovr["blockage_ratio"] = float(sg.blockage_ratio)
+        if sg.eps_strap is not None:
+            ovr["eps_strap"] = float(sg.eps_strap)
+        if sg.eps_spring is not None:
+            ovr["eps_spring"] = float(sg.eps_spring)
+        if sg.eps_dimple is not None:
+            ovr["eps_dimple"] = float(sg.eps_dimple)
+        if sg.eps_weld_up is not None:
+            ovr["eps_weld_up"] = float(sg.eps_weld_up)
+        if sg.eps_weld_down is not None:
+            ovr["eps_weld_down"] = float(sg.eps_weld_down)
+        if sg.eps_vane is not None:
+            ovr["eps_vane"] = float(sg.eps_vane)
+        if sg.vane_angle_deg is not None:
+            ovr["vane_angle_deg"] = float(sg.vane_angle_deg)
+        if sg.vane_blade_area is not None:
+            ovr["vane_blade_area"] = float(sg.vane_blade_area)
+        if sg.vanes_per_subchannel is not None:
+            ovr["vanes_per_subchannel"] = float(sg.vanes_per_subchannel)
+        if sg.vane_drag_type is not None:
+            ovr["vane_drag_type"] = sg.vane_drag_type
+        if sg.chun_oh_form_mode is not None:
+            ovr["chun_oh_form_mode"] = sg.chun_oh_form_mode
+        if sg.mixing_decay_model is not None:
+            ovr["mixing_decay_model"] = sg.mixing_decay_model
+        if sg.delta_beta_mv is not None:
+            ovr["delta_beta_mv"] = float(sg.delta_beta_mv)
+        if sg.decay_length_mix_dh is not None:
+            ovr["decay_length_mix_dh"] = float(sg.decay_length_mix_dh)
+        if sg.decay_length_vane_dh is not None:
+            ovr["decay_length_vane_dh"] = float(sg.decay_length_vane_dh)
+        if sg.vane_decay_near_weight is not None:
+            ovr["vane_decay_near_weight"] = float(sg.vane_decay_near_weight)
+        if sg.decay_length_vane_near_dh is not None:
+            ovr["decay_length_vane_near_dh"] = float(sg.decay_length_vane_near_dh)
+        if sg.tdc is not None:
+            ovr["tdc"] = float(sg.tdc)
+        if grids_db_path is not None and cur.grids_db_path != grids_db_path:
+            ovr["grids_db_path"] = grids_db_path
+        if ovr:
+            cur = replace(cur, **ovr)
+        out.append(cur)
+    return tuple(out)
+
+
 def _resolve_spacer_grids(
     sg: SpacerGridsInput,
     height: float,
@@ -381,23 +478,93 @@ def _resolve_spacer_grids(
     base_dir: Path | None = None,
 ) -> tuple[SpacerGridSpec, ...]:
     grids_db_path = str(_resolve_path(sg.grids_db, base_dir)) if sg.grids_db else None
+    if sg.n_grids_explicit and sg.n_grids == 0:
+        return ()
     if sg.items:
         return sg.items
-    if sg.preset == "uniform_mv":
-        return uniform_mv_grids(
+
+    preset_key = sg.preset.strip().lower()
+    if preset_key != "none":
+        grids = get_standard_spacer_grid_bank(
+            preset_key,
             height=height,
-            n_grids=sg.n_grids,
-            loss_model=sg.loss_model,
+            loss_model=sg.loss_model if sg.loss_model_explicit else None,
+            vane_pattern=sg.vane_pattern if sg.vane_pattern_explicit else None,
+            n_grids=sg.n_grids if sg.n_grids_explicit else None,
             k_loss=sg.k_loss,
-            vane_pattern=sg.vane_pattern,
+            bottom_end_distance=sg.bottom_end_distance,
+            top_end_distance=sg.top_end_distance,
             grids_db_path=grids_db_path,
         )
-    return get_standard_spacer_grid_bank(
-        sg.preset,
-        height=height,
-        loss_model=sg.loss_model,
-        vane_pattern=sg.vane_pattern,
+        return _apply_section_grid_overrides(grids, sg, grids_db_path)
+
+    if sg.n_grids <= 0:
+        return ()
+
+    # Count-first manual uniform grids (no preset, no explicit items)
+    g_type = (sg.grid_type or "mv").strip().lower()
+    is_no_vane = g_type in ("nmv", "simple", "support") or (
+        sg.vane_pattern_explicit and sg.vane_pattern.strip().lower() == "none"
+    )
+    default_tpl = sg.template
+    if default_tpl is None:
+        if g_type == "ifm":
+            default_tpl = "ifm_default"
+        elif is_no_vane:
+            default_tpl = "nmv_default"
+        else:
+            default_tpl = "uniform_mv_default"
+
+    ovr: dict[str, object] = {
+        "grid_type": g_type,
+        "loss_model": sg.loss_model,
+        "vane_pattern": "none" if is_no_vane else sg.vane_pattern,
+    }
+    if sg.k_loss is not None:
+        ovr["k_loss"] = float(sg.k_loss)
+    elif sg.loss_model != "direct":
+        ovr["k_loss"] = 0.0
+
+    for attr_name in (
+        "strap_thickness",
+        "strap_height",
+        "strap_shape",
+        "spring_shape",
+        "dimple_shape",
+        "blockage_ratio",
+        "eps_strap",
+        "eps_spring",
+        "eps_dimple",
+        "eps_weld_up",
+        "eps_weld_down",
+        "eps_vane",
+        "vane_angle_deg",
+        "vane_blade_area",
+        "vanes_per_subchannel",
+        "vane_drag_type",
+        "chun_oh_form_mode",
+        "mixing_decay_model",
+        "delta_beta_mv",
+        "decay_length_mix_dh",
+        "decay_length_vane_dh",
+        "vane_decay_near_weight",
+        "decay_length_vane_near_dh",
+        "tdc",
+    ):
+        val = getattr(sg, attr_name)
+        if val is not None:
+            ovr[attr_name] = val
+    if sg.eps_strap is not None and sg.strap_thickness is None:
+        ovr["strap_thickness"] = None
+
+    return build_uniform_grids(
+        height,
+        sg.n_grids,
+        bottom_end_distance=sg.bottom_end_distance,
+        top_end_distance=sg.top_end_distance,
+        template=default_tpl,
         grids_db_path=grids_db_path,
+        **ovr,
     )
 
 
@@ -430,6 +597,7 @@ def _build_fuel_spec_from_input(
             "insulator_material": fu.insulator_material,
             "n_insulator_rings": fu.n_insulator_rings,
             "r_inner_insulator": fu.r_inner_insulator,
+            "burnup_j_kg": fu.burnup_j_kg,
         }
         if r_ci_z is not None:
             overrides["r_clad_inner_z"] = r_ci_z
@@ -443,7 +611,7 @@ def _build_fuel_spec_from_input(
 
     scale = rod_diameter / 9.50e-3
     return FuelRodSpec(
-        r_fuel=(4.095e-3 * scale if not is_heater else 4.095e-3 * scale) if fu.r_fuel is None else fu.r_fuel,
+        r_fuel=(4.096e-3 * scale if not is_heater else 4.096e-3 * scale) if fu.r_fuel is None else fu.r_fuel,
         r_clad_inner=4.180e-3 * scale if fu.r_clad_inner is None else fu.r_clad_inner,
         r_clad_outer=0.5 * rod_diameter if fu.r_clad_outer is None else fu.r_clad_outer,
         h_gap=fu.h_gap,
@@ -461,6 +629,7 @@ def _build_fuel_spec_from_input(
         insulator_material=fu.insulator_material,
         n_insulator_rings=fu.n_insulator_rings,
         r_clad_inner_z=r_ci_z,
+        burnup_j_kg=fu.burnup_j_kg,
     )
 
 
@@ -476,7 +645,7 @@ def _pairs_to_schedule(
 
 
 def _resolve_ic_checkpoint(sim: SimulationInput) -> tuple[Path | None, bool, bool]:
-    """Resolve `initial_condition` (ou `transient.init_checkpoint`) para um `checkpoint.npz`."""
+    """Resolves `initial_condition` (or `transient.init_checkpoint`) to a `checkpoint.npz`."""
     ic = sim.initial_condition
     if ic is not None and ic.enabled and ic.source:
         try:
@@ -486,11 +655,11 @@ def _resolve_ic_checkpoint(sim: SimulationInput) -> tuple[Path | None, bool, boo
                 path="initial_condition.source",
                 received=ic.source,
                 reason=str(exc),
-                summary="Pasta de resultados `*_RES/` ou arquivo `checkpoint.npz` para condição inicial.",
+                summary="Results folder `*_RES/` or `checkpoint.npz` file for initial condition.",
                 expected_lines=(
-                    "  • Informe um diretório `*_RES/` contendo `checkpoint.npz` ou um caminho `.npz` válido.",
+                    "  • Provide a `*_RES/` directory containing `checkpoint.npz` or a valid `.npz` path.",
                 ),
-                example="source: ./caso_base_RES",
+                example="source: ./base_case_RES",
             )
             raise InputValidationError([issue], source_name=sim.source_path) from exc
         return ckpt, bool(ic.allow_axial_interpolation), bool(ic.reset_time)
@@ -503,11 +672,11 @@ def _resolve_ic_checkpoint(sim: SimulationInput) -> tuple[Path | None, bool, boo
                 path="transient.init_checkpoint",
                 received=sim.transient.init_checkpoint,
                 reason=str(exc),
-                summary="Pasta de resultados `*_RES/` ou arquivo `checkpoint.npz` para restart transiente.",
+                summary="Results folder `*_RES/` or `checkpoint.npz` file for transient restart.",
                 expected_lines=(
-                    "  • Informe um diretório `*_RES/` contendo `checkpoint.npz` ou um caminho `.npz` válido.",
+                    "  • Provide a `*_RES/` directory containing `checkpoint.npz` or a valid `.npz` path.",
                 ),
-                example="init_checkpoint: ./caso_estacionario_RES",
+                example="init_checkpoint: ./steady_case_RES",
             )
             raise InputValidationError([issue], source_name=sim.source_path) from exc
         return ckpt, True, False
@@ -594,6 +763,13 @@ def _build_assembly_from_input(
         boundary_condition=b.boundary_condition,
         guide_tube_positions=b.guide_tube_positions,
         guide_tube_diameter=b.guide_tube_diameter,
+        control_rod_positions=b.control_rod_positions,
+        lower_nozzle_k=b.lower_nozzle_k,
+        lower_nozzle_blockage=b.lower_nozzle_blockage,
+        lower_nozzle_length=b.lower_nozzle_length,
+        upper_nozzle_k=b.upper_nozzle_k,
+        upper_nozzle_blockage=b.upper_nozzle_blockage,
+        upper_nozzle_length=b.upper_nozzle_length,
         arrangement_name=b.preset if b.preset != "none" else b.guide_tube_arrangement,
         spacer_grids=spacer_grids,
         decay_superposition=decay_superposition,
@@ -604,7 +780,7 @@ def _validate_thermodynamic_state(
     sim: SimulationInput,
     fluid: FluidTable2D,
 ) -> float:
-    """Valida que P_out está na faixa da tabela e T_inlet está sub-resfriada (< T_sat)."""
+    """Validates that P_out is within table bounds and T_inlet is subcooled (< T_sat)."""
     p_out = sim.operating.pressure_out
     t_in = sim.operating.t_inlet
     issues: list[InputIssue] = []
@@ -615,8 +791,8 @@ def _validate_thermodynamic_state(
                 path="operating.pressure_out",
                 received=f"{p_out * 1e-6:.3f} MPa",
                 reason=(
-                    f"Pressão de saída ({p_out * 1e-6:.3f} MPa) está fora da faixa da tabela "
-                    f"termodinâmica carregada [{fluid.p_min * 1e-6:.2f}, {fluid.p_max * 1e-6:.2f}] MPa."
+                    f"Outlet pressure ({p_out * 1e-6:.3f} MPa) is outside the loaded "
+                    f"thermodynamic table range [{fluid.p_min * 1e-6:.2f}, {fluid.p_max * 1e-6:.2f}] MPa."
                 ),
                 summary=OPERATING_COMMON_FIELDS["pressure_out"].summary,
                 expected_lines=format_field_expectation(OPERATING_COMMON_FIELDS["pressure_out"]),
@@ -634,16 +810,16 @@ def _validate_thermodynamic_state(
                 path="operating.t_inlet",
                 received=f"{t_in:.2f} K ({t_in - 273.15:.2f} °C)",
                 reason=(
-                    f"Temperatura de entrada ({t_in:.2f} K / {t_in - 273.15:.2f} °C) está acima ou "
-                    f"muito próxima da saturação ({t_sat_out:.2f} K / {t_sat_out - 273.15:.2f} °C a "
-                    f"{p_out * 1e-6:.2f} MPa). A entrada deve ser líquido sub-resfriado."
+                    f"Inlet temperature ({t_in:.2f} K / {t_in - 273.15:.2f} °C) is above or "
+                    f"too close to saturation ({t_sat_out:.2f} K / {t_sat_out - 273.15:.2f} °C at "
+                    f"{p_out * 1e-6:.2f} MPa). The inlet must be subcooled liquid."
                 ),
                 summary=OPERATING_COMMON_FIELDS["t_inlet"].summary,
                 expected_lines=(
-                    f"  • Temperatura estritamente abaixo de {t_sat_out - 0.5:.2f} K ({t_sat_out - 273.65:.2f} °C).",
+                    f"  • Temperature strictly below {t_sat_out - 0.5:.2f} K ({t_sat_out - 273.65:.2f} °C).",
                     *format_field_expectation(OPERATING_COMMON_FIELDS["t_inlet"]),
                 ),
-                example="t_inlet: 296 C   # ou 569.15",
+                example="t_inlet: 296 C   # or 569.15",
             )
         )
 
@@ -654,12 +830,12 @@ def _validate_thermodynamic_state(
                     path=f"operating.assembly_t_inlet.{ay},{ax}",
                     received=f"{t_loc:.2f} K",
                     reason=(
-                        f"Temperatura de entrada do elemento ({ay}, {ax}) ({t_loc:.2f} K) "
-                        f"excede o limite sub-resfriado ({t_sat_out - 0.5:.2f} K)."
+                        f"Inlet temperature for assembly ({ay}, {ax}) ({t_loc:.2f} K) "
+                        f"exceeds the subcooled limit ({t_sat_out - 0.5:.2f} K)."
                     ),
-                    summary="Temperatura de entrada por elemento deve estar abaixo de T_sat.",
+                    summary="Per-assembly inlet temperature must be below T_sat.",
                     expected_lines=(
-                        f"  • Temperatura < {t_sat_out - 0.5:.2f} K ({t_sat_out - 273.65:.2f} °C).",
+                        f"  • Temperature < {t_sat_out - 0.5:.2f} K ({t_sat_out - 273.65:.2f} °C).",
                     ),
                 )
             )
@@ -676,7 +852,7 @@ def build_simulation(
     fluid_table: FluidTable2D | None = None,
     fluid_source_label: str | None = None,
 ) -> BuiltSimulation:
-    """Compila um ``SimulationInput`` validado em objetos SI prontos para ``session.solve()``."""
+    """Compiles a validated ``SimulationInput`` into SI objects ready for ``session.solve()``."""
     if fluid_table is not None:
         fluid = fluid_table
         actual_fluid_source = fluid_source_label or sim.fluid.source
@@ -733,8 +909,6 @@ def build_simulation(
             fuel_spec=fuel_spec,
             kinetics_spec=kin_spec,
         )
-        if not sim.spacer_grids.items and sim.spacer_grids.preset == "legacy_mid" and sim.spacer_grids.k_grid_mid > 0.0:
-            session.geom.k_grid[session.geom.n_z // 2, :] = sim.spacer_grids.k_grid_mid
 
         h_in = enthalpy_from_pt(fluid, op.pressure_out, op.t_inlet)
         if op.mass_flux is not None:
@@ -752,6 +926,9 @@ def build_simulation(
                 op.q_rod_avg,
                 z_nodes=session.geom.z_nodes,
                 axial_profile=op.axial_profile,
+                axial_sine_shift=op.axial_sine_shift,
+                axial_poly_coeffs=op.axial_poly_coeffs or None,
+                axial_poly_coord=op.axial_poly_coord,
                 radial_profile=op.radial_profile,
                 radial_peaking_factor=op.radial_peaking_factor,
                 custom_power_map=custom_map,
@@ -767,6 +944,9 @@ def build_simulation(
                     1.0,
                     z_nodes=session.geom.z_nodes,
                     axial_profile=op.axial_profile,
+                    axial_sine_shift=op.axial_sine_shift,
+                    axial_poly_coeffs=op.axial_poly_coeffs or None,
+                    axial_poly_coord=op.axial_poly_coord,
                     radial_profile=op.radial_profile,
                     radial_peaking_factor=op.radial_peaking_factor,
                     custom_power_map=custom_map,
@@ -893,8 +1073,10 @@ def build_simulation(
                 local_blockages=at.local_blockages,
                 lower_nozzle_k=at.lower_nozzle_k,
                 lower_nozzle_blockage=at.lower_nozzle_blockage,
+                lower_nozzle_length=at.lower_nozzle_length,
                 upper_nozzle_k=at.upper_nozzle_k,
                 upper_nozzle_blockage=at.upper_nozzle_blockage,
+                upper_nozzle_length=at.upper_nozzle_length,
                 rod_diameter_overrides=dict(at.rod_diameter_overrides),
                 rod_bowing_offsets=dict(at.rod_bowing_offsets),
                 fuel_spec=fuel_spec_t,
@@ -947,6 +1129,9 @@ def build_simulation(
             intra_assembly_profile=op.intra_assembly_profile,
             intra_peaking_factor=op.intra_peaking_factor,
             axial_profile=op.axial_profile,
+            axial_sine_shift=op.axial_sine_shift,
+            axial_poly_coeffs=op.axial_poly_coeffs or None,
+            axial_poly_coord=op.axial_poly_coord,
             assembly_axial_profiles=dict(op.assembly_axial_profiles) if op.assembly_axial_profiles else None,
         )
         m_in, h_in_arr, p_out = core_model.build_inlet_conditions(
@@ -1048,7 +1233,7 @@ def build_simulation(
             initial_condition_reset_time=ic_reset,
         )
 
-    # Subcanal individual S1–S4
+    # Single subchannel S1–S4
     h_eff = 1.555 if p.height is None else p.height
     geom = build_psbt_single_channel_geometry(p.benchmark.upper(), n_z=p.n_z, height=h_eff)
     session = SubchannelSession(
@@ -1096,7 +1281,7 @@ def build_simulation(
     )
 
 
-# ==================== EXPORTAÇÃO DE SAÍDAS ====================
+# ==================== OUTPUT EXPORT ====================
 
 
 def _sanitize_prefix(name: str) -> str:
@@ -1146,19 +1331,20 @@ def export_standard_outputs(
     guide_tube_diameter_vtk: float | None = None,
     write_vtk: bool = True,
     vtk_binary: bool = True,
+    vtk_compress: bool = True,
     vtk_fuel_rods: bool = True,
     write_outlet_csv: bool = True,
     write_axial_csv: bool = True,
     extra_subchannel_vtk_data: Mapping[str, NDArray[np.float64]] | None = None,
     extra_rod_vtk_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> dict[str, Path]:
-    """Exporta saídas padrão ParaView (``vtk/*.vtu`` + ``*.vtm``) e CSVs de pós-processamento."""
+    """Exports standard ParaView outputs (``vtk/*.vtu`` + ``*.vtm``) and post-processing CSVs."""
     target_dir = Path(out_dir).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
     safe_prefix = _sanitize_prefix(prefix)
     exported: dict[str, Path] = {}
 
-    # 1. VTK (.vtu + .vtm MultiBlock) dentro de vtk/
+    # 1. VTK (.vtu + .vtm MultiBlock) inside vtk/
     if write_vtk and (core_model is not None or n_rods_vtk >= 1):
         vtk_dir = target_dir / "vtk"
         vtk_dir.mkdir(parents=True, exist_ok=True)
@@ -1168,6 +1354,8 @@ def export_standard_outputs(
                 core_model,
                 state,
                 binary=vtk_binary,
+                compress=vtk_compress,
+                extra_cell_data=extra_subchannel_vtk_data,
             )
             exported["vtk_core"] = vtu_path
         elif n_rods_vtk >= 1:
@@ -1179,6 +1367,7 @@ def export_standard_outputs(
                 pitch=pitch_vtk,
                 wall_distance=wall_distance_vtk,
                 binary=vtk_binary,
+                compress=vtk_compress,
                 extra_cell_data=extra_subchannel_vtk_data,
             )
             exported["vtk_subchannels"] = vtu_sub
@@ -1195,6 +1384,7 @@ def export_standard_outputs(
                     guide_tube_mask=guide_tube_mask,
                     guide_tube_diameter=guide_tube_diameter_vtk,
                     binary=vtk_binary,
+                    compress=vtk_compress,
                     extra_rod_data=extra_rod_vtk_data,
                 )
                 exported["vtk_fuel_rods"] = vtu_rods
@@ -1205,7 +1395,7 @@ def export_standard_outputs(
             )
             exported["vtk_multiblock"] = vtm_path
 
-    # 2. CSV de saída (subcanais ou elementos do núcleo)
+    # 2. Outlet CSV (subchannels or core assemblies)
     if write_outlet_csv:
         if assembly_summaries:
             csv_path = target_dir / f"{safe_prefix}_assemblies.csv"
@@ -1262,7 +1452,7 @@ def export_standard_outputs(
                     )
             exported["outlet_csv"] = csv_path
 
-    # 3. CSV axial do canal quente
+    # 3. Hot-channel axial CSV
     if write_axial_csv:
         hot_ch = int(np.argmax(state.enthalpy[-1, :]))
         ax_path = target_dir / f"{safe_prefix}_axial_hot.csv"
@@ -1351,7 +1541,7 @@ def _export_outputs(
         write_axial_csv=o.axial_csv,
     )
 
-    # 4. Resumo JSON (salvo por último para já registrar os demais caminhos exportados)
+    # 4. Summary JSON (saved last so it records all other exported paths)
     if o.summary_json:
         json_path = out_dir / f"{prefix}_summary.json"
         exported["summary_json"] = json_path
@@ -1392,7 +1582,7 @@ def run_simulation_input(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> SimulationRunResult:
-    """Compila, executa e exporta resultados (`<workdir>/<NOME>_RES/`) de um ``SimulationInput``."""
+    """Compiles, runs, and exports results (`<workdir>/<NAME>_RES/`) from a ``SimulationInput``."""
     from pysubchannel.session import SessionCheckpoint
 
     t0 = time.perf_counter()
@@ -1451,9 +1641,9 @@ def run_simulation_input(
                     path="initial_condition.source",
                     received=str(built.initial_condition_checkpoint),
                     reason=str(exc),
-                    summary="Compatibilidade topológica do checkpoint de condição inicial.",
+                    summary="Topological compatibility of the initial-condition checkpoint.",
                     expected_lines=(
-                        "  • Use um checkpoint com o mesmo número de subcanais (`n_ch`) e gaps (`n_gap`).",
+                        "  • Use a checkpoint with the same number of subchannels (`n_ch`) and gaps (`n_gap`).",
                     ),
                 )
                 raise InputValidationError([issue], source_name=sim.source_path) from exc
@@ -1476,15 +1666,35 @@ def run_simulation_input(
                     path="initial_condition.source",
                     received=str(built.initial_condition_checkpoint),
                     reason=str(exc),
-                    summary="Compatibilidade do checkpoint de condição inicial para warm-start estacionário.",
+                    summary="Compatibility of the initial-condition checkpoint for steady warm-start.",
                     expected_lines=(
-                        "  • Use um checkpoint com o mesmo número de subcanais (`n_ch`) e gaps (`n_gap`).",
-                        "  • Se `n_z` diferir, habilite `allow_axial_interpolation: true`.",
+                        "  • Use a checkpoint with the same number of subchannels (`n_ch`) and gaps (`n_gap`).",
+                        "  • If `n_z` differs, enable `allow_axial_interpolation: true`.",
                     ),
                 )
                 raise InputValidationError([issue], source_name=sim.source_path) from exc
-        metrics = built.session.solve_monitored(
-            progress_callback=progress_callback,
+        def _steady_cb(evt: dict[str, Any]) -> None:
+            if progress_callback is None:
+                return
+            enriched = dict(evt)
+            st = built.session.state
+            geom = built.session.geom
+            m_out = np.maximum(st.mass_flow[-1, :], 0.0)
+            m_sum = float(np.sum(m_out))
+            t_out_row = st.temperature[-1, :]
+            enriched["t_out_mixed_k"] = (
+                float(np.sum(m_out * t_out_row) / m_sum)
+                if m_sum > 1.0e-30
+                else float(np.mean(t_out_row))
+            )
+            enriched["t_out_max_k"] = float(np.max(t_out_row))
+            area_tot = max(float(np.sum(geom.area)), 1.0e-30)
+            enriched["void_out_avg"] = float(np.sum(geom.area * st.void_fraction[-1, :]) / area_tot)
+            progress_callback(enriched)
+
+        metrics = _solve_steady_with_optional_lateral_heat_loss(
+            built,
+            progress_callback=_steady_cb if progress_callback is not None else None,
             cancel_event=cancel_event,
         )
     wall_s = time.perf_counter() - t0
@@ -1524,7 +1734,7 @@ def run_simulation_input(
         exported.update(_export_outputs(prelim, built, out_dir_eff))
 
     if should_save_bundle:
-        # Salva pacote canônico <NOME>_RES/ (manifest.json, input_snapshot.yaml, checkpoint.npz)
+        # Save canonical <NAME>_RES/ bundle (manifest.json, input_snapshot.yaml, checkpoint.npz)
         yaml_snap = (
             sim.source_path.read_text(encoding="utf-8")
             if (sim.source_path is not None and sim.source_path.is_file())
@@ -1564,6 +1774,206 @@ def run_simulation_input(
     )
 
 
+def _solve_steady_with_optional_lateral_heat_loss(
+    built: BuiltSimulation,
+    *,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Run steady solve, applying §12.12.3 core lateral heat-loss boundary sink when configured."""
+    sim = built.input
+    if (
+        sim.mode != "core"
+        or sim.core is None
+        or built.core_model is None
+        or sim.core.thermal_bc.mode != "lateral_heat_loss"
+        or built.q_ch_base is None
+    ):
+        return built.session.solve_monitored(
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+
+    tbc = sim.core.thermal_bc
+    p_ext = built.core_model.outer_perimeter_per_channel()
+    dz = built.session.geom.dz
+    q_gen = built.q_ch_base.copy()
+    q_rod_base = built.q_rod_base
+    area_ext_tot = float(np.sum(p_ext[None, :] * dz[:, None]))
+
+    if area_ext_tot <= 1.0e-15:
+        metrics = built.session.solve_monitored(
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+        metrics["lateral_heat_loss_w"] = 0.0
+        return metrics
+
+    if tbc.loss_model in ("fixed_flux", "fixed_power"):
+        if tbc.loss_model == "fixed_flux":
+            q_loss = (tbc.q_flux_w_m2 * p_ext[None, :]) * np.ones((dz.shape[0], 1), dtype=np.float64)
+        else:
+            q_gen_tot = float(np.sum(q_gen * dz[:, None]))
+            q_loss_tot = (
+                float(tbc.loss_fraction) * q_gen_tot
+                if (tbc.loss_fraction is not None and tbc.loss_fraction > 0.0)
+                else float(tbc.total_loss_w)
+            )
+            q_flux_eff = q_loss_tot / area_ext_tot
+            q_loss = (q_flux_eff * p_ext[None, :]) * np.ones((dz.shape[0], 1), dtype=np.float64)
+        q_net = np.ascontiguousarray(q_gen - q_loss, dtype=np.float64)
+        built.session.set_core_power(q_net, q_rod_physical=q_rod_base, allow_negative_net=True)
+        metrics = built.session.solve_monitored(
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+        metrics["lateral_heat_loss_w"] = float(np.sum(q_loss * dz[:, None]))
+        return metrics
+
+    # Convective outer Picard loop: q'_loss(z, i) = U_ext * P_ext(i) * (T_bar(z, i) - T_amb)
+    q_loss_prev = np.zeros_like(q_gen)
+    metrics = {}
+    q_scale = max(float(np.sum(q_gen * dz[:, None])) / max(float(np.sum(dz)), 1.0e-12), 1.0)
+    picard_iters = 0
+    for it in range(1, max(1, tbc.max_picard_iter) + 1):
+        picard_iters = it
+        q_net = np.ascontiguousarray(q_gen - q_loss_prev, dtype=np.float64)
+        built.session.set_core_power(q_net, q_rod_physical=q_rod_base, allow_negative_net=True)
+        metrics = built.session.solve_monitored(
+            progress_callback=progress_callback if it == 1 else None,
+            cancel_event=cancel_event,
+        )
+        t_node = built.session.state.temperature
+        t_cell = 0.5 * (t_node[:-1, :] + t_node[1:, :])
+        q_loss_new = tbc.u_ext_w_m2k * p_ext[None, :] * np.maximum(t_cell - tbc.t_amb_k, 0.0)
+        rel_diff = float(np.max(np.abs(q_loss_new - q_loss_prev))) / q_scale
+        q_loss_prev = 0.5 * q_loss_prev + 0.5 * q_loss_new if it > 1 else q_loss_new
+        if rel_diff <= tbc.tol_rel:
+            # Final consistent pass with converged loss
+            q_net = np.ascontiguousarray(q_gen - q_loss_new, dtype=np.float64)
+            built.session.set_core_power(q_net, q_rod_physical=q_rod_base, allow_negative_net=True)
+            metrics = built.session.solve_monitored(
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            q_loss_prev = q_loss_new
+            break
+
+    metrics["lateral_heat_loss_w"] = float(np.sum(q_loss_prev * dz[:, None]))
+    metrics["lateral_heat_loss_picard_iters"] = float(picard_iters)
+    return metrics
+
+
+def execute_from_yaml(
+    source: str | Path | Mapping[str, Any],
+    *,
+    output_dir: str | Path | None = None,
+    workdir: str | Path | None = None,
+    run_name: str | None = None,
+    save_bundle: bool | None = None,
+    echo_to_console: bool = True,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    log_callback: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> SimulationRunResult:
+    """Strict One-Input-File execution pipeline.
+
+    1. Resolves presets/overrides and compiles `<run_dir>/<RUN_NAME>_full_input_XXXX.yaml`.
+    2. Opens `<run_dir>/<RUN_NAME>_XXXX.log` with the standardized diagnostic header.
+    3. Reloads `SimulationInput.from_file(resolved_input_path)` and executes strictly from it.
+    """
+    from pysubchannel.config.resolver import compile_resolved_input
+    from pysubchannel.logging_utils.run_logger import RunLogger
+
+    src_path: Path | None = None
+    if isinstance(source, Path) or (isinstance(source, str) and "\n" not in source and Path(source).is_file()):
+        src_path = Path(source).resolve()
+
+    if output_dir is not None:
+        run_dir = Path(output_dir).resolve()
+        eff_workdir = Path(workdir).resolve() if workdir is not None else run_dir
+    elif workdir is not None:
+        run_dir = Path(workdir).resolve()
+        eff_workdir = run_dir
+    elif src_path is not None:
+        run_dir = src_path.parent
+        eff_workdir = src_path.parent
+    else:
+        run_dir = Path.cwd().resolve()
+        eff_workdir = run_dir
+
+    compiled = compile_resolved_input(
+        source,
+        output_dir=run_dir,
+        workdir=eff_workdir,
+        run_name=run_name or (src_path.stem if src_path is not None else None),
+        base_dir=src_path.parent if src_path is not None else eff_workdir,
+    )
+
+    # Respect explicit `outputs.directory` when neither output_dir nor workdir was passed
+    raw_out_dir = None
+    out_sec = compiled.resolved_dict.get("outputs")
+    if isinstance(out_sec, Mapping):
+        od_val = str(out_sec.get("directory") or "").strip()
+        if od_val and od_val != "results":
+            raw_out_dir = _resolve_path(od_val, src_path.parent if src_path is not None else eff_workdir)
+
+    eff_out_dir = (
+        Path(output_dir).resolve()
+        if output_dir is not None
+        else (
+            raw_out_dir
+            if (workdir is None and raw_out_dir is not None)
+            else resolve_result_dir(
+                src_path if src_path is not None else compiled.paths.run_name,
+                eff_workdir,
+            )
+        )
+    )
+
+    with RunLogger(
+        compiled.log_path,
+        run_name=compiled.paths.run_name,
+        run_number=compiled.paths.run_number_str,
+        mode=str(compiled.resolved_dict.get("geometry", {}).get("type", "unknown")),
+        input_path=src_path,
+        resolved_input_path=compiled.resolved_input_path,
+        output_path=eff_out_dir,
+        working_directory=eff_workdir,
+        presets_used=compiled.presets_merged,
+        echo_to_console=echo_to_console,
+        ui_callback=log_callback,
+    ) as run_logger:
+        for warn_msg in compiled.warnings:
+            run_logger.log_message("warn", warn_msg)
+        run_logger.log_message("info", f"Compiled resolved input: {compiled.resolved_input_path}")
+
+        # STRICT EXECUTION CONTRACT: load exclusively from RUN_NAME_full_input_XXXX.yaml
+        sim_resolved = SimulationInput.from_file(compiled.resolved_input_path)
+        if src_path is not None and sim_resolved.base_dir != src_path.parent:
+            # Allow relative external data paths (e.g. cache_path, materials_db) defined relative to original file
+            if sim_resolved.fluid.cache_path and not (compiled.resolved_input_path.parent / sim_resolved.fluid.cache_path).exists():
+                sim_resolved = replace(sim_resolved, base_dir=src_path.parent)
+            elif sim_resolved.initial_condition and sim_resolved.initial_condition.source and not (
+                compiled.resolved_input_path.parent / sim_resolved.initial_condition.source
+            ).exists():
+                sim_resolved = replace(sim_resolved, base_dir=src_path.parent)
+
+        res = run_simulation_input(
+            sim_resolved,
+            output_dir=eff_out_dir,
+            workdir=None,
+            save_bundle=save_bundle if save_bundle is not None else True,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+
+    exported = dict(res.exported_files)
+    exported["resolved_input"] = compiled.resolved_input_path
+    exported["run_log"] = compiled.log_path
+    return replace(res, exported_files=exported)
+
+
 def run_input_file(
     path: str | Path,
     *,
@@ -1573,13 +1983,13 @@ def run_input_file(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> SimulationRunResult:
-    """Atalho estilo OpenMC: carrega, valida e executa diretamente um arquivo único YAML."""
-    sim = SimulationInput.from_file(path)
-    return run_simulation_input(
-        sim,
+    """OpenMC-style shortcut: compiles `RUN_NAME_full_input_XXXX.yaml`, logs to `RUN_NAME_XXXX.log`, and executes strictly from the compiled YAML."""
+    return execute_from_yaml(
+        Path(path),
         output_dir=output_dir,
         workdir=workdir,
         save_bundle=save_bundle,
+        echo_to_console=False,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )

@@ -20,7 +20,7 @@ from pysubchannel.core.state import FluidTable2D, SubchannelState
 
 
 def test_psbt_single_channel_table13_dimensions() -> None:
-    """Valida as dimensões experimentais SI da Tabela 13 (OECD/NEA PSBT Vol. I) para S1–S4."""
+    """Validate SI experimental dimensions from Table 13 (OECD/NEA PSBT Vol. I) for S1–S4."""
     geom_s1 = build_psbt_s1_geometry(n_z=32)
     assert geom_s1.n_ch == 1
     assert geom_s1.n_gap == 0
@@ -37,12 +37,12 @@ def test_psbt_single_channel_table13_dimensions() -> None:
         assert np.isclose(g.wetted_perim[0], pw_exp, rtol=1e-12)
         assert np.isclose(g.dh[0], 4.0 * area_exp / pw_exp, rtol=1e-12)
 
-    with pytest.raises(ValueError, match="Tipo de subcanal PSBT inválido"):
+    with pytest.raises(ValueError, match="Invalid PSBT subchannel type"):
         build_psbt_single_channel_geometry("S9")
 
 
 def test_psbt_s1_run_12223_conservation_and_oecd_quality() -> None:
-    """Confirma conservação exata e título de equilíbrio OECD Tab. AI-2 (~0.046) na Run 1.2223."""
+    """Confirm exact conservation and OECD Tab. AI-2 equilibrium quality (~0.046) in Run 1.2223."""
     npz_path = (
         Path(__file__).resolve().parent.parent
         / "validation"
@@ -81,7 +81,7 @@ def test_psbt_s1_run_12223_conservation_and_oecd_quality() -> None:
     e_err = abs(m_in * (float(st.enthalpy[-1, 0]) - h_in) - case.power_w) / case.power_w
     assert e_err < 1e-11
 
-    # Balanço analítico 1D em z = 1.400 m e título de equilíbrio OECD Vol. II Tab. AI-2 (0.0460)
+    # 1D analytical balance at z = 1.400 m and OECD Vol. II Tab. AI-2 equilibrium quality (0.0460)
     h_1400 = float(np.interp(1.400, geom.z_nodes, st.enthalpy[:, 0]))
     h_1400_exact = h_in + (q_lin * 1.400) / m_in
     assert np.isclose(h_1400, h_1400_exact, rtol=1e-11)
@@ -91,7 +91,7 @@ def test_psbt_s1_run_12223_conservation_and_oecd_quality() -> None:
 
 
 def test_psbt_s1_subcooled_and_saturated_void_trends():
-    """Verifica que Drift-Flux + Saha-Zuber captura ebulição sub-resfriada e escorregamento em S1."""
+    """Verify that Drift-Flux + Saha-Zuber captures subcooled boiling and slip in S1."""
     geom = build_psbt_s1_geometry(n_z=32)
     fluid = build_analytic_pwr_table(p_min=13.0e6, p_max=17.5e6, n_p=24, h_min=1.05e6, h_max=2.70e6, n_h=150)
     backend = NumbaCPUBackend()
@@ -128,19 +128,19 @@ def test_psbt_s1_subcooled_and_saturated_void_trends():
             )
             bucket.append(float(np.interp(1.400, geom.z_nodes, st.void_fraction[:, 0])))
 
-    # Monotonicidade física entre os 3 casos (1.2211 < 1.2223 < 1.2237)
+    # Physical monotonicity across the 3 cases (1.2211 < 1.2223 < 1.2237)
     assert alphas_df[0] < alphas_df[1] < alphas_df[2]
-    # No regime sub-resfriado (1.2211), Saha-Zuber/Levy gera vazio enquanto HEM é nulo
+    # In the subcooled regime (1.2211), Saha-Zuber/Levy produces void while HEM is zero
     assert alphas_df[0] > 0.0 and alphas_hem[0] == 0.0
-    # Sob mesmo título de equilíbrio (subcooled_boiling=False), Drift-Flux < HEM (S > 1)
+    # At the same equilibrium quality (subcooled_boiling=False), Drift-Flux < HEM (S > 1)
     assert alphas_df_nosub[1] < alphas_hem[1]
     assert alphas_df_nosub[2] < alphas_hem[2]
-    # Em ebulição saturada desenvolvida (1.2237), o escorregamento domina mesmo com Levy ativo
+    # In developed saturated boiling (1.2237), slip dominates even with Levy active
     assert alphas_df[2] < alphas_hem[2]
 
 
 def test_psbt_b5_5x5_bundle_conservation_and_void():
-    """Verifica conservação exata e geração de vazio no feixe 5x5 PSBT B5 (Run 5.1121)."""
+    """Verify exact conservation and void generation in the PSBT B5 5x5 bundle (Run 5.1121)."""
     geom = build_psbt_b5_geometry(n_z=24)
     assert geom.n_ch == 36
     assert geom.n_gap == 60

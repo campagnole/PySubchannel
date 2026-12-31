@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pysubchannel.closures.nozzles import blockage_loss_coefficient, spider_proximity_factor
-from pysubchannel.core.builders import PWRAssembly
+from pysubchannel.core.builders import PWRAssembly, build_axial_power_factors
 from pysubchannel.core.database import (
     CompiledMaterialBank,
     MaterialDatabase,
@@ -31,9 +31,102 @@ from pysubchannel.core.state import FluidTable2D, SubchannelState
 VALID_FIDELITIES = frozenset({"lumped_1ch", "lumped_4ch", "pin_by_pin"})
 VALID_SYMMETRIES = frozenset({"full", "quarter"})
 VALID_BOUNDARY_MODES = frozenset({"shared", "split"})
+
+
+def project_axial_field_nearest_shape(
+    src_edges: NDArray[np.float64],
+    src_values: NDArray[np.float64],
+    dst_edges: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Conservatively project a 1D axial linear density field across non-conforming meshes (§12.12.2).
+
+    Uses exact piecewise-linear overlap / shape-function weights:
+      W[n, k] = max(0, min(dst_edges[n+1], src_edges[k+1]) - max(dst_edges[n], src_edges[k])) / dz_src[k]
+    guaranteeing sum(dst_values * dz_dst) == sum(src_values * dz_src) to machine precision (< 1e-13)
+    whenever the source span lies inside the destination span (with nearest-projection fallback for
+    boundary overhangs).
+    """
+    se = np.asarray(src_edges, dtype=np.float64).ravel()
+    de = np.asarray(dst_edges, dtype=np.float64).ravel()
+    sv = np.asarray(src_values, dtype=np.float64)
+    if se.size < 2 or de.size < 2:
+        raise ValueError("src_edges and dst_edges must each have at least 2 nodes.")
+    n_src = se.size - 1
+    n_dst = de.size - 1
+    if sv.shape[0] != n_src:
+        raise ValueError(f"src_values first axis ({sv.shape[0]}) must match len(src_edges)-1 ({n_src}).")
+
+    dz_src = np.diff(se)
+    dz_dst = np.diff(de)
+    if np.any(dz_src <= 0.0) or np.any(dz_dst <= 0.0):
+        raise ValueError("Axial mesh edges must be strictly increasing.")
+
+    w_mat = np.zeros((n_dst, n_src), dtype=np.float64)
+    dst_mid = 0.5 * (de[:-1] + de[1:])
+    for k in range(n_src):
+        s0, s1 = float(se[k]), float(se[k + 1])
+        ov = np.maximum(0.0, np.minimum(de[1:], s1) - np.maximum(de[:-1], s0))
+        ov_sum = float(np.sum(ov))
+        if ov_sum > 1.0e-15:
+            # Conservative overlap projection (normalized so total source integral is preserved)
+            w_mat[:, k] = ov / ov_sum
+        else:
+            # Nearest-projection fallback when source cell lies outside destination bounds
+            s_mid = 0.5 * (s0 + s1)
+            nearest_n = int(np.argmin(np.abs(dst_mid - s_mid)))
+            w_mat[nearest_n, k] = 1.0
+
+    # Source integrated quantity over each source cell: Q_k = sv[k] * dz_src[k]
+    if sv.ndim == 1:
+        q_src = sv * dz_src
+        q_dst = w_mat @ q_src
+        return np.ascontiguousarray(q_dst / dz_dst, dtype=np.float64)
+    q_src_nd = sv * dz_src.reshape((n_src,) + (1,) * (sv.ndim - 1))
+    q_dst_nd = np.tensordot(w_mat, q_src_nd, axes=([1], [0]))
+    return np.ascontiguousarray(
+        q_dst_nd / dz_dst.reshape((n_dst,) + (1,) * (sv.ndim - 1)),
+        dtype=np.float64,
+    )
+
+
+def project_discrete_axial_loss(
+    z_center: float,
+    strap_height: float,
+    k_loss: float,
+    dst_edges: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Conservatively distribute a discrete axial form loss K onto non-conforming core cells (§12.12.2)."""
+    de = np.asarray(dst_edges, dtype=np.float64).ravel()
+    n_dst = de.size - 1
+    out = np.zeros(n_dst, dtype=np.float64)
+    if k_loss == 0.0 or n_dst <= 0:
+        return out
+    if strap_height > 1.0e-12:
+        g0 = max(float(de[0]), z_center - 0.5 * strap_height)
+        g1 = min(float(de[-1]), z_center + 0.5 * strap_height)
+        if g1 > g0 + 1.0e-15:
+            ov = np.maximum(0.0, np.minimum(de[1:], g1) - np.maximum(de[:-1], g0))
+            ov_sum = float(np.sum(ov))
+            if ov_sum > 1.0e-15:
+                out[:] = k_loss * (ov / ov_sum)
+                return out
+    # Linear hat shape-function between nearest cell centers
+    mids = 0.5 * (de[:-1] + de[1:])
+    if z_center <= mids[0]:
+        out[0] = k_loss
+    elif z_center >= mids[-1]:
+        out[-1] = k_loss
+    else:
+        idx = int(np.searchsorted(mids, z_center) - 1)
+        idx = max(0, min(idx, n_dst - 2))
+        span = max(float(mids[idx + 1] - mids[idx]), 1.0e-15)
+        xi = max(0.0, min(1.0, (z_center - float(mids[idx])) / span))
+        out[idx] = k_loss * (1.0 - xi)
+        out[idx + 1] = k_loss * xi
+    return out
 VALID_SPIDER_MODES = frozenset({"guide_tube_channels", "uniform"})
 
-# Mapa oficial 15x15 de 193 elementos combustíveis Westinghouse 4-loop (BEAVRS / VERA)
+# Official 15x15 map of 193 Westinghouse 4-loop fuel assemblies (BEAVRS / VERA)
 _BEAVRS_ROW_RANGES: tuple[tuple[int, int], ...] = (
     (4, 11),  # 7
     (2, 13),  # 11
@@ -42,7 +135,7 @@ _BEAVRS_ROW_RANGES: tuple[tuple[int, int], ...] = (
     (0, 15),  # 15
     (0, 15),  # 15
     (0, 15),  # 15
-    (0, 15),  # 15 (centro ay=7)
+    (0, 15),  # 15 (center ay=7)
     (0, 15),  # 15
     (0, 15),  # 15
     (0, 15),  # 15
@@ -54,7 +147,7 @@ _BEAVRS_ROW_RANGES: tuple[tuple[int, int], ...] = (
 
 
 def build_beavrs_core_mask() -> NDArray[np.bool_]:
-    """Retorna a máscara booleana (15, 15) canônica de 193 elementos Westinghouse 17x17 (BEAVRS/VERA)."""
+    """Return the canonical (15, 15) boolean mask of 193 Westinghouse 17x17 assemblies (BEAVRS/VERA)."""
     mask = np.zeros((15, 15), dtype=np.bool_)
     for ay, (x0, x1) in enumerate(_BEAVRS_ROW_RANGES):
         mask[ay, x0:x1] = True
@@ -62,7 +155,7 @@ def build_beavrs_core_mask() -> NDArray[np.bool_]:
 
 
 def build_beavrs_radial_power_map() -> NDArray[np.float64]:
-    """Gera mapa radial típico BEAVRS (padrão xadrez achatado no centro + periferia mais fria)."""
+    """Generate a typical BEAVRS radial power map (flattened checkerboard center + cooler periphery)."""
     mask = build_beavrs_core_mask()
     raw = np.zeros((15, 15), dtype=np.float64)
     for ay in range(15):
@@ -80,36 +173,36 @@ def build_beavrs_radial_power_map() -> NDArray[np.float64]:
 
 @dataclass(frozen=True)
 class SpiderSpec:
-    """Especificação do efeito hidráulico da aranha (RCCA) na saída do elemento (bocal superior)."""
+    """Specification of the hydraulic effect of the RCCA spider at the assembly outlet (upper nozzle)."""
 
     k_seated: float = 2.0
     blockage_seated: float = 0.25
     decay_fraction: float = 0.20
-    spatial_mode: str = "guide_tube_channels"  # "guide_tube_channels" ou "uniform"
+    spatial_mode: str = "guide_tube_channels"  # "guide_tube_channels" or "uniform"
     insertion_map: tuple[tuple[tuple[int, int], float], ...] = ()
     default_insertion: float = 0.0
 
     def __post_init__(self) -> None:
         if self.k_seated < 0.0 or not math.isfinite(self.k_seated):
-            raise ValueError(f"k_seated deve ser finito e >= 0, recebido {self.k_seated}.")
+            raise ValueError(f"k_seated must be finite and >= 0, got {self.k_seated}.")
         if not (0.0 <= self.blockage_seated < 1.0):
             raise ValueError(
-                f"blockage_seated deve estar em [0, 1), recebido {self.blockage_seated}."
+                f"blockage_seated must be in [0, 1), got {self.blockage_seated}."
             )
         if self.decay_fraction <= 0.0 or not math.isfinite(self.decay_fraction):
-            raise ValueError(f"decay_fraction deve ser > 0, recebido {self.decay_fraction}.")
+            raise ValueError(f"decay_fraction must be > 0, got {self.decay_fraction}.")
         if self.spatial_mode.strip().lower() not in VALID_SPIDER_MODES:
             raise ValueError(
-                f"spatial_mode inválido: '{self.spatial_mode}'. Use {sorted(VALID_SPIDER_MODES)}."
+                f"Invalid spatial_mode: '{self.spatial_mode}'. Use {sorted(VALID_SPIDER_MODES)}."
             )
         if not (0.0 <= self.default_insertion <= 1.0):
             raise ValueError(
-                f"default_insertion deve estar em [0, 1], recebido {self.default_insertion}."
+                f"default_insertion must be in [0, 1], got {self.default_insertion}."
             )
         for pos, ins in self.insertion_map:
             if not (0.0 <= ins <= 1.0):
                 raise ValueError(
-                    f"Inserção da aranha em {pos} fora de [0, 1]: {ins}."
+                    f"Spider insertion at {pos} out of [0, 1]: {ins}."
                 )
 
     @classmethod
@@ -144,7 +237,7 @@ class SpiderSpec:
 
 @dataclass(frozen=True)
 class LowerNozzleSpec:
-    """Especificação do bocal inferior, orificing e bloqueios locais (parciais/totais) na entrada."""
+    """Specification of the lower nozzle, orificing, and local inlet blockages (partial/total)."""
 
     k_base: float = 0.0
     blockage_ratio: float = 0.0
@@ -156,19 +249,19 @@ class LowerNozzleSpec:
 
     def __post_init__(self) -> None:
         if self.k_base < 0.0 or not math.isfinite(self.k_base):
-            raise ValueError(f"k_base do bocal inferior deve ser >= 0, recebido {self.k_base}.")
+            raise ValueError(f"Lower nozzle k_base must be >= 0, got {self.k_base}.")
         if not (0.0 <= self.blockage_ratio <= 1.0):
             raise ValueError(
-                f"blockage_ratio do bocal inferior deve estar em [0, 1], recebido {self.blockage_ratio}."
+                f"Lower nozzle blockage_ratio must be in [0, 1], got {self.blockage_ratio}."
             )
         if self.bypass_k_loss is not None and self.bypass_k_loss < 0.0:
-            raise ValueError("bypass_k_loss deve ser >= 0.")
+            raise ValueError("bypass_k_loss must be >= 0.")
         for k, v in self.assembly_blockage:
             if not (0.0 <= v <= 1.0):
-                raise ValueError(f"Bloqueio de entrada em {k} fora de [0, 1]: {v}.")
+                raise ValueError(f"Inlet blockage at {k} out of [0, 1]: {v}.")
         for k4, v in self.subchannel_blockage:
             if not (0.0 <= v <= 1.0):
-                raise ValueError(f"Bloqueio de subcanal de entrada em {k4} fora de [0, 1]: {v}.")
+                raise ValueError(f"Inlet subchannel blockage at {k4} out of [0, 1]: {v}.")
 
     @classmethod
     def create(
@@ -213,7 +306,7 @@ class LowerNozzleSpec:
 
 @dataclass(frozen=True)
 class UpperNozzleSpec:
-    """Especificação do bocal superior, bloqueios locais de saída e efeito da aranha (RCCA)."""
+    """Specification of the upper nozzle, local outlet blockages, and RCCA spider effect."""
 
     k_base: float = 0.0
     blockage_ratio: float = 0.0
@@ -226,19 +319,19 @@ class UpperNozzleSpec:
 
     def __post_init__(self) -> None:
         if self.k_base < 0.0 or not math.isfinite(self.k_base):
-            raise ValueError(f"k_base do bocal superior deve ser >= 0, recebido {self.k_base}.")
+            raise ValueError(f"Upper nozzle k_base must be >= 0, got {self.k_base}.")
         if not (0.0 <= self.blockage_ratio <= 1.0):
             raise ValueError(
-                f"blockage_ratio do bocal superior deve estar em [0, 1], recebido {self.blockage_ratio}."
+                f"Upper nozzle blockage_ratio must be in [0, 1], got {self.blockage_ratio}."
             )
         if self.bypass_k_loss < 0.0:
-            raise ValueError("bypass_k_loss deve ser >= 0.")
+            raise ValueError("bypass_k_loss must be >= 0.")
         for k, v in self.assembly_blockage:
             if not (0.0 <= v <= 1.0):
-                raise ValueError(f"Bloqueio de saída em {k} fora de [0, 1]: {v}.")
+                raise ValueError(f"Outlet blockage at {k} out of [0, 1]: {v}.")
         for k4, v in self.subchannel_blockage:
             if not (0.0 <= v <= 1.0):
-                raise ValueError(f"Bloqueio de subcanal de saída em {k4} fora de [0, 1]: {v}.")
+                raise ValueError(f"Outlet subchannel blockage at {k4} out of [0, 1]: {v}.")
 
     @classmethod
     def create(
@@ -285,7 +378,7 @@ class UpperNozzleSpec:
 
 @dataclass(frozen=True)
 class CoreBypassSpec:
-    """Canal paralelo de bypass do núcleo (folga baffle-barrel / vazamentos)."""
+    """Parallel core bypass channel (baffle-barrel gap / leakage)."""
 
     enabled: bool = True
     area: float | None = None
@@ -296,15 +389,15 @@ class CoreBypassSpec:
 
     def __post_init__(self) -> None:
         if self.area is not None and self.area <= 0.0:
-            raise ValueError("CoreBypassSpec.area deve ser > 0.")
+            raise ValueError("CoreBypassSpec.area must be > 0.")
         if not (0.0 < self.area_fraction < 1.0):
-            raise ValueError("CoreBypassSpec.area_fraction deve estar em (0, 1).")
+            raise ValueError("CoreBypassSpec.area_fraction must be in (0, 1).")
         if self.dh <= 0.0:
-            raise ValueError("CoreBypassSpec.dh deve ser > 0.")
+            raise ValueError("CoreBypassSpec.dh must be > 0.")
         if not (0.0 <= self.flow_fraction < 0.5):
-            raise ValueError("CoreBypassSpec.flow_fraction deve estar em [0, 0.5).")
+            raise ValueError("CoreBypassSpec.flow_fraction must be in [0, 0.5).")
         if not (0.0 <= self.gamma_heating_fraction < 0.2):
-            raise ValueError("CoreBypassSpec.gamma_heating_fraction deve estar em [0, 0.2).")
+            raise ValueError("CoreBypassSpec.gamma_heating_fraction must be in [0, 0.2).")
 
 
 def circle_rect_area_and_arc(
@@ -316,11 +409,11 @@ def circle_rect_area_and_arc(
     x1: float,
     y1: float,
 ) -> tuple[float, float]:
-    """Calcula analiticamente `(area_intersecao, arco_intersecao)` entre círculo e retângulo.
+    """Analytically compute `(intersection_area, intersection_arc)` between a circle and a rectangle.
 
-    Usado para calcular exatamente a área obstruída e o perímetro molhado/aquecido de pinos
-    com *bowing* lateral `(dx, dy)` em subcanais retangulares, garantindo conservação exata
-    `sum(area) == pi * r^2` e `sum(arc) == 2 * pi * r` à precisão de máquina (`< 1e-15`).
+    Used to compute the exact obstructed area and wetted/heated perimeter of pins with
+    lateral *bowing* `(dx, dy)` in rectangular subchannels, guaranteeing exact conservation
+    `sum(area) == pi * r^2` and `sum(arc) == 2 * pi * r` to machine precision (`< 1e-15`).
     """
     if r <= 0.0 or x1 <= x0 or y1 <= y0:
         return 0.0, 0.0
@@ -333,7 +426,7 @@ def circle_rect_area_and_arc(
     d = y1 - cy
     r2 = r * r
 
-    # 1. Área exata via antiderivada analítica F(x) = 0.5 * (x*sqrt(r^2-x^2) + r^2*asin(x/r))
+    # 1. Exact area via analytical antiderivative F(x) = 0.5 * (x*sqrt(r^2-x^2) + r^2*asin(x/r))
     xl = max(a, -r)
     xr = min(b, r)
     area = 0.0
@@ -373,7 +466,7 @@ def circle_rect_area_and_arc(
                 int_bot = -(_int_sqrt(v) - _int_sqrt(u))
             area += max(0.0, int_top - int_bot)
 
-    # 2. Comprimento de arco exato via particionamento angular nos cruzamentos com as 4 bordas
+    # 2. Exact arc length via angular partitioning at intersections with the 4 edges
     two_pi = 2.0 * math.pi
     angles: list[float] = [0.0, two_pi]
     for xv in (a, b):
@@ -406,78 +499,80 @@ def circle_rect_area_and_arc(
 
 @dataclass(frozen=True)
 class CoreAssemblyTypeSpec:
-    """Especificação de um tipo distinto de elemento combustível no núcleo heterogêneo (v0.3.2).
+    """Specification of a distinct fuel assembly type in a heterogeneous core (v0.3.2).
 
-    Permite combinar elementos de fornecedores/projetos diferentes (LTAs, núcleos mistos) ou
-    estudar combustíveis anômalos com dilatação/swelling de varetas, envergamento lateral
-    (bowing), grades espaçadoras distintas, bocais distintos, bloqueios axiais localizados
-    e propriedades radiais 1D de vareta próprias dentro do mesmo núcleo.
+    Allows combining assemblies from different vendors/designs (LTAs, mixed cores) or
+    studying anomalous fuel with rod swelling, lateral bowing, distinct spacer grids,
+    distinct nozzles, localized axial blockages, and custom 1D radial rod properties
+    within the same core.
     """
 
     name: str
     assembly: PWRAssembly
     description: str = ""
-    # None -> herda grades padrão do núcleo; () -> sem grades neste tipo
+    # None -> inherit default core grids; () -> no grids on this type
     spacer_grids: tuple[SpacerGridSpec, ...] | None = None
     local_blockages: tuple[LocalAxialBlockageSpec, ...] = ()
-    # Bocais base específicos deste tipo (None -> herda do núcleo)
+    # Base nozzles specific to this type (None -> inherit from core)
     lower_nozzle_k: float | None = None
     lower_nozzle_blockage: float | None = None
+    lower_nozzle_length: float | None = None
     upper_nozzle_k: float | None = None
     upper_nozzle_blockage: float | None = None
-    # Deformações locais por pino (ry, rx): diâmetro [m] e bowing (dx, dy) [m]
+    upper_nozzle_length: float | None = None
+    # Local per-pin deformations (ry, rx): diameter [m] and bowing (dx, dy) [m]
     rod_diameter_overrides: tuple[tuple[tuple[int, int], float], ...] = ()
     rod_bowing_offsets: tuple[tuple[tuple[int, int], tuple[float, float]], ...] = ()
-    # Condução 1D específica deste tipo (None -> herda FuelRodSpec padrão da sessão)
+    # 1D conduction specific to this type (None -> inherit default session FuelRodSpec)
     fuel_spec: FuelRodSpec | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
-            raise ValueError("CoreAssemblyTypeSpec.name deve ser uma string não vazia.")
+            raise ValueError("CoreAssemblyTypeSpec.name must be a non-empty string.")
         if self.lower_nozzle_k is not None and (
             not math.isfinite(self.lower_nozzle_k) or self.lower_nozzle_k < 0.0
         ):
-            raise ValueError(f"lower_nozzle_k deve ser >= 0, recebido {self.lower_nozzle_k}.")
+            raise ValueError(f"lower_nozzle_k must be >= 0, got {self.lower_nozzle_k}.")
         if self.upper_nozzle_k is not None and (
             not math.isfinite(self.upper_nozzle_k) or self.upper_nozzle_k < 0.0
         ):
-            raise ValueError(f"upper_nozzle_k deve ser >= 0, recebido {self.upper_nozzle_k}.")
+            raise ValueError(f"upper_nozzle_k must be >= 0, got {self.upper_nozzle_k}.")
         if self.lower_nozzle_blockage is not None and not (0.0 <= self.lower_nozzle_blockage <= 1.0):
             raise ValueError(
-                f"lower_nozzle_blockage deve estar em [0, 1], recebido {self.lower_nozzle_blockage}."
+                f"lower_nozzle_blockage must be in [0, 1], got {self.lower_nozzle_blockage}."
             )
         if self.upper_nozzle_blockage is not None and not (0.0 <= self.upper_nozzle_blockage <= 1.0):
             raise ValueError(
-                f"upper_nozzle_blockage deve estar em [0, 1], recebido {self.upper_nozzle_blockage}."
+                f"upper_nozzle_blockage must be in [0, 1], got {self.upper_nozzle_blockage}."
             )
         n_r = self.assembly.n_rods
         for (ry, rx), d_val in self.rod_diameter_overrides:
             if not (0 <= ry < n_r and 0 <= rx < n_r):
                 raise ValueError(
-                    f"rod_diameter_overrides posição ({ry}, {rx}) fora de [0, {n_r - 1}] "
-                    f"no tipo '{self.name}'."
+                    f"rod_diameter_overrides position ({ry}, {rx}) out of [0, {n_r - 1}] "
+                    f"in type '{self.name}'."
                 )
             if not math.isfinite(d_val) or d_val <= 0.0:
                 raise ValueError(
-                    f"Diâmetro inválido em rod_diameter_overrides[({ry}, {rx})]: {d_val}."
+                    f"Invalid diameter in rod_diameter_overrides[({ry}, {rx})]: {d_val}."
                 )
         for (ry, rx), (dx, dy) in self.rod_bowing_offsets:
             if not (0 <= ry < n_r and 0 <= rx < n_r):
                 raise ValueError(
-                    f"rod_bowing_offsets posição ({ry}, {rx}) fora de [0, {n_r - 1}] "
-                    f"no tipo '{self.name}'."
+                    f"rod_bowing_offsets position ({ry}, {rx}) out of [0, {n_r - 1}] "
+                    f"in type '{self.name}'."
                 )
             if not (math.isfinite(dx) and math.isfinite(dy)):
                 raise ValueError(
-                    f"Deslocamento bowing inválido em ({ry}, {rx}): ({dx}, {dy})."
+                    f"Invalid bowing offset at ({ry}, {rx}): ({dx}, {dy})."
                 )
         n_sub = n_r + 1
         for b_idx, blk in enumerate(self.local_blockages):
             for sy, sx in blk.subchannels:
                 if not (0 <= sy < n_sub and 0 <= sx < n_sub):
                     raise ValueError(
-                        f"Bloqueio axial #{b_idx} do tipo '{self.name}' referencia subcanal "
-                        f"({sy}, {sx}) fora de [0, {n_sub - 1}]."
+                        f"Axial blockage #{b_idx} in type '{self.name}' references subchannel "
+                        f"({sy}, {sx}) out of [0, {n_sub - 1}]."
                     )
 
     @classmethod
@@ -491,13 +586,15 @@ class CoreAssemblyTypeSpec:
         local_blockages: Sequence[LocalAxialBlockageSpec] | None = None,
         lower_nozzle_k: float | None = None,
         lower_nozzle_blockage: float | None = None,
+        lower_nozzle_length: float | None = None,
         upper_nozzle_k: float | None = None,
         upper_nozzle_blockage: float | None = None,
+        upper_nozzle_length: float | None = None,
         rod_diameter_overrides: Mapping[tuple[int, int], float] | None = None,
         rod_bowing_offsets: Mapping[tuple[int, int], tuple[float, float]] | None = None,
         fuel_spec: FuelRodSpec | None = None,
     ) -> CoreAssemblyTypeSpec:
-        """Construtor ergonômico aceitando dicionários Python para overrides de pinos."""
+        """Ergonomic constructor accepting Python dicts for pin overrides."""
         d_ovr = tuple(
             sorted(
                 ((int(k[0]), int(k[1])), float(v))
@@ -518,8 +615,10 @@ class CoreAssemblyTypeSpec:
             local_blockages=tuple(local_blockages) if local_blockages is not None else (),
             lower_nozzle_k=lower_nozzle_k,
             lower_nozzle_blockage=lower_nozzle_blockage,
+            lower_nozzle_length=lower_nozzle_length,
             upper_nozzle_k=upper_nozzle_k,
             upper_nozzle_blockage=upper_nozzle_blockage,
+            upper_nozzle_length=upper_nozzle_length,
             rod_diameter_overrides=d_ovr,
             rod_bowing_offsets=b_ovr,
             fuel_spec=fuel_spec,
@@ -528,16 +627,16 @@ class CoreAssemblyTypeSpec:
 
 @dataclass(frozen=True)
 class RodTopology:
-    """Topologia SoA arbitrária vareta <-> subcanais para condução radial 1D e mapeamento."""
+    """Arbitrary SoA rod <-> subchannel topology for 1D radial conduction and mapping."""
 
     rod_ch_ptr: NDArray[np.int32]         # (n_rods_tot + 1,)
     rod_ch_indices: NDArray[np.int32]     # (nnz,)
-    rod_ch_weights: NDArray[np.float64]   # (nnz,) — soma 1.0 por vareta
-    rod_power_scale: NDArray[np.float64]  # (n_rods_tot,) — 1.0 pino, 0.5/0.25 sim., N_fuel coarse
+    rod_ch_weights: NDArray[np.float64]   # (nnz,) — sums to 1.0 per rod
+    rod_power_scale: NDArray[np.float64]  # (n_rods_tot,) — 1.0 pin, 0.5/0.25 sym., N_fuel coarse
     rod_is_guide_tube: NDArray[np.bool_]  # (n_rods_tot,)
-    rod_assembly_idx: NDArray[np.int32]   # (n_rods_tot,) — índice em CoreModel.assembly_slots
+    rod_assembly_idx: NDArray[np.int32]   # (n_rods_tot,) — index into CoreModel.assembly_slots
     rod_xy: NDArray[np.float64]           # (n_rods_tot, 2) [m]
-    rod_local_ij: NDArray[np.int32]       # (n_rods_tot, 2) — (ry, rx) ou (-1, -1) em coarse
+    rod_local_ij: NDArray[np.int32]       # (n_rods_tot, 2) — (ry, rx) or (-1, -1) in coarse
     rod_is_coarse: NDArray[np.bool_]      # (n_rods_tot,)
     rod_diameter: NDArray[np.float64] | None = None          # (n_rods_tot,) [m] (v0.3.2)
     rod_has_diameter_override: NDArray[np.bool_] | None = None  # (n_rods_tot,) (v0.3.2)
@@ -549,14 +648,14 @@ class RodTopology:
 
 @dataclass(frozen=True)
 class AssemblySlotInfo:
-    """Metadados de um elemento combustível ativo presente no domínio simulado."""
+    """Metadata for an active fuel assembly present in the simulated domain."""
 
     slot_index: int
     ay: int
     ax: int
     fidelity: str
     bounds: tuple[float, float, float, float]  # (x0, y0, x1, y1) [m]
-    area_fraction: float  # 1.0 completo, 0.5 meio-elemento, 0.25 quarto de elemento
+    area_fraction: float  # 1.0 full, 0.5 half assembly, 0.25 quarter assembly
     ny_local: int
     nx_local: int
     channel_ids: tuple[int, ...]
@@ -569,7 +668,7 @@ class AssemblySlotInfo:
 
 @dataclass(frozen=True)
 class AssemblySummary:
-    """Resumo termohidráulico agregado por elemento combustível (pós-processamento e GUI)."""
+    """Aggregated thermal-hydraulic summary per fuel assembly (post-processing and GUI)."""
 
     slot_index: int
     ay: int
@@ -596,25 +695,25 @@ class AssemblySummary:
 
 @dataclass(frozen=True)
 class CoreModel:
-    """Modelo compilado de núcleo multi-escala (Anel 2) pronto para SubchannelSession/VTK/GUI."""
+    """Compiled multi-scale core model (Ring 2) ready for SubchannelSession/VTK/GUI."""
 
     name: str
     symmetry: str
-    symmetry_factor: float  # 1.0 para full, 4.0 para quarter
+    symmetry_factor: float  # 1.0 for full, 4.0 for quarter
     boundary_mode: str
     assembly_pitch: float
     pin_pitch: float
     rod_diameter: float
     guide_tube_diameter: float
     height: float
-    core_grid_shape: tuple[int, int]  # (n_ay, n_ax) do núcleo completo
+    core_grid_shape: tuple[int, int]  # (n_ay, n_ax) of the full core
     core_mask: NDArray[np.bool_]
     geometry: SubchannelGeometry
     rod_topology: RodTopology
     assembly_slots: tuple[AssemblySlotInfo, ...]
-    # Metadados espaciais 2D dos subcanais (para VTK multi-escala e GUI)
+    # 2D spatial metadata of subchannels (for multi-scale VTK and GUI)
     channel_bounds: NDArray[np.float64]       # (n_ch, 4) -> x0, y0, x1, y1 [m]
-    channel_assembly_idx: NDArray[np.int32]   # (n_ch,) -> índice em assembly_slots (-1 para bypass)
+    channel_assembly_idx: NDArray[np.int32]   # (n_ch,) -> index into assembly_slots (-1 for bypass)
     channel_fidelity_code: NDArray[np.int8]   # (n_ch,) -> 0=bypass, 1=lumped_1ch, 2=lumped_4ch, 3=pin
     channel_is_bypass: NDArray[np.bool_]      # (n_ch,)
     bypass_channel_id: int | None
@@ -622,32 +721,80 @@ class CoreModel:
     lower_nozzle: LowerNozzleSpec | None
     upper_nozzle: UpperNozzleSpec | None
     _slot_by_coord: dict[tuple[int, int], int] = field(default_factory=dict, repr=False)
-    # Metadados de heterogeneidade por tipo de elemento (v0.3.2)
+    # Per-assembly-type heterogeneity metadata (v0.3.2)
     assembly_type_names: tuple[str, ...] = ("default",)
     channel_assembly_type_id: NDArray[np.int32] | None = None
     type_fuel_specs: tuple[FuelRodSpec | None, ...] = (None,)
     slot_has_axial_blockage: tuple[bool, ...] = ()
     is_heterogeneous: bool = False
-    # Metadados base de bocal superior e aranha RCCA para atualizacao dinamica (v0.4.0)
+    # Base upper-nozzle and RCCA spider metadata for dynamic updates (v0.4.0)
     channel_outlet_k_base: NDArray[np.float64] | None = None
     channel_outlet_eps_base: NDArray[np.float64] | None = None
     channel_spider_weight: NDArray[np.float64] | None = None
+
+    def outer_perimeter_per_channel(self) -> NDArray[np.float64]:
+        """Return exposed outer core baffle perimeter [m] for each subchannel (0 for interior/bypass).
+
+        Used by §12.12.3 core lateral heat-loss boundary conditions (convective or fixed flux/power).
+        """
+        n_ch = self.geometry.n_ch
+        p_ext = np.zeros(n_ch, dtype=np.float64)
+        n_ay, n_ax = self.core_grid_shape
+        quarter = self.symmetry == "quarter"
+        tol = 1.0e-7
+
+        for i in range(n_ch):
+            if self.channel_is_bypass[i]:
+                continue
+            s_idx = int(self.channel_assembly_idx[i])
+            if s_idx < 0 or s_idx >= len(self.assembly_slots):
+                continue
+            slot = self.assembly_slots[s_idx]
+            ay, ax = slot.ay, slot.ax
+            sx0, sy0, sx1, sy1 = slot.bounds
+            x0, y0, x1, y1 = (
+                float(self.channel_bounds[i, 0]),
+                float(self.channel_bounds[i, 1]),
+                float(self.channel_bounds[i, 2]),
+                float(self.channel_bounds[i, 3]),
+            )
+
+            has_left = ax > 0 and bool(self.core_mask[ay, ax - 1])
+            has_right = ax + 1 < n_ax and bool(self.core_mask[ay, ax + 1])
+            has_bot = ay > 0 and bool(self.core_mask[ay - 1, ax])
+            has_top = ay + 1 < n_ay and bool(self.core_mask[ay + 1, ax])
+
+            baffle_left = (not has_left) and not (quarter and abs(sx0) <= tol)
+            baffle_right = not has_right
+            baffle_bot = (not has_bot) and not (quarter and abs(sy0) <= tol)
+            baffle_top = not has_top
+
+            if baffle_left and abs(x0 - sx0) <= tol:
+                p_ext[i] += max(y1 - y0, 0.0)
+            if baffle_right and abs(x1 - sx1) <= tol:
+                p_ext[i] += max(y1 - y0, 0.0)
+            if baffle_bot and abs(y0 - sy0) <= tol:
+                p_ext[i] += max(x1 - x0, 0.0)
+            if baffle_top and abs(y1 - sy1) <= tol:
+                p_ext[i] += max(x1 - x0, 0.0)
+
+        return p_ext
 
     def with_spider_insertion(
         self,
         insertion: float | Mapping[tuple[int, int], float],
     ) -> SubchannelGeometry:
-        """Recomputa `outlet_k_loss` e `outlet_blocked` para nova insercao da aranha RCCA."""
+        """Recompute `outlet_k_loss` and `outlet_blocked` for a new RCCA spider insertion."""
         if self.upper_nozzle is None or self.upper_nozzle.spider is None:
             raise ValueError(
-                "with_spider_insertion requer `upper_nozzle.spider` configurado no CoreModel."
+                "with_spider_insertion requires `upper_nozzle.spider` to be configured in CoreModel."
             )
         if (
             self.channel_outlet_k_base is None
             or self.channel_outlet_eps_base is None
             or self.channel_spider_weight is None
         ):
-            raise ValueError("Metadados base de aranha ausentes neste CoreModel.")
+            raise ValueError("Base spider metadata missing from this CoreModel.")
 
         spider = self.upper_nozzle.spider
         n_ch = self.geometry.n_ch
@@ -703,9 +850,9 @@ class CoreModel:
         NDArray[np.float64],
         NDArray[np.float64],
     ]:
-        """Resolve arrays SoA contíguos `(r_fuel, r_clad_inner, r_clad_outer, h_gap)` por vareta.
+        """Resolve contiguous SoA arrays `(r_fuel, r_clad_inner, r_clad_outer, h_gap)` per rod.
 
-        Preserva equivalência bit-a-bit com `default_spec` em núcleos homogêneos sem overrides.
+        Preserves bit-for-bit equivalence with `default_spec` on homogeneous cores without overrides.
         """
         topo = self.rod_topology
         n_rods = topo.n_rods
@@ -751,14 +898,14 @@ class CoreModel:
                 rco_target = 0.5 * float(rod_d[r])
                 if abs(rco_target - rco_v) > 1.0e-7 and rco_target > 1.0e-5:
                     if is_pin_ovr and rco_target > rco_v:
-                        # Ballooning/swelling: pastilha mantém r_fuel, revestimento desloca para fora
+                        # Ballooning/swelling: pellet keeps r_fuel, cladding shifts outward
                         t_clad = max(rco_v - rci_v, 1.0e-5)
                         rci_new = max(rf_v + 1.0e-5, rco_target - t_clad)
                         if rci_new < rco_target - 1.0e-6:
                             rci_v = rci_new
                             rco_v = rco_target
                     else:
-                        # Vareta de projeto com diâmetro diferente sem fuel_spec explícito: escala proporcional
+                        # Design rod with different diameter without explicit fuel_spec: proportional scaling
                         sc = rco_target / rco_v
                         rf_v *= sc
                         rci_v *= sc
@@ -774,10 +921,10 @@ class CoreModel:
     def resolve_rod_material_arrays(
         self, default_spec: FuelRodSpec
     ) -> tuple[CompiledMaterialBank, NDArray[np.int32], NDArray[np.int32]]:
-        """Resolve `(CompiledMaterialBank, rod_fuel_mat_id, rod_clad_mat_id)` por vareta no núcleo.
+        """Resolve `(CompiledMaterialBank, rod_fuel_mat_id, rod_clad_mat_id)` per rod in the core.
 
-        Permite núcleos heterogêneos mistos (ex.: UO2 + MOX ou Zircaloy-4 + FeCrAl no mesmo núcleo)
-        mantendo layout SoA puro para o kernel `@njit`.
+        Supports mixed heterogeneous cores (e.g., UO2 + MOX or Zircaloy-4 + FeCrAl in the same core)
+        while preserving a pure SoA layout for the `@njit` kernel.
         """
         topo = self.rod_topology
         n_rods = topo.n_rods
@@ -880,19 +1027,19 @@ class CoreModel:
     def get_slot(self, ay: int, ax: int) -> AssemblySlotInfo:
         idx = self._slot_by_coord.get((ay, ax))
         if idx is None:
-            raise KeyError(f"Elemento ({ay}, {ax}) não pertence ao domínio simulado.")
+            raise KeyError(f"Assembly ({ay}, {ax}) does not belong to the simulated domain.")
         return self.assembly_slots[idx]
 
     def map_rod_power_to_subchannels(
         self, q_rod_physical: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """Mapeia potência linear física por vareta (n_z, n_rods_tot) para subcanais (n_z, n_ch)."""
+        """Map physical linear rod power (n_z, n_rods_tot) to subchannels (n_z, n_ch)."""
         n_z = self.geometry.n_z
         n_rods = self.rod_topology.n_rods
         arr = np.asarray(q_rod_physical, dtype=np.float64)
         if arr.shape != (n_z, n_rods):
             raise ValueError(
-                f"q_rod_physical deve ter shape ({n_z}, {n_rods}), recebido {arr.shape}."
+                f"q_rod_physical must have shape ({n_z}, {n_rods}), got {arr.shape}."
             )
         q_ch = np.zeros((n_z, self.geometry.n_ch), dtype=np.float64)
         ptr = self.rod_topology.rod_ch_ptr
@@ -920,46 +1067,49 @@ class CoreModel:
         intra_assembly_profile: str = "uniform",
         intra_peaking_factor: float = 1.0,
         axial_profile: str = "sine",
+        axial_sine_shift: float = 0.0,
+        axial_poly_coeffs: Sequence[float] | None = None,
+        axial_poly_coord: str = "normalized",
         assembly_axial_profiles: Mapping[tuple[int, int], Sequence[float]] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Constrói `(q_ch, q_rod_physical)` hierárquicos com conservação exata da potência total.
+        """Build hierarchical `(q_ch, q_rod_physical)` with exact total power conservation.
 
         Args:
-            total_power_w: Potência térmica total [W]. Se ``is_full_core_power=True`` em simetria
-                ``quarter``, é dividida automaticamente por 4.0.
-            radial_profile: ``"uniform"``, ``"cosine"``, ``"beavrs"`` ou ``"custom"``.
-            assembly_power_map: Matriz ``(n_ay, n_ax)`` ou dicionário ``{(ay, ax): fator}``.
-            intra_assembly_profile: ``"uniform"`` ou ``"cosine"`` nos blocos ``pin_by_pin``.
-            axial_profile: ``"sine"`` ou ``"uniform"``.
+            total_power_w: Total thermal power [W]. If ``is_full_core_power=True`` in ``quarter``
+                symmetry, it is automatically divided by 4.0.
+            radial_profile: ``"uniform"``, ``"cosine"``, ``"beavrs"``, or ``"custom"``.
+            assembly_power_map: Matrix ``(n_ay, n_ax)`` or dict ``{(ay, ax): factor}``.
+            intra_assembly_profile: ``"uniform"`` or ``"cosine"`` in ``pin_by_pin`` blocks.
+            axial_profile: ``"sine"``, ``"uniform"``, or ``"polynomial"``.
+            axial_sine_shift: Dimensionless peak dislocation ``(z_peak - H/2) / H`` in ``[-0.45, +0.45]``.
+            axial_poly_coeffs: Up to 5 coefficients ``[c0..c4]`` for 4th-order polynomial profile.
+            axial_poly_coord: ``"normalized"`` (``z/H``) or ``"z_m"`` (physical ``z`` [m]).
         """
         if total_power_w < 0.0 or not math.isfinite(total_power_w):
-            raise ValueError(f"total_power_w deve ser finito e >= 0, recebido {total_power_w}.")
+            raise ValueError(f"total_power_w must be finite and >= 0, got {total_power_w}.")
 
         domain_power_w = total_power_w / self.symmetry_factor if is_full_core_power else total_power_w
         n_z = self.geometry.n_z
         dz = self.geometry.dz
         z_nodes = self.geometry.z_nodes
-        z_mid = 0.5 * (z_nodes[:-1] + z_nodes[1:])
         height_eff = float(z_nodes[-1] - z_nodes[0])
 
-        ax_key = axial_profile.strip().lower()
-        if ax_key == "sine":
-            ax_base = np.sin(np.pi * (z_mid - z_nodes[0]) / height_eff)
-            ax_mean = float(np.sum(ax_base * dz) / max(height_eff, 1e-12))
-            ax_base = ax_base / max(ax_mean, 1e-12)
-        elif ax_key == "uniform":
-            ax_base = np.ones(n_z, dtype=np.float64)
-        else:
-            raise ValueError(f"axial_profile inválido: '{axial_profile}'. Use 'sine' ou 'uniform'.")
+        ax_base = build_axial_power_factors(
+            z_nodes,
+            axial_profile=axial_profile,
+            axial_sine_shift=axial_sine_shift,
+            axial_poly_coeffs=axial_poly_coeffs,
+            axial_poly_coord=axial_poly_coord,
+        )
 
-        # Fatores radiais por elemento (no domínio simulado)
+        # Radial factors per assembly (in the simulated domain)
         rad_key = radial_profile.strip().lower()
         n_ay, n_ax = self.core_grid_shape
         assy_factors = np.ones(self.n_assemblies, dtype=np.float64)
 
         if rad_key == "custom" or assembly_power_map is not None:
             if assembly_power_map is None:
-                raise ValueError("radial_profile='custom' requer `assembly_power_map`.")
+                raise ValueError("radial_profile='custom' requires `assembly_power_map`.")
             if isinstance(assembly_power_map, Mapping):
                 for s in self.assembly_slots:
                     assy_factors[s.slot_index] = float(assembly_power_map.get((s.ay, s.ax), 1.0))
@@ -967,13 +1117,13 @@ class CoreModel:
                 arr_map = np.asarray(assembly_power_map, dtype=np.float64)
                 if arr_map.shape != (n_ay, n_ax):
                     raise ValueError(
-                        f"assembly_power_map deve ter shape {(n_ay, n_ax)}, recebido {arr_map.shape}."
+                        f"assembly_power_map must have shape {(n_ay, n_ax)}, got {arr_map.shape}."
                     )
                 for s in self.assembly_slots:
                     assy_factors[s.slot_index] = float(arr_map[s.ay, s.ax])
         elif rad_key == "beavrs":
             if (n_ay, n_ax) != (15, 15):
-                raise ValueError("radial_profile='beavrs' requer grade 15x15.")
+                raise ValueError("radial_profile='beavrs' requires a 15x15 grid.")
             bmap = build_beavrs_radial_power_map()
             for s in self.assembly_slots:
                 assy_factors[s.slot_index] = float(bmap[s.ay, s.ax])
@@ -1017,14 +1167,14 @@ class CoreModel:
             assy_factors[:] = 1.0
         else:
             raise ValueError(
-                f"radial_profile inválido: '{radial_profile}'. "
-                "Use 'uniform', 'cosine', 'beavrs' ou 'custom'."
+                f"Invalid radial_profile: '{radial_profile}'. "
+                "Use 'uniform', 'cosine', 'beavrs', or 'custom'."
             )
 
         if np.any(assy_factors < 0.0) or not np.all(np.isfinite(assy_factors)):
-            raise ValueError("Fatores radiais de potência contêm valores inválidos/negativos.")
+            raise ValueError("Radial power factors contain invalid/negative values.")
 
-        # Fator de aquecimento gama direto no canal de bypass (se habilitado)
+        # Direct gamma heating factor in the bypass channel (if enabled)
         gamma_frac = (
             self.bypass_spec.gamma_heating_fraction
             if (self.bypass_channel_id is not None and self.bypass_spec is not None)
@@ -1033,18 +1183,18 @@ class CoreModel:
         active_power_w = domain_power_w * (1.0 - gamma_frac)
         bypass_power_w = domain_power_w * gamma_frac
 
-        # Monta pesos não-normalizados por vareta (n_z, n_rods)
+        # Assemble unnormalized per-rod weights (n_z, n_rods)
         n_rods = self.rod_topology.n_rods
         q_rod_raw = np.zeros((n_z, n_rods), dtype=np.float64)
 
         intra_key = intra_assembly_profile.strip().lower()
         if intra_key not in ("uniform", "cosine"):
             raise ValueError(
-                f"intra_assembly_profile inválido: '{intra_assembly_profile}'. "
-                "Use 'uniform' ou 'cosine'."
+                f"Invalid intra_assembly_profile: '{intra_assembly_profile}'. "
+                "Use 'uniform' or 'cosine'."
             )
 
-        # Perfis axiais customizados por elemento (se fornecidos)
+        # Custom per-assembly axial profiles (if provided)
         slot_axial: dict[int, NDArray[np.float64]] = {}
         if assembly_axial_profiles is not None:
             for (ay, ax), prof in assembly_axial_profiles.items():
@@ -1052,12 +1202,12 @@ class CoreModel:
                     p_arr = np.asarray(prof, dtype=np.float64).ravel()
                     if p_arr.shape != (n_z,):
                         raise ValueError(
-                            f"Perfil axial em {(ay, ax)} deve ter tamanho {n_z}, recebido {p_arr.shape}."
+                            f"Axial profile at {(ay, ax)} must have length {n_z}, got {p_arr.shape}."
                         )
                     p_mean = float(np.sum(p_arr * dz) / max(height_eff, 1e-12))
                     slot_axial[self._slot_by_coord[(ay, ax)]] = p_arr / max(p_mean, 1e-12)
 
-        # Pré-computa perfil intra-elemento cossenoidal (se solicitado)
+        # Pre-compute cosine intra-assembly profile (if requested)
         slot_centers = {
             s.slot_index: (0.5 * (s.bounds[0] + s.bounds[2]), 0.5 * (s.bounds[1] + s.bounds[3]))
             for s in self.assembly_slots
@@ -1069,7 +1219,7 @@ class CoreModel:
         rod_coarse = self.rod_topology.rod_is_coarse
         scales = self.rod_topology.rod_power_scale
 
-        # Calcula fator intra-elemento normalizado por elemento
+        # Compute normalized intra-assembly factor per assembly
         intra_rod_factor = np.ones(n_rods, dtype=np.float64)
         if intra_key == "cosine" and intra_peaking_factor > 1.0:
             for s in self.assembly_slots:
@@ -1115,7 +1265,7 @@ class CoreModel:
             ax_vec = slot_axial.get(s_idx, ax_base)
             q_rod_raw[:, r] = assy_factors[s_idx] * intra_rod_factor[r] * ax_vec
 
-        # Normaliza exatamente para active_power_w
+        # Normalize exactly to active_power_w
         raw_total_w = float(np.sum((q_rod_raw * scales[None, :]) * dz[:, None]))
         if raw_total_w > 0.0 and active_power_w > 0.0:
             q_rod_physical = q_rod_raw * (active_power_w / raw_total_w)
@@ -1141,9 +1291,9 @@ class CoreModel:
         assembly_t_inlet_k: Mapping[tuple[int, int], float] | None = None,
         assembly_flow_factors: Mapping[tuple[int, int], float] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-        """Constrói `(mass_flow_in, enthalpy_in, pressure_out)` respeitando bypass, bloqueios e tilt."""
+        """Build `(mass_flow_in, enthalpy_in, pressure_out)` respecting bypass, blockages, and tilt."""
         if total_mass_flow_kg_s <= 0.0 or not math.isfinite(total_mass_flow_kg_s):
-            raise ValueError("total_mass_flow_kg_s deve ser positivo e finito.")
+            raise ValueError("total_mass_flow_kg_s must be positive and finite.")
         m_dom = (
             total_mass_flow_kg_s / self.symmetry_factor
             if is_full_core_flow
@@ -1177,10 +1327,10 @@ class CoreModel:
 
         w_sum = float(np.sum(weights))
         if w_sum <= 0.0:
-            raise ValueError("Nenhum canal ativo aberto na entrada para receber vazão.")
+            raise ValueError("No active open channel at inlet to receive flow.")
         m_in += m_active_tot * (weights / w_sum)
 
-        # Converte temperaturas de entrada em entalpias usando a FluidTable2D
+        # Convert inlet temperatures to enthalpies using FluidTable2D
         h_cache: dict[float, float] = {}
 
         def _t_to_h(t_target: float) -> float:
@@ -1223,13 +1373,13 @@ class CoreModel:
         state: SubchannelState,
         fuel_state: Any | None = None,
     ) -> list[AssemblySummary]:
-        """Agrega KPIs termohidráulicos por elemento combustível para análise e GUI."""
+        """Aggregate thermal-hydraulic KPIs per fuel assembly for analysis and GUI."""
         summaries: list[AssemblySummary] = []
         dz = self.geometry.dz
         rod_assy = self.rod_topology.rod_assembly_idx
         rod_gt = self.rod_topology.rod_is_guide_tube
 
-        # Fração de pertencimento por canal (evita dupla contagem de canais compartilhados em shared_boundary)
+        # Ownership fraction per channel (avoids double-counting shared channels in shared_boundary)
         ch_owners = np.zeros(self.geometry.n_ch, dtype=np.float64)
         for s in self.assembly_slots:
             for cid in s.channel_ids:
@@ -1333,7 +1483,7 @@ class CoreModel:
         ax: int,
         state: SubchannelState,
     ) -> dict[str, Any]:
-        """Extrai os mapas 2D locais `(ny_local, nx_local)` de um elemento para drill-down na GUI."""
+        """Extract local 2D maps `(ny_local, nx_local)` of an assembly for GUI drill-down."""
         slot = self.get_slot(ay, ax)
         ny, nx = slot.ny_local, slot.nx_local
         ch_grid = np.asarray(slot.local_grid_channel_ids, dtype=np.int32)
@@ -1377,7 +1527,7 @@ class CoreModel:
         }
 
 
-# ==================== CONSTRUTOR MULTI-ESCALA DE NÚCLEO ====================
+# ==================== MULTI-SCALE CORE BUILDER ====================
 
 
 @dataclass
@@ -1398,17 +1548,17 @@ class _CellRec:
     ix_local: int
     spider_weight: float
     is_bypass: bool = False
-    # Limites inferiores não-recortados (preservam o centroide físico exato em simetria 1/4)
+    # Unclipped lower bounds (preserve exact physical centroid in quarter symmetry)
     x0_phys: float | None = None
     y0_phys: float | None = None
-    # Fatores locais de bocal/bloqueio (acumulados sobre todas as posições fundidas)
+    # Local nozzle/blockage factors (accumulated over all merged positions)
     inlet_k_extra: float = 0.0
     inlet_eps: float = 0.0
     outlet_k_extra: float = 0.0
     outlet_eps: float = 0.0
     coarse_group_hint: int = 0
     local_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
-    # Metadados de heterogeneidade por tipo de elemento (v0.3.2)
+    # Per-assembly-type heterogeneity metadata (v0.3.2)
     assembly_type_id: int = 0
     type_area_contrib: dict[int, float] = field(default_factory=dict)
     slot_orig_cells: dict[int, tuple[int, int]] = field(default_factory=dict)
@@ -1416,7 +1566,7 @@ class _CellRec:
 
 @dataclass
 class _CompiledAssemblyType:
-    """Pré-computação geométrica local `[0, P_assy] x [0, P_assy]` de um tipo de elemento."""
+    """Local geometric precomputation `[0, P_assy] x [0, P_assy]` for an assembly type."""
 
     type_id: int
     spec: CoreAssemblyTypeSpec
@@ -1448,14 +1598,14 @@ def _compile_assembly_type(
     p_assy: float,
     default_spacer_grids: tuple[SpacerGridSpec, ...],
 ) -> _CompiledAssemblyType:
-    """Pré-computa subcanais base, bowing exato e verificações de folga de um tipo de elemento."""
+    """Precompute base subchannels, exact bowing, and clearance checks for an assembly type."""
     assy = spec.assembly
     n_rods = assy.n_rods
     pin_p = assy.pitch
     g_inter = p_assy - n_rods * pin_p
     if g_inter < -1.0e-12:
         raise ValueError(
-            f"Tipo de elemento '{spec.name}' tem n_rods*pitch = {n_rods * pin_p * 1e3:.3f} mm "
+            f"Assembly type '{spec.name}' has n_rods*pitch = {n_rods * pin_p * 1e3:.3f} mm "
             f"> assembly_pitch = {p_assy * 1e3:.3f} mm."
         )
     w_edge = 0.5 * pin_p + 0.5 * max(0.0, g_inter)
@@ -1491,7 +1641,7 @@ def _compile_assembly_type(
             pin_x_loc[ry, rx] += dx
             pin_y_loc[ry, rx] += dy
 
-    # Guarda física estrita: nenhum pino pode colidir com vizinho nem com a borda do elemento
+    # Strict physical guard: no pin may collide with a neighbor or the assembly boundary
     min_clear = 1.0e-5
     for ry in range(n_rods):
         for rx in range(n_rods):
@@ -1505,8 +1655,8 @@ def _compile_assembly_type(
                 or p_assy - (py + rp) < min_clear
             ):
                 raise ValueError(
-                    f"Pino ({ry}, {rx}) do tipo '{spec.name}' ultrapassa ou toca a fronteira "
-                    f"do elemento após dilatação/bowing (centro=({px * 1e3:.3f}, {py * 1e3:.3f}) mm, "
+                    f"Pin ({ry}, {rx}) of type '{spec.name}' exceeds or touches the assembly "
+                    f"boundary after swelling/bowing (center=({px * 1e3:.3f}, {py * 1e3:.3f}) mm, "
                     f"R={rp * 1e3:.3f} mm, P_assy={p_assy * 1e3:.3f} mm)."
                 )
             for dry, drx in ((0, 1), (1, 0), (1, 1), (1, -1)):
@@ -1519,9 +1669,9 @@ def _compile_assembly_type(
                     clearance = dist - (rp + float(pin_radii[ny, nx]))
                     if clearance < min_clear:
                         raise ValueError(
-                            f"Colisão/interpenetração entre pinos ({ry}, {rx}) e ({ny}, {nx}) no tipo "
-                            f"'{spec.name}' após dilatação/bowing: folga = {clearance * 1e3:.4f} mm "
-                            f"(mínimo permitido = 0.0100 mm)."
+                            f"Collision/interpenetration between pins ({ry}, {rx}) and ({ny}, {nx}) in type "
+                            f"'{spec.name}' after swelling/bowing: clearance = {clearance * 1e3:.4f} mm "
+                            f"(minimum allowed = 0.0100 mm)."
                         )
 
     base_cell_area = np.empty((n_side, n_side), dtype=np.float64)
@@ -1557,7 +1707,7 @@ def _compile_assembly_type(
                 a_c = float(local_widths[ix] * local_widths[iy]) - s_area
                 if a_c <= 0.0:
                     raise ValueError(
-                        f"Área não positiva no subcanal base ({iy}, {ix}) do tipo '{spec.name}'."
+                        f"Non-positive area in base subchannel ({iy}, {ix}) of type '{spec.name}'."
                     )
                 base_cell_area[iy, ix] = a_c
                 base_cell_pw_rod[iy, ix] = s_pw
@@ -1585,7 +1735,7 @@ def _compile_assembly_type(
                 rp = float(pin_radii[ry, rx])
                 is_gt_pin = bool(gt_mask[ry, rx])
                 circ = two_pi * rp
-                # Identifica todas as células (iy, ix) intersectadas pelo círculo deslocado
+                # Identify all (iy, ix) cells intersected by the displaced circle
                 iy_lo = max(0, int(np.searchsorted(local_edges, py - rp, side="right")) - 1)
                 iy_hi = min(n_side - 1, int(np.searchsorted(local_edges, py + rp, side="left")))
                 ix_lo = max(0, int(np.searchsorted(local_edges, px - rp, side="right")) - 1)
@@ -1628,8 +1778,8 @@ def _compile_assembly_type(
         if np.any(base_cell_area <= 0.0):
             bad = np.argwhere(base_cell_area <= 0.0)[0]
             raise ValueError(
-                f"Área não positiva no subcanal base ({int(bad[0])}, {int(bad[1])}) do tipo "
-                f"'{spec.name}' após dilatação/bowing."
+                f"Non-positive area in base subchannel ({int(bad[0])}, {int(bad[1])}) of type "
+                f"'{spec.name}' after swelling/bowing."
             )
 
     d_avg = float(np.mean(2.0 * pin_radii))
@@ -1669,7 +1819,7 @@ def _compile_assembly_type(
 def _clip_box_to_quadrant(
     x0: float, y0: float, x1: float, y1: float, tol: float = 1e-11
 ) -> tuple[float, float, float, float, float, float] | None:
-    """Recorta `[x0, x1] x [y0, y1]` para o primeiro quadrante `x >= 0, y >= 0`."""
+    """Clip `[x0, x1] x [y0, y1]` to the first quadrant `x >= 0, y >= 0`."""
     if x1 <= tol or y1 <= tol:
         return None
     nx0 = max(x0, 0.0)
@@ -1684,11 +1834,11 @@ def _clip_box_to_quadrant(
 
 
 class ReactorCoreBuilder:
-    """Construtor multi-escala de núcleo PWR (Lumped, Zooming 2-way e Full-Core 360°/1/4).
+    """Multi-scale PWR core builder (Lumped, 2-way Zooming, and Full-Core 360°/1/4).
 
-    Compila qualquer mapa 2D de elementos + `PWRAssembly` + bocais inferior/superior +
-    bloqueios parciais/totais + posição da aranha (RCCA) + canal de bypass para um
-    `CoreModel` contendo uma `SubchannelGeometry` SoA padrão (Anel 0A).
+    Compiles any 2D assembly map + `PWRAssembly` + lower/upper nozzles +
+    partial/total blockages + RCCA spider position + bypass channel into a
+    `CoreModel` containing a standard SoA `SubchannelGeometry` (Ring 0A).
     """
 
     def __init__(
@@ -1714,26 +1864,26 @@ class ReactorCoreBuilder:
     ) -> None:
         mask = np.asarray(core_mask, dtype=np.bool_)
         if mask.ndim != 2 or mask.shape[0] < 1 or mask.shape[1] < 1:
-            raise ValueError(f"core_mask deve ser 2D não vazia, recebido shape {mask.shape}.")
+            raise ValueError(f"core_mask must be non-empty 2D, got shape {mask.shape}.")
         if not np.any(mask):
-            raise ValueError("core_mask deve conter ao menos 1 elemento combustível ativo.")
+            raise ValueError("core_mask must contain at least 1 active fuel assembly.")
 
         sym_key = symmetry.strip().lower()
         if sym_key not in VALID_SYMMETRIES:
             raise ValueError(
-                f"symmetry inválida: '{symmetry}'. Use um de {sorted(VALID_SYMMETRIES)}."
+                f"Invalid symmetry: '{symmetry}'. Use one of {sorted(VALID_SYMMETRIES)}."
             )
         bm_key = boundary_mode.strip().lower()
         if bm_key not in VALID_BOUNDARY_MODES:
             raise ValueError(
-                f"boundary_mode inválido: '{boundary_mode}'. "
-                f"Use um de {sorted(VALID_BOUNDARY_MODES)}."
+                f"Invalid boundary_mode: '{boundary_mode}'. "
+                f"Use one of {sorted(VALID_BOUNDARY_MODES)}."
             )
         def_fid = default_fidelity.strip().lower()
         if def_fid not in VALID_FIDELITIES:
             raise ValueError(
-                f"default_fidelity inválida: '{default_fidelity}'. "
-                f"Use um de {sorted(VALID_FIDELITIES)}."
+                f"Invalid default_fidelity: '{default_fidelity}'. "
+                f"Use one of {sorted(VALID_FIDELITIES)}."
             )
 
         self.assembly = assembly
@@ -1758,7 +1908,7 @@ class ReactorCoreBuilder:
         )
         if self.assembly_pitch < min_assy_pitch - 1e-12:
             raise ValueError(
-                f"assembly_pitch ({self.assembly_pitch * 1e3:.3f} mm) não pode ser menor que "
+                f"assembly_pitch ({self.assembly_pitch * 1e3:.3f} mm) cannot be smaller than "
                 f"n_rods * pitch ({min_assy_pitch * 1e3:.3f} mm)."
             )
 
@@ -1767,31 +1917,44 @@ class ReactorCoreBuilder:
             for (ay, ax), fid in assembly_fidelities.items():
                 fk = fid.strip().lower()
                 if fk not in VALID_FIDELITIES:
-                    raise ValueError(f"Fidelidade inválida em {(ay, ax)}: '{fid}'.")
+                    raise ValueError(f"Invalid fidelity at {(ay, ax)}: '{fid}'.")
                 self.assembly_fidelities[(int(ay), int(ax))] = fk
 
-        # Catálogo opcional de tipos distintos de elementos combustíveis (v0.3.2)
+        # Optional catalog of distinct fuel assembly types (v0.3.2)
         self.assembly_types: dict[str, CoreAssemblyTypeSpec] = {}
         if assembly_types is not None:
             if isinstance(assembly_types, Mapping):
                 for tname, tspec in assembly_types.items():
                     key_t = str(tname).strip()
                     if not key_t:
-                        raise ValueError("Nome de tipo em `assembly_types` não pode ser vazio.")
+                        raise ValueError("Type name in `assembly_types` cannot be empty.")
                     self.assembly_types[key_t] = tspec
             else:
                 for tspec in assembly_types:
                     self.assembly_types[tspec.name.strip()] = tspec
 
+        ref_total_len = assembly.total_axial_length
         for tname, tspec in self.assembly_types.items():
-            if abs(tspec.assembly.height - assembly.height) > 1.0e-6:
+            low_l = (
+                tspec.lower_nozzle_length
+                if tspec.lower_nozzle_length is not None
+                else tspec.assembly.lower_nozzle_length
+            )
+            up_l = (
+                tspec.upper_nozzle_length
+                if tspec.upper_nozzle_length is not None
+                else tspec.assembly.upper_nozzle_length
+            )
+            cur_total_len = float(low_l + tspec.assembly.height + up_l)
+            if abs(cur_total_len - ref_total_len) > 1.0e-6:
                 raise ValueError(
-                    f"Tipo de elemento '{tname}' tem height={tspec.assembly.height:.4f} m, "
-                    f"diferente da altura ativa do núcleo ({assembly.height:.4f} m)."
+                    f"Assembly type '{tname}' has total axial length={cur_total_len:.6f} m "
+                    f"(active height={tspec.assembly.height:.4f} m), "
+                    f"different from the reference core total length ({ref_total_len:.6f} m)."
                 )
-            if tspec.assembly.n_rods * tspec.assembly.pitch > self.assembly_pitch + 1.0e-12:
+            if tspec.assembly.n_rods * tspec.assembly.pitch > self.assembly_pitch + 1.0e-6:
                 raise ValueError(
-                    f"Tipo de elemento '{tname}' tem n_rods*pitch = "
+                    f"Assembly type '{tname}' has n_rods*pitch = "
                     f"{tspec.assembly.n_rods * tspec.assembly.pitch * 1e3:.3f} mm > "
                     f"assembly_pitch ({self.assembly_pitch * 1e3:.3f} mm)."
                 )
@@ -1809,21 +1972,21 @@ class ReactorCoreBuilder:
                         continue
                     if tk not in valid_type_keys:
                         raise ValueError(
-                            f"Tipo de elemento desconhecido '{tk}' em {(ay, ax)}. "
-                            f"Tipos disponíveis: {sorted(valid_type_keys)}."
+                            f"Unknown assembly type '{tk}' at {(ay, ax)}. "
+                            f"Available types: {sorted(valid_type_keys)}."
                         )
                     self.assembly_type_map[(int(ay), int(ax))] = tk
             else:
                 if len(assembly_type_map) != n_ay_m:
                     raise ValueError(
-                        f"assembly_type_map deve ter {n_ay_m} linhas (mesmo shape de core_mask), "
-                        f"recebido {len(assembly_type_map)}."
+                        f"assembly_type_map must have {n_ay_m} rows (same shape as core_mask), "
+                        f"got {len(assembly_type_map)}."
                     )
                 for ay, row in enumerate(assembly_type_map):
                     if len(row) != n_ax_m:
                         raise ValueError(
-                            f"Linha {ay} de assembly_type_map deve ter {n_ax_m} colunas, "
-                            f"recebido {len(row)}."
+                            f"Row {ay} of assembly_type_map must have {n_ax_m} columns, "
+                            f"got {len(row)}."
                         )
                     for ax, cell_val in enumerate(row):
                         if cell_val is None:
@@ -1835,8 +1998,8 @@ class ReactorCoreBuilder:
                             continue
                         if tk not in valid_type_keys:
                             raise ValueError(
-                                f"Tipo de elemento desconhecido '{tk}' em ({ay}, {ax}). "
-                                f"Tipos disponíveis: {sorted(valid_type_keys)}."
+                                f"Unknown assembly type '{tk}' at ({ay}, {ax}). "
+                                f"Available types: {sorted(valid_type_keys)}."
                             )
                         self.assembly_type_map[(ay, ax)] = tk
 
@@ -1858,13 +2021,9 @@ class ReactorCoreBuilder:
         assembly_types: Mapping[str, CoreAssemblyTypeSpec] | Sequence[CoreAssemblyTypeSpec] | None = None,
         assembly_type_map: Sequence[Sequence[str | None]] | Mapping[tuple[int, int], str] | None = None,
     ) -> ReactorCoreBuilder:
-        """Preset de referência Westinghouse 17x17 VERA/BEAVRS (193 elementos, P_assy=215.036 mm)."""
-        assy = PWRAssembly.westinghouse_17x17(
+        """BEAVRS 17x17 OFA reference preset (Horelik et al., 2016: 193 assy., P_assy=215.0364 mm)."""
+        assy = PWRAssembly.beavrs_17x17(
             n_z=n_z,
-            height=3.6576,
-            pitch=12.60e-3,
-            rod_diameter=9.50e-3,
-            guide_tube_diameter=12.24e-3,
             boundary_condition="symmetry",
         )
         fids = {(int(ay), int(ax)): "pin_by_pin" for (ay, ax) in (zoom_assemblies or ())}
@@ -1873,7 +2032,7 @@ class ReactorCoreBuilder:
             assembly=assy,
             core_mask=build_beavrs_core_mask(),
             name=f"beavrs_17x17_{symmetry}_{default_fidelity}",
-            assembly_pitch=215.036e-3,
+            assembly_pitch=215.0364e-3,
             symmetry=symmetry,
             boundary_mode=boundary_mode,
             default_fidelity=default_fidelity,
@@ -1906,9 +2065,9 @@ class ReactorCoreBuilder:
         assembly_types: Mapping[str, CoreAssemblyTypeSpec] | Sequence[CoreAssemblyTypeSpec] | None = None,
         assembly_type_map: Sequence[Sequence[str | None]] | Mapping[tuple[int, int], str] | None = None,
     ) -> ReactorCoreBuilder:
-        """Constrói um mini-núcleo quadrado N x N elementos (ex.: 2x2 ou 3x3 VERA Prob. 4)."""
+        """Build a square N x N mini-core (e.g., 2x2 or 3x3 VERA Prob. 4)."""
         if n_assemblies_side < 1:
-            raise ValueError("n_assemblies_side deve ser >= 1.")
+            raise ValueError("n_assemblies_side must be >= 1.")
         mask = np.ones((n_assemblies_side, n_assemblies_side), dtype=np.bool_)
         fids = {(int(ay), int(ax)): "pin_by_pin" for (ay, ax) in (zoom_assemblies or ())}
         return cls(
@@ -1930,7 +2089,7 @@ class ReactorCoreBuilder:
         )
 
     def build(self) -> CoreModel:
-        """Compila a especificação multi-escala (homogênea ou heterogênea) em `CoreModel` SoA."""
+        """Compile the multi-scale specification (homogeneous or heterogeneous) into a SoA `CoreModel`."""
         tol = 1.0e-9
         assy = self.assembly
         pin_p = assy.pitch
@@ -1940,7 +2099,7 @@ class ReactorCoreBuilder:
         quarter = self.symmetry == "quarter"
         sym_factor = 4.0 if quarter else 1.0
 
-        # Dicionários rápidos de consulta para bocais, bloqueios e aranha
+        # Fast lookup dictionaries for nozzles, blockages, and spider
         ln = self.lower_nozzle
         un = self.upper_nozzle
         ln_assy_k = dict(ln.assembly_k_loss) if ln else {}
@@ -1954,7 +2113,7 @@ class ReactorCoreBuilder:
         un_sub_blk = dict(un.subchannel_blockage) if un else {}
         spider = un.spider if un else None
 
-        # 1. Identifica os elementos ativos no domínio (full ou quarter) e seus tipos
+        # 1. Identify active assemblies in the domain (full or quarter) and their types
         active_coords: list[tuple[int, int]] = []
         active_fid: dict[tuple[int, int], str] = {}
         for ay in range(n_ay):
@@ -1973,9 +2132,9 @@ class ReactorCoreBuilder:
                 active_fid[(ay, ax)] = self.assembly_fidelities.get((ay, ax), self.default_fidelity)
 
         if not active_coords:
-            raise ValueError("Nenhum elemento combustível ativo encontrado no setor selecionado.")
+            raise ValueError("No active fuel assembly found in the selected sector.")
 
-        # 1b. Compila catálogo ativo de tipos de elementos combustíveis (tipo 0 = 'default')
+        # 1b. Compile active catalog of fuel assembly types (type 0 = 'default')
         default_type_spec = self.assembly_types.get(
             "default",
             CoreAssemblyTypeSpec(
@@ -2015,7 +2174,7 @@ class ReactorCoreBuilder:
             or compiled_types[0].spec.fuel_spec is not None
         )
 
-        # 2. Gera lista inicial de células (antes da fusão shared_boundary) e registra varetas
+        # 2. Generate initial cell list (before shared_boundary merging) and register rods
         cells: list[_CellRec] = []
         local_cell_map: dict[tuple[int, int, int, int], int] = {}
         slot_bounds_list: list[tuple[float, float, float, float]] = []
@@ -2026,7 +2185,7 @@ class ReactorCoreBuilder:
         slot_spider_ins_list: list[float] = []
         slot_local_cell_grid_raw: list[list[list[int]]] = []
         slot_sub_raw_by_orig_list: list[dict[tuple[int, int], int]] = []
-        # Para bloqueios axiais em modos coarse: (raw_cid, { (iy_fine, ix_fine): area_overlap })
+        # For axial blockages in coarse modes: (raw_cid, { (iy_fine, ix_fine): area_overlap })
         slot_coarse_overlaps_list: list[list[tuple[int, dict[tuple[int, int], float], float]]] = []
 
         # (slot_idx, rod_x, rod_y, ry_loc, rx_loc, is_gt, is_coarse, power_scale, rod_diam, has_d_ovr, [(raw_c, w)])
@@ -2046,7 +2205,7 @@ class ReactorCoreBuilder:
             ]
         ] = []
 
-        # Posições físicas de pinos para subtração exata em gaps: snapped x_nom -> [(y_actual, dx_perp, r)]
+        # Physical pin positions for exact gap subtraction: snapped x_nom -> [(y_actual, dx_perp, r)]
         pin_centers_x: dict[int, list[tuple[float, float, float]]] = {}
         pin_centers_y: dict[int, list[tuple[float, float, float]]] = {}
 
@@ -2229,7 +2388,7 @@ class ReactorCoreBuilder:
                 slot_sub_raw_by_orig_list.append(sub_raw_by_orig)
                 slot_coarse_overlaps_list.append([])
 
-                # Registra varetas reais (e tubos guias) dentro do domínio deste elemento
+                # Register actual rods (and guide tubes) inside this assembly domain
                 for ry in range(n_rods_t):
                     py_nom = ay_y0_full + ctype.w_edge + ry * ctype.pin_p
                     for rx in range(n_rods_t):
@@ -2403,7 +2562,7 @@ class ReactorCoreBuilder:
                 slot_sub_raw_by_orig_list.append({})
                 slot_coarse_overlaps_list.append(coarse_overlaps)
 
-        # 3. Fusão de subcanais inter-elementos no modo `shared_boundary` (2 passes: X depois Y)
+        # 3. Inter-assembly subchannel merging in `shared_boundary` mode (2 passes: X then Y)
         n_raw = len(cells)
         parent = list(range(n_raw))
 
@@ -2501,7 +2660,7 @@ class ReactorCoreBuilder:
                     if cid_t is not None:
                         _merge_pair(cid_b, cid_t)
 
-        # Compacta células ativas finais -> índices globais 0 .. n_active_ch - 1
+        # Compact final active cells -> global indices 0 .. n_active_ch - 1
         final_cells: list[_CellRec] = []
         raw_to_final: dict[int, int] = {}
         for cid in range(n_raw):
@@ -2514,7 +2673,7 @@ class ReactorCoreBuilder:
         n_active_ch = len(final_cells)
         total_active_area = sum(c.area for c in final_cells)
 
-        # 4. Canal de bypass paralelo (se habilitado)
+        # 4. Parallel bypass channel (if enabled)
         bypass_ch_id: int | None = None
         if self.bypass is not None and self.bypass.enabled:
             byp_area = (
@@ -2556,7 +2715,7 @@ class ReactorCoreBuilder:
 
         n_ch = len(final_cells)
 
-        # Pesos de pertencimento por tipo (n_ch, n_types): f_{i,t} = A_{i,t} / A_i (0 no bypass)
+        # Per-type ownership weights (n_ch, n_types): f_{i,t} = A_{i,t} / A_i (0 in bypass)
         ch_type_weights = np.zeros((n_ch, n_types), dtype=np.float64)
         ch_type_id_arr = np.full(n_ch, -1, dtype=np.int32)
         for i, c in enumerate(final_cells):
@@ -2576,7 +2735,7 @@ class ReactorCoreBuilder:
                 ch_type_weights[i, c.assembly_type_id] = 1.0
                 ch_type_id_arr[i] = c.assembly_type_id
 
-        # 5. Constrói conectividade lateral (gaps) por varredura de faces compartilhadas O(N log N)
+        # 5. Build lateral connectivity (gaps) via O(N log N) shared-face sweep
         x_right_buckets: dict[int, list[int]] = {}
         x_left_buckets: dict[int, list[int]] = {}
         y_top_buckets: dict[int, list[int]] = {}
@@ -2604,7 +2763,7 @@ class ReactorCoreBuilder:
             seg_a: float,
             seg_b: float,
         ) -> float:
-            """Calcula largura livre s_g subtraindo cordas de pinos (incl. deslocados) no segmento."""
+            """Compute free width s_g by subtracting pin chords (incl. displaced pins) on the segment."""
             seg_len = seg_b - seg_a
             if not pins_on_line:
                 return seg_len
@@ -2625,7 +2784,7 @@ class ReactorCoreBuilder:
             ov_b: float,
             is_horizontal: bool,
         ) -> float | None:
-            """Largura euclidiana exata de gap fino dentro de elemento com bowing lateral."""
+            """Exact Euclidean width of a fine gap inside an assembly with lateral bowing."""
             common_slots = set(rec_a.slot_orig_cells.keys()) & set(rec_b.slot_orig_cells.keys())
             for s_com in common_slots:
                 ct = compiled_types[slot_type_id_list[s_com]]
@@ -2752,7 +2911,7 @@ class ReactorCoreBuilder:
             g_active.append(True)
             g_same_type.append(same_t)
 
-        # Varredura de faces verticais (gaps horizontais)
+        # Vertical face sweep (horizontal gaps)
         for xf_key, left_list in x_right_buckets.items():
             right_list = x_left_buckets.get(xf_key)
             if not right_list:
@@ -2774,7 +2933,7 @@ class ReactorCoreBuilder:
                         _register_gap(ci, cj, ov_a, ov_b, True, xf_key)
                     q += 1
 
-        # Varredura de faces horizontais (gaps verticais)
+        # Horizontal face sweep (vertical gaps)
         for yf_key, bot_list in y_top_buckets.items():
             top_list = y_bot_buckets.get(yf_key)
             if not top_list:
@@ -2796,7 +2955,7 @@ class ReactorCoreBuilder:
                         _register_gap(ci, cj, ov_a, ov_b, False, yf_key)
                     q += 1
 
-        # 6. Compila arrays SoA de canais, bocais inferior/superior (por tipo!), bloqueios e aranha
+        # 6. Compile SoA arrays for channels, lower/upper nozzles (per type!), blockages, and spider
         area_arr = np.empty(n_ch, dtype=np.float64)
         pw_arr = np.empty(n_ch, dtype=np.float64)
         ph_arr = np.empty(n_ch, dtype=np.float64)
@@ -2916,7 +3075,7 @@ class ReactorCoreBuilder:
 
         dh_arr = 4.0 * area_arr / np.maximum(pw_arr, 1e-12)
 
-        # Calibração automática da perda de entrada do canal de bypass (média ponderada sobre tipos)
+        # Automatic calibration of bypass channel inlet loss (weighted average over types)
         if bypass_ch_id is not None and self.bypass is not None:
             if ln is not None and ln.bypass_k_loss is not None:
                 inlet_k[bypass_ch_id] = ln.bypass_k_loss
@@ -2953,7 +3112,7 @@ class ReactorCoreBuilder:
             n_ch, gap_from_arr, gap_to_arr
         )
 
-        # Malha axial alinhada às grades espaçadoras e bloqueios axiais (homogêneo ou heterogêneo)
+        # Axial mesh aligned to spacer grids and axial blockages (homogeneous or heterogeneous)
         type_grids_all = tuple(ct.spacer_grids for ct in compiled_types)
         type_blks_all = tuple(ct.local_blockages for ct in compiled_types)
         has_any_grids = any(len(gs) > 0 for gs in type_grids_all)
@@ -3035,7 +3194,7 @@ class ReactorCoreBuilder:
                 coarse_group=coarse_grp,
             )
 
-            # Compila perdas localizadas de bloqueios axiais (por elemento ou por subcanal)
+            # Compile localized losses of axial blockages (per assembly or per subchannel)
             local_blk_k = np.zeros((n_z_eff, n_ch), dtype=np.float64)
             if has_any_local_blk:
                 for s_idx in range(len(active_coords)):
@@ -3053,7 +3212,7 @@ class ReactorCoreBuilder:
                         k_full = blk.effective_k_loss
 
                         if not blk.subchannels:
-                            # Aplica a todos os canais deste elemento (ponderado se compartilhado)
+                            # Apply to all channels of this assembly (weighted if shared)
                             grid_raw_s = slot_local_cell_grid_raw[s_idx]
                             seen_f: set[int] = set()
                             for row_r in grid_raw_s:
@@ -3075,7 +3234,7 @@ class ReactorCoreBuilder:
                                 for off, fr in enumerate(fracs):
                                     local_blk_k[c0 + off, fcid] += k_full * float(fr)
                         else:
-                            # Modo coarse (lumped_1ch / lumped_4ch): área ponderada pelos subcanais bloqueados
+                            # Coarse mode (lumped_1ch / lumped_4ch): area weighted by blocked subchannels
                             blk_set = set(blk.subchannels)
                             for rcid, sub_areas, a_tot_c in slot_coarse_overlaps_list[s_idx]:
                                 if a_tot_c <= 0.0:
@@ -3119,7 +3278,7 @@ class ReactorCoreBuilder:
                     compute_divfree_swirl=self.compute_divfree_swirl,
                 )
 
-        # 7. Compila RodTopology em CSR com os IDs finais pós-fusão
+        # 7. Compile RodTopology in CSR with the final post-merge IDs
         n_rods_tot = len(raw_rods)
         rod_ptr = np.zeros(n_rods_tot + 1, dtype=np.int32)
         rod_indices_list: list[int] = []
@@ -3181,7 +3340,7 @@ class ReactorCoreBuilder:
             rod_has_diameter_override=rod_d_ovr_arr,
         )
 
-        # 8. Compila AssemblySlotInfo finais com mapeamentos locais -> globais
+        # 8. Compile final AssemblySlotInfo with local -> global mappings
         slots_info: list[AssemblySlotInfo] = []
         slot_by_coord: dict[tuple[int, int], int] = {}
         slot_has_ax_blk: list[bool] = []

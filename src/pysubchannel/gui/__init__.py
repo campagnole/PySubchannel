@@ -1,4 +1,4 @@
-"""Interface gráfica web local do PySubchannel."""
+"""Local web graphical interface for PySubchannel."""
 
 from pysubchannel.gui.server import launch_gui
 

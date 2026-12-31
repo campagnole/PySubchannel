@@ -1,13 +1,13 @@
-"""Testes de remapeamento axial de checkpoints e reaproveitamento como Condição Inicial (v0.5.3).
+"""Tests for axial checkpoint remapping and reuse as an Initial Condition (v0.5.3).
 
-Valida:
-  - Persistência de `SessionCheckpoint.z_nodes` (`geom_z_nodes`) e retrocompatibilidade sem o campo;
-  - Precisão analítica 1D da interpolação axial (`12 → 24` e `24 → 12`), perfil suave senoidal
-    e preservação de `inf` em `dnbr`/`chf` sem gerar `NaN`;
-  - Conservação exata de massa (`< 1e-12`), energia (`< 1e-11`) e simetria 2×2 (`max |w'| < 1e-12`)
-    em: (a) warm-start estacionário, (b) partida transiente de `*_RES` estacionário (com auto-init
-    de `fuel_state` e cinética 0D + decaimento) e (c) continuação transiente `0..0.5 s → 0.5..1.0 s`;
-  - Rejeição clara quando `(n_ch, n_gap)` difere ou `allow_axial_interpolation: false` com `n_z` distinto.
+Validates:
+  - Persistence of `SessionCheckpoint.z_nodes` (`geom_z_nodes`) and backward compatibility without the field;
+  - 1D analytical accuracy of axial interpolation (`12 -> 24` and `24 -> 12`), smooth sinusoidal profile,
+    and preservation of `inf` in `dnbr`/`chf` without producing `NaN`;
+  - Exact conservation of mass (`< 1e-12`), energy (`< 1e-11`), and 2x2 symmetry (`max |w'| < 1e-12`)
+    for: (a) steady-state warm-start, (b) transient start from a steady-state `*_RES` (with auto-init
+    of `fuel_state` and 0D kinetics + decay heat), and (c) transient continuation `0..0.5 s -> 0.5..1.0 s`;
+  - Clear rejection when `(n_ch, n_gap)` differs or `allow_axial_interpolation: false` with a different `n_z`.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def _solve_sym_2x2(n_z: int, *, q_lin: float = 18.0e3, solve_fuel: bool = False)
 
 
 def test_checkpoint_z_nodes_roundtrip_and_legacy_compat(tmp_path: Path) -> None:
-    """`geom_z_nodes` sobrevive a save_npz/load_npz; checkpoints legados sem o campo carregam limpo."""
+    """`geom_z_nodes` survives save_npz/load_npz; legacy checkpoints without the field load cleanly."""
     sess = _solve_sym_2x2(n_z=8)
     ckpt = sess.save_checkpoint()
     assert ckpt.z_nodes is not None
@@ -76,7 +76,7 @@ def test_checkpoint_z_nodes_roundtrip_and_legacy_compat(tmp_path: Path) -> None:
     assert loaded.z_nodes is not None
     assert np.allclose(loaded.z_nodes, sess.geom.z_nodes, rtol=0.0, atol=1e-15)
 
-    # Simula checkpoint legado removendo `geom_z_nodes`
+    # Simulate legacy checkpoint by removing `geom_z_nodes`
     legacy_path = tmp_path / "ckpt_legacy.npz"
     with np.load(npz_path, allow_pickle=False) as raw:
         filtered = {k: raw[k] for k in raw.files if k != "geom_z_nodes"}
@@ -90,7 +90,7 @@ def test_checkpoint_z_nodes_roundtrip_and_legacy_compat(tmp_path: Path) -> None:
 
 
 def test_remap_checkpoint_axial_analytical_linear_sin_and_inf_safe() -> None:
-    """Interpolação axial 1D é exata para campo linear (`12→24`, `24→12`), suave e preserva `inf`."""
+    """1D axial interpolation is exact for linear fields (`12->24`, `24->12`), smooth, and preserves `inf`."""
     src_12 = _solve_sym_2x2(n_z=12)
     src_24 = _solve_sym_2x2(n_z=24)
 
@@ -105,7 +105,7 @@ def test_remap_checkpoint_axial_analytical_linear_sin_and_inf_safe() -> None:
     ckpt_12.state.chf[:, :] = np.inf
     ckpt_12.state.dnbr[2, 0] = 2.0
 
-    # Refinamento 12 -> 24
+    # Refinement 12 -> 24
     rem_24 = remap_checkpoint_axial(ckpt_12, src_24.geom)
     xi_n24 = np.linspace(0.0, 1.0, 25)
     xi_c24 = 0.5 * (xi_n24[:-1] + xi_n24[1:])
@@ -127,7 +127,7 @@ def test_remap_checkpoint_axial_analytical_linear_sin_and_inf_safe() -> None:
         rtol=0.0,
         atol=1e-12,
     )
-    # Células interiores [1:-1] interpolam linear exato; extremos clamped em xi_c12[0]/[-1] sem extrapolar
+    # Interior cells [1:-1] interpolate linearly exactly; endpoints clamped to xi_c12[0]/[-1] without extrapolating
     assert np.allclose(
         rem_24.state.linear_power[1:-1],
         (10.0e3 + 8.0e3 * xi_c24[1:-1])[:, None],
@@ -138,29 +138,29 @@ def test_remap_checkpoint_axial_analytical_linear_sin_and_inf_safe() -> None:
     assert np.allclose(rem_24.state.linear_power[-1], ckpt_12.state.linear_power[-1], rtol=0.0, atol=1e-12)
     assert not np.any(np.isnan(rem_24.state.dnbr))
     assert not np.any(np.isnan(rem_24.state.chf))
-    # Coluna 0 mistura finito (2.0) e inf -> interpola sem NaN sobre pontos finitos (2.0)
+    # Column 0 mixes finite (2.0) and inf -> interpolates over finite points (2.0) without NaN
     assert np.allclose(rem_24.state.dnbr[:, 0], 2.0, rtol=0.0, atol=1e-12)
-    # Coluna 1 totalmente inf -> preserva inf
+    # Column 1 is entirely inf -> preserves inf
     assert bool(np.all(np.isinf(rem_24.state.dnbr[:, 1])))
     assert bool(np.all(np.isinf(rem_24.state.chf[:, 0])))
 
-    # Engrossamento 24 -> 12 (perfil senoidal suave)
+    # Coarsening 24 -> 12 (smooth sinusoidal profile)
     ckpt_24 = src_24.save_checkpoint()
     ckpt_24.state.enthalpy[:, :] = (1.2e6 + 1.0e5 * np.sin(math.pi * xi_n24))[:, None]
     rem_12 = remap_checkpoint_axial(ckpt_24, src_12.geom)
     expected_sin = (1.2e6 + 1.0e5 * np.sin(math.pi * xi_n12))[:, None]
     assert np.allclose(rem_12.state.enthalpy, expected_sin, rtol=1e-6, atol=1e-3)
 
-    # Topologia incompatível (n_ch, n_gap diferente) levanta ValueError
+    # Incompatible topology (different n_ch, n_gap) raises ValueError
     assy_3x3 = PWRAssembly(n_rods=3, pitch=12.6e-3, rod_diameter=9.5e-3, height=2.0, n_z=12)
     geom_3x3 = assy_3x3.build_geometry()
-    with pytest.raises(ValueError, match="n_ch|n_gap|topologia|Compatibilidade|incompat"):
+    with pytest.raises(ValueError, match="n_ch|n_gap|topology|Compatibility|incompat"):
         remap_checkpoint_axial(ckpt_12, geom_3x3)
 
 
 def test_steady_warm_start_and_transient_from_steady_and_continuation(tmp_path: Path) -> None:
-    """Valida warm-start estacionário, partida transiente de estacionário (PKE/decaimento) e continuação."""
-    # 1. Caso estacionário base (n_z = 8, sem vareta, sem cinética) -> salva em steady_base_RES/
+    """Validate steady-state warm-start, transient start from steady-state (PKE/decay), and continuation."""
+    # 1. Base steady-state case (n_z = 8, no fuel rod, no kinetics) -> saves to steady_base_RES/
     steady_yaml = tmp_path / "steady_base.yaml"
     steady_yaml.write_text(
         """
@@ -194,7 +194,7 @@ solver:
     assert res_base.report.mass_balance_error < 1e-12
     assert res_base.report.energy_balance_error < 1e-11
 
-    # 2. Warm-start estacionário com n_z=12 e NOVA potência (20 kW/m): preserva nova potência e simetria 2×2
+    # 2. Steady-state warm-start with n_z=12 and NEW power (20 kW/m): preserves new power and 2x2 symmetry
     warm_yaml = tmp_path / "steady_warm_12.yaml"
     warm_yaml.write_text(
         f"""
@@ -233,12 +233,12 @@ solver:
     assert res_warm.report.mass_balance_error < 1e-12
     assert res_warm.report.energy_balance_error < 1e-11
     assert float(np.max(np.abs(res_warm.session.state.cross_flow))) < 1e-12
-    # Temperatura de saída sobe com o aumento de 18 -> 20 kW/m (nova CC preservada)
+    # Outlet temperature increases with the 18 -> 20 kW/m step (new BC preserved)
     assert float(np.mean(res_warm.session.state.temperature[-1, :])) > float(
         np.mean(res_base.session.state.temperature[-1, :])
     )
 
-    # 3. Transiente partindo de `steady_base_RES` (sem fuel/kinetics no checkpoint) + n_z=10 (interpolado)
+    # 3. Transient starting from `steady_base_RES` (no fuel/kinetics in checkpoint) + n_z=10 (interpolated)
     tr1_yaml = tmp_path / "tr_part1.yaml"
     tr1_yaml.write_text(
         f"""
@@ -300,7 +300,7 @@ transient:
     assert float(np.max(np.abs(res_tr1.session.state.cross_flow))) < 1e-12
     assert res_tr1.session.time == pytest.approx(0.5)
 
-    # 4. Continuação transiente 0.5 -> 1.0 s (reset_time: false)
+    # 4. Transient continuation 0.5 -> 1.0 s (reset_time: false)
     tr2_yaml = tmp_path / "tr_part2.yaml"
     tr2_yaml.write_text(
         f"""
@@ -358,7 +358,7 @@ transient:
     assert res_tr2.transient.max_energy_balance_error < 1e-11
     assert float(np.max(np.abs(res_tr2.session.state.cross_flow))) < 1e-12
 
-    # 5. Rejeição quando allow_axial_interpolation: false com n_z distinto
+    # 5. Rejection when allow_axial_interpolation: false with a different n_z
     bad_interp_yaml = tmp_path / "bad_no_interp.yaml"
     bad_interp_yaml.write_text(
         warm_yaml.read_text(encoding="utf-8").replace(
@@ -369,7 +369,7 @@ transient:
     with pytest.raises((ValueError, InputValidationError)):
         run_input_file(bad_interp_yaml, workdir=tmp_path, save_bundle=False)
 
-    # 6. Rejeição quando (n_ch, n_gap) difere (n_rods 2 -> 3)
+    # 6. Rejection when (n_ch, n_gap) differs (n_rods 2 -> 3)
     bad_topo_yaml = tmp_path / "bad_topo.yaml"
     bad_topo_yaml.write_text(
         warm_yaml.read_text(encoding="utf-8").replace("n_rods: 2", "n_rods: 3"),

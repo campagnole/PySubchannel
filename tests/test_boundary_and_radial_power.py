@@ -21,7 +21,7 @@ from pysubchannel.gui.service import SimulationService
 
 
 def test_symmetry_boundary_condition_equal_velocity_and_zero_crossflow() -> None:
-    """Com contorno 'symmetry' e potência uniforme, u(z) é idêntica em todos os subcanais."""
+    """With 'symmetry' boundary condition and uniform power, u(z) is identical in all subchannels."""
     fluid = build_analytic_pwr_table(constant_properties=False)
     backend = NumbaCPUBackend()
     cfg = SolverConfig(
@@ -48,9 +48,9 @@ def test_symmetry_boundary_condition_equal_velocity_and_zero_crossflow() -> None
         boundary_condition="wall",
     )
 
-    # Em 'symmetry' (P/2, sem parede), D_h é exatamente igual em cantos, bordas e internos
+    # With 'symmetry' (P/2, no wall), D_h is identical in corner, edge, and interior subchannels
     assert np.allclose(geom_sym.dh, geom_sym.dh[5], rtol=1e-14)
-    # Em 'wall', D_h de canto < borda < interno
+    # With 'wall', D_h satisfies corner < edge < interior
     assert geom_wall.dh[0] < geom_wall.dh[1] < geom_wall.dh[5]
 
     def _run(geom):
@@ -66,12 +66,12 @@ def test_symmetry_boundary_condition_equal_velocity_and_zero_crossflow() -> None
     st_sym = _run(geom_sym)
     st_wall = _run(geom_wall)
 
-    # Em simetria: velocidade axial idêntica em todos os subcanais e cross-flow nulo
+    # With symmetry: identical axial velocity in all subchannels and zero cross-flow
     u_ref = st_sym.axial_velocity[:, 5:6]
     assert np.allclose(st_sym.axial_velocity, u_ref, rtol=1e-11)
     assert float(np.max(np.abs(st_sym.cross_flow))) < 1e-11
 
-    # Conservação global exata
+    # Exact global conservation
     assert np.allclose(
         np.sum(st_sym.mass_flow, axis=1), float(np.sum(st_sym.mass_flow[0, :])), rtol=1e-12
     )
@@ -80,12 +80,12 @@ def test_symmetry_boundary_condition_equal_velocity_and_zero_crossflow() -> None
     q_tot = float(np.sum(st_sym.linear_power * geom_sym.dz[:, None]))
     assert math.isclose(e_out - e_in, q_tot, rel_tol=1e-11)
 
-    # Em parede/duto: velocidade de saída nos cantos/bordas é menor que nos canais internos
+    # With wall/duct: outlet velocity in corner/edge channels is lower than in interior channels
     assert float(st_wall.axial_velocity[-1, 0]) < float(st_wall.axial_velocity[-1, 1])
     assert float(st_wall.axial_velocity[-1, 1]) < float(st_wall.axial_velocity[-1, 5])
 
-    # Combinação incompatível deve levantar ValueError
-    with pytest.raises(ValueError, match="incompatível"):
+    # Incompatible combination must raise ValueError
+    with pytest.raises(ValueError, match="incompatible"):
         build_pwr_square_bundle(
             n_rods=3,
             pitch=12.6e-3,
@@ -98,9 +98,9 @@ def test_symmetry_boundary_condition_equal_velocity_and_zero_crossflow() -> None
 
 
 def test_radial_power_profiles_uniform_cosine_and_custom() -> None:
-    """Valida perfis radiais uniforme, cossenoidal 2D e personalizado (inclusive com tubos guias)."""
-    # 1. Cossenoidal 2D em elemento 17x17 Westinghouse com 25 tubos guias
-    assy = PWRAssembly.westinghouse_17x17(
+    """Validate uniform, 2D cosine, and custom radial profiles (including guide tubes)."""
+    # 1. 2D cosine in a 17x17 Westinghouse assembly with 25 guide tubes
+    assy = PWRAssembly.vera_17x17(
         n_z=12,
         boundary_condition="symmetry",
         spacer_grids=uniform_mv_grids(height=3.66, n_grids=3),
@@ -115,14 +115,14 @@ def test_radial_power_profiles_uniform_cosine_and_custom() -> None:
     assert np.all(f_cos[gt_mask] == 0.0)
     assert math.isclose(float(np.mean(f_cos[~gt_mask])), 1.0, rel_tol=1e-12)
     assert math.isclose(float(np.max(f_cos[~gt_mask])), 1.35, rel_tol=1e-6)
-    # Simetria octante perfeita
+    # Exact octant symmetry
     assert np.allclose(f_cos, f_cos.T, rtol=1e-13)
     assert np.allclose(f_cos, f_cos[::-1, :], rtol=1e-13)
     assert np.allclose(f_cos, f_cos[:, ::-1], rtol=1e-13)
-    # Varetas de canto têm potência menor que varetas próximas ao centro
+    # Corner rods have lower power than rods near the center
     assert f_cos[0, 0] < f_cos[7, 7]
 
-    # Potência total exata mesmo em malha axial não-uniforme alinhada às grades
+    # Exact total power even on a non-uniform axial mesh aligned to spacer grids
     geom = assy.build_geometry()
     q_avg = 18.0e3
     q_rod = assy.build_rod_power(
@@ -137,7 +137,7 @@ def test_radial_power_profiles_uniform_cosine_and_custom() -> None:
     q_total_exact = assy.n_fuel_rods * q_avg * assy.height
     assert math.isclose(q_total_sim, q_total_exact, rel_tol=1e-12)
 
-    # 2. Personalizado por vareta (preserva fatores exatos e zera tubos guias)
+    # 2. Custom per-rod profile (preserves exact factors and zeroes guide tubes)
     custom_3x3 = [
         [1.40, 1.10, 0.80],
         [1.10, 1.50, 0.90],
@@ -164,18 +164,18 @@ def test_radial_power_profiles_uniform_cosine_and_custom() -> None:
     )
     assert math.isclose(float(np.mean(f_cust_norm[~gt_center])), 1.0, rel_tol=1e-12)
 
-    # Validações de erro
+    # Error validations
     with pytest.raises(ValueError, match="shape"):
         build_radial_power_factors(3, "custom", custom_power_map=[[1.0, 1.0], [1.0, 1.0]])
-    with pytest.raises(ValueError, match="não negativos"):
+    with pytest.raises(ValueError, match="non-negative"):
         build_radial_power_factors(2, "custom", custom_power_map=[[1.0, -0.5], [1.0, 1.0]])
 
 
 def test_gui_service_symmetry_bc_and_radial_profiles(tmp_path: Path) -> None:
-    """Valida contorno 'symmetry' e perfis radiais 'uniform', 'cosine' e 'custom' via GUI."""
+    """Validate 'symmetry' BC and 'uniform', 'cosine', and 'custom' radial profiles via GUI."""
     svc = SimulationService(output_dir=tmp_path)
 
-    # 1. Simetria com potência uniforme: velocidade de saída idêntica em todos os subcanais
+    # 1. Symmetry with uniform power: identical outlet velocity in all subchannels
     res_sym = svc.run_yaml_text(
         """
 case:
@@ -208,7 +208,7 @@ fuel:
     assert res_sym["summary"]["mass_conservation_rel_err"] < 1e-12
     assert res_sym["summary"]["energy_conservation_rel_err"] < 1e-11
 
-    # 2. Cossenoidal 2D com contorno simétrico (feixe 5x5 para perfil radial bem resolvido)
+    # 2. 2D cosine with symmetry BC (5x5 bundle for a well-resolved radial profile)
     res_cos = svc.run_yaml_text(
         """
 case:
@@ -241,7 +241,7 @@ fuel:
     assert res_cos["summary"]["mass_conservation_rel_err"] < 1e-12
     assert res_cos["summary"]["energy_conservation_rel_err"] < 1e-11
 
-    # 3. Personalizado por vareta com canto (0, 0) muito quente
+    # 3. Custom per-rod profile with very hot (0, 0) corner rod
     res_cust = svc.run_yaml_text(
         """
 case:
@@ -272,7 +272,7 @@ fuel:
         save_results=False,
     )
     assert res_cust["meta"]["radial_profile"] == "custom"
-    # Subcanal de canto #0 (adjacente exclusivamente à vareta (0,0) = 1.80) é o mais quente
+    # Corner subchannel #0 (adjacent exclusively to rod (0,0) = 1.80) is the hottest
     assert res_cust["summary"]["hot_channel"] == 0
     assert res_cust["summary"]["mass_conservation_rel_err"] < 1e-12
     assert res_cust["summary"]["energy_conservation_rel_err"] < 1e-11

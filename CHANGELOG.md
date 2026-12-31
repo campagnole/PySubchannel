@@ -1,218 +1,337 @@
-# Histórico de Versões — PySubchannel
+# Version History — PySubchannel
+> **Versão em Português:** [CHANGELOG_pt.md](CHANGELOG_pt.md)
 
-Todas as mudanças relevantes de física, solver numérico, arquitetura e validação são documentadas neste arquivo. O projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
-
----
-
-## [Unreleased] — Próxima Versão (`0.6.0+`)
-
-> **Fronteira de versão:** A versão **`v0.5.4`** adiciona o benchmark acoplado 3D OpenMC ↔ PySubchannel **Test Case 2A (5×5 PWR)**, torna as exportações ParaView (`.vtu` + `.vtm` MultiBlock) e CSV/JSON saídas padrão (CLI, GUI e acoplamento) e habilita a abertura e reconstrução automática de qualquer pasta `*_RES/` na Web GUI — mantendo os kernels 1D originais (`numba_cpu.py` e `core/fuel.py`) e os contratos `CouplableThermalHydraulics` intocados.
-> **Regra obrigatória:** Qualquer futuro aprimoramento físico ou numérico deve avançar a versão em `pyproject.toml` e `src/pysubchannel/__init__.py` e executar `validation/psbt/run_psbt_validation.bat` (ou `.sh`) para registrar e comparar a nova linha de base em `validation/psbt/results/v<nova_versao>/`.
-
-### Aprimoramentos Planejados (`0.6.0+`)
-- **`v0.6.0` (Pós-CHF & Reversão):** curva completa de ebulição pós-CHF, `FluidTable2D` `format_version = 2` (vapor superaquecido $h > h_g$) e *upwind* axial bidirecional ($\dot{m} < 0$).
+All notable changes in physics, numerical solvers, architecture, and validation are documented in this file. The project follows [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ---
 
-## [0.5.4] — 2026-12-21 *(Acoplamento OpenMC Test Case 2A, ParaView Padrão & Carregamento de Resultados na GUI)*
+## [Unreleased] — Next Version (`0.7.0+`)
 
-### Adicionado
-- **Acoplamento Serial OpenMC ↔ PySubchannel — Test Case 2A (`docs/PHYSICS_SPEC.md` §12.8):**
-  - Helpers pino-a-pino em `src/pysubchannel/coupling/openmc_adapter.py`: `PinCellFeedback`, `HierarchicalConvergenceReport`, `pysc_pin_to_openmc_lattice_rc`, `compute_pin_effective_fuel_temperature` (Arnold & Dannels), `extract_pin_cell_feedback`, `map_pin_power_w_to_session`, `evaluate_hierarchical_convergence` e `build_constant_property_fluid_table`.
-  - Input declarativo [`examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml`](examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml) (aliases `test_case_2a` / `test_case_2a_5x5` em `io/examples_catalog.py`) e runner [`examples/multiphysics_coupling/run_test_case_2a_openmc.py`](examples/multiphysics_coupling/run_test_case_2a_openmc.py) com backends `auto|docker|native|surrogate`, fluido `iapws|constant`, `export_vtk=True` por padrão e pacote `test_case_2a_RES/` autossuficiente (ParaView `.vtm`/`.vtu` enriquecidos, `test_case_2a_axial_profiles.csv`, `test_case_2a_pins_3d.csv`, `test_case_2a_subchannels_3d.csv`, `test_case_2a_outlet.csv`, `test_case_2a_axial_hot.csv`, `coupling_history.csv`, `coupling_summary.json`, `coupled_fields_3d.npz` e `gui_result.json`).
-- **ParaView & Pós-Processamento Padrão (`src/pysubchannel/io/`):**
-  - `vtk_export.py`: suporte a `extra_cell_data` / `extra_rod_data` e nova função `export_multiblock_vtm(...)` (exportada em `pysubchannel.io`).
-  - `input_file.py` / `schema.py` / `cli.py` / `yaml_bridge.py` / `examples/**/*.yaml`: defaults de `outputs.summary_json`, `outputs.outlet_csv`, `outputs.axial_csv` e `outputs.vtk` alterados para `true` (opt-out via `vtk: false` ou `--no-vtk`).
-  - `runner.py`: helper reutilizável `export_standard_outputs(...)` gravando malhas em `vtk/` e guarda em `run_simulation_input(...)` evitando escrita em `Path.cwd()` em execuções puramente em memória.
-- **Carregamento Completo de `*_RES/` na Web GUI (`src/pysubchannel/gui/`):**
-  - `result_store.py` (`list_result_dirs(..., max_depth=1)`) e `workspace.py` (`max_depth=2`) para detectar automaticamente resultados em subpastas do `workdir`.
-  - `service.py`: reconstrução automática de `gui_result.json` a partir de `checkpoint.npz` + `input_snapshot.yaml` quando ausente, resolução automática de pasta pai contendo um único `*_RES`, `build_gui_result_from_built_session(...)`, coleta de artefatos (`meta.artifacts`) e metadados de acoplamento (`coupling`), e `export_last_vtk()` funcional também sobre resultados carregados.
-  - `server.py`: suporte a download seguro de artefatos do resultado carregado (inclusive fora do `workdir`, mantendo bloqueio contra *path traversal* `403`) e MIME types para `.vtm`/`.npz`.
-  - `static/index.html`, `static/app.js`, `static/styles.css`: botões **Abrir Resultado (`*_RES`)...**, links ParaView automáticos na barra superior, cards **Arquivos ParaView & Pós-Processamento** e **Acoplamento Neutrônica ↔ Termohidráulica** na aba **Dados & Tabela** e preenchimento automático dos gráficos de acoplamento.
+> **Version boundary:** Version **`v0.6.0`** is the clean-slate public open-source release introducing the zero-hardcoding pluggable closures registry (`ModelRegistry` + `pkgutil` auto-discovery across 14 categories), AI- and automation-friendly CLI (`list-models`, `list-presets`, `schema --json`, `validate --json`, `run --dry-run/--json` + `RUN_NAME_XXXX_summary.json`), starter YAML templates, legacy/internal artifact purge, and codebase deduplication while preserving bit-tight zero numerical drift against all verification and PSBT baselines.
+> **Mandatory rule:** Any future physical or numerical enhancement must bump the version in `pyproject.toml` and `src/pysubchannel/__init__.py` and run `validation/psbt/run_psbt_validation.bat` (or `.sh`) to record and compare against `validation/psbt/results/v0.4.0/`.
 
-### Alterado
-- `.gitignore`: adicionados `*_RES/`, `*_coupled_run/`, `*.vtm` e `*.pvd` para manter saídas locais fora do controle de versão.
+### Planned Enhancements (`0.7.0+`)
+- **`v0.7.0` (Post-CHF & Flow Reversal):** full post-CHF boiling curve, `FluidTable2D` `format_version = 2` (superheated steam $h > h_g$), and bidirectional axial *upwind* ($\dot{m} < 0$).
 
 ---
 
-## [0.5.3] — 2026-12-19 *(Paradigma de Arquivos, Exemplos Temáticos Protegidos, `NOME_RES` & Condição Inicial)*
+## [0.6.0] — 2026-12-31 *(Clean-Slate Public OSS Release, Zero-Hardcoding Pluggable Closures & AI-Friendly CLI)*
 
-### Adicionado
-- **Remapeamento Axial de Checkpoints & Condição Inicial (`docs/PHYSICS_SPEC.md` §12.7, `src/pysubchannel/session.py`):**
-  - `SessionCheckpoint.z_nodes` persistido em `.npz` como `geom_z_nodes` (compatibilidade retroativa com checkpoints antigos).
-  - Função `remap_checkpoint_axial(...)` com interpolação linear em coordenada axial normalizada $\xi \in [0, 1]$ (preservando `inf` em `dnbr`/`chf` e validando topologia `(n_ch, n_gap)`).
-  - `SubchannelSession.apply_initial_condition(..., allow_axial_interpolation=True, reset_time=False, for_transient=False)` suportando *warm-start* estacionário (preservando novas CCs/potência) e *restart*/continuação transiente (auto-inicializando `fuel_state` e `kinetics_state` ausentes).
-- **Catálogo Temático de Exemplos & Proteção `is_example` (`src/pysubchannel/io/examples_catalog.py`, `examples/`):**
-  - Reorganização de `examples/` em subpastas temáticas: `bundles/`, `grids_and_materials/`, `full_core/`, `transients/`, `benchmarks_psbt/`, `optimization_dakota/`, `multiphysics_coupling/` e `scripts/`.
-  - Proteção contra sobrescrita para arquivos dentro de `examples/`, com `case.is_example: true` em YAML ou `# pysubchannel-example: true` nas primeiras 15 linhas (inclusive para arquivos-exemplo próprios do usuário fora de `examples/`).
-  - Novo bloco opcional `initial_condition:` e campo `case.is_example` em `io/schema.py` e `io/input_file.py` com validação *banana*.
-- **Armazenamento Padronizado `<workdir>/<NOME>_RES/` (`src/pysubchannel/io/result_store.py`, `io/runner.py`, `io/cli.py`):**
-  - Bundle completo por simulação (`manifest.json`, `input_snapshot.yaml`, `checkpoint.npz`, `gui_result.json`, `transient_frames.json`, `core_drilldowns.json`, `summary.json`, CSVs e subpastas sob demanda `vtk/`, `dakota/`, `coupling/`) com detecção de defasagem (`stale`) via hash SHA-256 do snapshot.
-  - CLI alinhada com `--workdir`, subcomando `pysubchannel examples` (mantendo alias `presets`) e remoção automática da flag `is_example` em `pysubchannel init -o`.
-- **GUI Web Baseada em Arquivos (`src/pysubchannel/gui/`):**
-  - Novos módulos `workspace.py` (persistência de `workdir` e recentes em `~/.pysubchannel/gui_state.json`, atalhos rápidos, enumeração rápida de drives via `GetLogicalDrives`, criação segura de pastas e listagem instantânea sem `tkinter`) e `yaml_bridge.py` (patch cirúrgico do formulário lateral no YAML preservando blocos avançados não mapeados).
-  - Navegador de arquivos web embutido leve (`/api/fs/list`, `/api/fs/mkdir`) + importação nativa do navegador (`<input type="file">` e *Drag-and-Drop* via `/api/case/open-content`), eliminando completamente o subprocesso `tkinter` (`file_dialogs.py` removido).
-  - Barra fixa de projeto (**Novo / Abrir / Exemplos / Salvar / Salvar como / Resultados & CI**), tela inicial redesenhada, modais de exemplos/resultados/navegador de arquivos, badge `loaded`/`stale` e endpoints REST `/api/bootstrap`, `/api/examples*`, `/api/workspace*`, `/api/fs/*`, `/api/results/*`, `/api/case/*` e `/api/download-artifact`.
+### Added
+- **Zero-Hardcoding Pluggable Closure Architecture (`src/pysubchannel/closures/`, `docs/PHYSICS_SPEC.md` §12.14):**
+  - Replaced monolithic closure modules with a unified `ModelRegistry`, `@register_model(...)` decorator, `ModelMetadata` / `ParameterSpec` contracts, and automatic `pkgutil` discovery across **7 subpackages / 14 closure categories** (`friction`, `heat_transfer`, `boiling_heat_transfer`, `void_fraction`, `subcooled_boiling`, `two_phase_friction`, `two_phase_mixing`, `void_drift`, `chf`, `spacer_grid_loss`, `spacer_grid_mixing`, `spacer_grid_htc`, `nozzle_blockage`, `nozzle_spider`).
+  - Added `src/pysubchannel/closures/README.md` (<100 lines) and per-category `_base.py` (exact `@njit` Protocol signatures and SI units) + `_template.py` drop-in templates so new correlations require creating a single file with zero edits to solvers, validators, CLI, or GUI.
+  - Dynamically wired all layers to `ModelRegistry`: Numba 1D/2D solvers (`backends/base.py`, `numba_cpu.py`, `numba_cpu_deformed.py`, `core/fuel.py`, `core/grids.py`) resolve `@njit(cache=True)` callables once before iteration loops (zero Python overhead in hot loops); `io/schema.py` ("banana" + Draft 2020-12 JSON Schema) and `config/schema.py` (Pydantic v2) validate model names dynamically; Web GUI (`/api/bootstrap`, `/api/models`, `data-model-category` `<select>` elements) populates all 11 model dropdowns dynamically.
+  - Added `friction_model`, `heat_transfer_model`, `boiling_htc_model`, and `two_phase_friction_model` to `SolverConfig`, YAML `solver:` schema, and Web GUI Advanced Options.
+- **AI-Friendly Input Authoring, Non-Interactive CLI & Compact Run Summaries (`src/pysubchannel/io/cli.py`, `config/resolver.py`, `examples/templates/`):**
+  - Added `pysubchannel list-models [--category <cat>] [--json]`, `pysubchannel list-presets [--category <cat>] [--workdir <dir>] [--json]`, `pysubchannel schema [--section <name>] [--output json|text] [--json]`, `pysubchannel validate <input.yaml> [--workdir <dir>] [--json]` (with preset resolution and structured field-path error JSON), and `pysubchannel run <input.yaml> [--dry-run] [--json]`.
+  - Every `pysubchannel run` invocation now writes a lightweight, machine-readable `RUN_NAME_XXXX_summary.json` alongside `RUN_NAME_full_input_XXXX.yaml` and `RUN_NAME_XXXX.log` on both success and failure (status, wall time, file paths, convergence residuals/balance errors, and integral thermal-hydraulic results).
+  - Created minimal commented starter templates in `examples/templates/` (`standalone_assembly.yaml`, `full_reactor.yaml`, `preset_based_run.yaml`, `coupling_openmc.yaml`) and `examples/INPUT_GUIDE.md`.
+- **Modular Per-Code Multiphysics Coupling Architecture (`src/pysubchannel/coupling/`):**
+  - Reorganized `coupling/` to mirror `closures/` with `CouplingRegistry`, `@register_coupling_adapter(...)`, `pkgutil` auto-discovery, `coupling/README.md`, `_template/`, and dedicated per-code subpackages: `common/` (`mesh_mapper.py`, `relaxation.py`, `uncertainty.py`, `orchestrator.py`), `openmc/` (`adapter.py`, `builder.py`, `runner.py`, `core_builder.py`, `core_runner.py`, `cli.py`), `serpent/` (`adapter.py`), `precice/` (`adapter.py`), and `fmi/` (`adapter.py`).
+  - Dynamically wired `coupling.mode` in `io/schema.py` and `pysubchannel coupling status [--json]` to `CouplingRegistry`, and expanded `tests/test_architecture.py` to enforce lazy optional imports recursively across all `coupling/` subpackages.
+- **Public Open-Source Governance & Acceptance Tests:**
+  - Rewrote root `AGENTS.md` (<100 lines) as a 1-screen navigation map preserving all 5 mandatory governance rules; added `CONTRIBUTING.md`; polished `README.md` / `README_pt.md` and `docs/ARCHITECTURE.md` / `ARCHITECTURE_pt.md`.
+  - Added `tests/test_v060_pluggable_and_cli.py` validating drop-in dynamic model registration end-to-end across registry, YAML, Pydantic, CLI, GUI, and solver execution, full CLI `--json` / `--dry-run` / summary JSON workflows, and signature/sanity conformance across all 14 categories.
 
-### Removido
-- Presets hardcoded da interface gráfica (`get_presets_catalog`, `get_transient_presets_catalog`) e diretório `src/pysubchannel/io/presets/` + módulo `io/presets.py`, substituídos integralmente por arquivos YAML em `examples/` e `io/examples_catalog.py`.
-
----
-
-## [0.5.0] — 2026-12-19 *(Onda 5 — Acoplamento Multifísico & Incerteza Numérica GCI)*
-
-### Adicionado
-- **Deformação Axial 2D Isolada & `pressure_out` Vetorial (Anéis 0A–2):**
-  - Campos opcionais 2D (`area_z`, `wetted_perim_z`, `heated_perim_z`, `dh_z`, `gap_width_z`) em `SubchannelGeometry`, novo módulo isolado `src/pysubchannel/backends/numba_cpu_deformed.py` com kernels `@njit(cache=True)` estacionários e transientes (despacho automático somente quando `geom.has_axial_deformation` é `True`, preservando os kernels 1D de `numba_cpu.py` 100% intocados).
-  - Contorno de saída vetorial `pressure_out` em `SubchannelSession.set_inlet_bc(...)` e leitura via `get_outlet_boundary()`.
-  - Métodos de acoplamento termo-mecânico na sessão: `set_axial_geometry_deformation`, `clear_axial_geometry_deformation`, `apply_rod_radius_deformation`, `set_external_rod_wall_heat_flux`, `set_external_fuel_doppler_temperature`, adição de `"t_bulk"` + HTC real em `get_structural_boundary()` e persistência completa em `SessionCheckpoint` (memória e `.npz`).
-- **Camada Multifísica Desacoplada (`src/pysubchannel/coupling/`, Anel 3):**
-  - `mesh_mapper.py`: `MeshMapper` conservativo em potência, vazão e fluxo entálpico ($\dot{m} h$) com modos 1:1 (`identity_1to1`), axial 1D, caixas 2D CSR, grade cartesiana 3D, células não estruturadas e nuvem de pontos.
-  - `relaxation.py`: relaxação Picard fixa, Robbins-Monro e Aitken $\Delta^2$.
-  - `uncertainty.py`: extrapolação de Richardson e **GCI** (Celik et al., 2008; Vieira et al., 2020) para QoIs escalares e perfis axiais com $U_{\text{num}} = \sqrt{U_d^2 + U_{\text{MC}}^2 + U_{\text{iter}}^2}$.
-  - `openmc_adapter.py` & `serpent_adapter.py`: drivers `OpenMCLibDriver`, `OpenMCSubprocessDriver`, `SerpentIFCDriver` (IFC tipo 2 regular e tipo 7 não estruturado 1:1 com convenção de densidade negativa `-rho_g_cm3` e parser `*_res.m`), `SurrogateNeutronicsDriver` e `OpenMCCoupler` com critério estatístico MC opcional ($\sigma(k_{\text{eff}})$ / $\sigma(P)$) e preservação da condução 1D de varetas para feedback Doppler real.
-  - `precice_adapter.py` & `orchestrator.py`: adaptador preCICE v3 (*import lazy*), modos `mass_flow_enthalpy`/`velocity_temperature`, `robin_neumann`/`dirichlet_deformation`, checkpointing implícito via `SessionCheckpoint`, gerador `generate_precice_config_xml` para cenários 2/3/4-way e `Multiphysics4WayOrchestrator`.
-  - `fmi_adapter.py`: `PySubchannelFMUSlave` (FMI 2.0 CS bidirecional com `inlet_bc_type="enthalpy"|"temperature"`, `power_factor` funcionando com ou sem cinética PKE, `get/set/serialize/deserialize_fmu_state`), exportação `.fmu` ZIP portátil (ou `pythonfmu` lazy), `FmpySlaveWrapper` lazy, `SimplePrimaryLoopModel` e `FMICoSimMaster` (explícito e implícito com rollback).
-- **YAML, CLI, Exemplos & GUI Estúdio de Acoplamento:**
-  - Bloco opcional `coupling:` com validação *banana* em `io/schema.py` e `io/input_file.py`; subcomandos `pysubchannel coupling status|precice-config|export-fmu|fmi-manifest|gci-demo` em `io/cli.py`.
-  - Exemplos autônomos em `examples/coupling/` e `examples/inputs/acoplamento_multifisico_demo.yaml`.
-  - Nova aba ativa **Acoplamento** na GUI Web (`pysubchannel-gui`) com 3 sub-abas (**OpenMC/Serpent & GCI**, **preCICE 2/3/4-Way**, **FMI 2.0 Co-Sim**), badges de dependências opcionais, download de `.xml`/`.fmu` e gráficos SVG nativos.
-  - Especificação normativa atualizada em `docs/PHYSICS_SPEC.md` (Seção 12), `docs/ARCHITECTURE.md` e `docs/INPUT_FILE_SPEC.md`.
+### Changed & Removed (Clean-Slate Break)
+- **Single Source of Truth Version Bump (`0.6.0`):** Standardized version string `0.6.0` across `pyproject.toml`, `src/pysubchannel/__init__.py`, CLI, GUI, coupling adapters, and example headers.
+- **Removed Legacy Shims & Internal/Publication Artifacts:**
+  - Permanently removed internal publication/planning notes (`docs/PUBLICATION_STRATEGY*.md`, `docs/PLAN_V0_5_0_COUPLING*.md`, `docs/AUDIT_TRACEABILITY_MATRIX.md`), tracked log artifacts (`logs/pysubchannel_gui.log`), standalone duplicate companion app (`spacer-grid-analyzer/`, fully superseded by `src/pysubchannel/grid_analyzer/`), legacy benchmark drafts (`benchmarks/cpc_paper/`), and superseded PSBT archives (`validation/psbt/results/v0.2.0/`, `v0.2.5/`, `v0.3.0/`; retaining `v0.4.0/`).
+  - Removed legacy Wave 2 Dakota `base_config` code paths (~720 LOC), `_COMPAT_ALIASES` and Portuguese DB template aliases in `io/examples_catalog.py`, deprecated GUI `--output-dir` alias, and CLI `presets`/`preset` alias.
+  - Sanitized hardcoded local paths across scripts and docs, and tightened `.gitignore`.
+- **Deduplication & Simplification:**
+  - Consolidated `deep_merge_dicts` (`core/database.py` → `config/resolver.py`, removing dead `_deep_merge` in `optimization/case_spec.py`), `enthalpy_from_pt` (`core/properties.py` → `benchmarks/psbt.py`), `_atomic_write_text` & `_sanitize_json` (`io/result_store.py` → `io/runner.py`, `gui/service.py`), and `SubchannelGeometry.has_spacer_grid_at_cell` (`core/geometry.py` → `gui/service.py`).
+  - Consolidated 3× duplicated spacer-grid compilation loops in `core/grids.py` into `_compile_grid_loss_for_channels(...)`.
+  - Fixed warm-start inlet/outlet BC preservation bug in `optimization/evaluator.py`.
 
 ---
 
-## [0.4.0] — 2026-12-19 *(Onda 4 — Solver Transiente Implícito, Cinética Pontual 0D & Calor de Decaimento)*
+## [0.5.9] — 2026-12-30 *(Count-First Heterogeneous Spacer-Grid Workflow, File-Backed YAML Presets & Direct `k_loss` Validation)*
 
-### Adicionado
-- **Cinética Pontual 0D & Calor de Decaimento (`src/pysubchannel/data/kinetics.yaml`, `src/pysubchannel/core/kinetics.py`, `core/database.py`):**
-  - Banco declarativo `kinetics.yaml` com presets `u235_thermal_keepin`, `pu239_thermal_keepin`, `pwr_uo2_boc`, `pwr_uo2_eoc`, curvas de decaimento **ANSI/ANS-5.1-1979 (23 grupos)** e **ANS-73 (11 grupos)** e cadeia actinídea `U-239 → Np-239`.
-  - Avanço exponencial exato (`-expm1`) para 6 grupos de precursores de nêutrons atrasados e grupos de decaimento, normalização exata de equilíbrio $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$ para qualquer `operating_time_s` (padrão `3,1536e7 s` = 1 ano; suporta `inf`) e feedback de reatividade Doppler/moderador/densidade.
-  - Tabelas `cp(T)` em `src/pysubchannel/data/materials.yaml` e novos materiais `inconel_600`, `boron_nitride`, `alumina` e `psbt_heater_uniform`.
-- **Condução Radial 1D Transiente & Tubo Aquecedor Elétrico PSBT (`src/pysubchannel/core/fuel.py`):**
-  - Kernels `@njit(cache=True)` TDMA acoplados com calor específico efetivo `cp_eff` / energia interna exata `u(T)` (`compute_rod_stored_energy_j`), suporte a `rod_type="heater_tube"` (oco ou com isolante interno `BN`/`Al2O3` e espessura axialmente variável `r_clad_inner_z`) e `solve_core_fuel_rods_transient` em topologia CSR.
-- **Solver SIMPLE Transiente Implícito pré-CHF (`src/pysubchannel/backends/numba_cpu.py`, `backends/linear_solvers.py`, `backends/base.py`):**
-  - `solve_transient_step` Backward Euler (massa, momento e energia com estabilização de compressibilidade desligada em modo *polish*), guardas explícitas do envelope pré-CHF (`m_dot >= 0`, `h <= h_g`) e preservação integral (bit-a-bit) de `solve_steady_state`.
-- **Sessão, Checkpoints, Picard *Tight* & Aranha Dinâmica (`src/pysubchannel/session.py`, `core/state.py`, `core/core_map.py`):**
-  - `SessionCheckpoint` em memória e `.npz` atômico (`allow_pickle=False`), `SubchannelSession.solve(dt=...)` / `solve_monitored(...)` com aviso `UserWarning` em partida fria, sub-stepping automático (`dt/2` até `transient_dt_min`) com *rollback* limpo, laço Picard *tight* `cinética/decaimento ↔ vareta ↔ fluido`, `DNBR` baseado em fluxo de parede real `q''_wall`, balanço de energia combinado (fluido + vareta + $-V\Delta P/\Delta t$) e `CoreModel.with_spider_insertion(...)`.
-- **Interface YAML, CLI, ParaView `.pvd` & Exemplos (`src/pysubchannel/io/`):**
-  - Blocos `transient:`, `kinetics:` e `decay_heat:` em `schema.py`/`input_file.py` com validação *banana*, unidades temporais/reatividade (`ms`, `min`, `h`, `d`, `yr`, `pcm`, `$`, `dk/k`), curvas `TimeSchedule` (inline/CSV) e `PowerField3DSchedule` (`.npz` e `.h5` com leitura fatiada lazy), `TransientRunner` com snapshots decimados, `export_pvd_collection` em `vtk_export.py` e comando CLI `pysubchannel db kinetics [nome]`.
-  - Documentação atualizada em `docs/PHYSICS_SPEC.md` (Seção 11), `docs/ARCHITECTURE.md` e `docs/INPUT_FILE_SPEC.md`, além de 4 exemplos prontos em `examples/inputs/`: `transiente_lofa_pwr3x3.yaml`, `transiente_scram_decaimento.yaml`, `transiente_ria_cinetica.yaml` e `transiente_psbt_7t_dp.yaml`.
-- **Interface Gráfica Web Transiente (`src/pysubchannel/gui/`):**
-  - Seletor `Estacionário / Transiente`, 5 presets (`scram_decay`, `lofa_coastdown`, `power_ramp`, `depressurization`, `ria_pke`), editor de curvas `[t, valor]`, *toggles* de PKE 0D e calor de decaimento, streaming SSE de eventos `transient_step` com botão `STOP`, nova aba **Série Temporal** com gráficos SVG nativos, barra de *playback* acoplada aos mapas 2D/1D e exportação `timeseries.csv` / `.zip` `.pvd`+`.vtu`.
-- **Validação OECD/NEA PSBT `v0.4.0` (`validation/psbt/results/v0.4.0/`):**
-  - Adicionados `build_bundle_rod_power`, `build_psbt_heater_rod_spec`, `run_section_34_transient_b7_dynamic` e `run_section_36_transient_dnb_dynamic` (paralelizados via `ProcessPoolExecutor` com `--transient-dt 0.2` padrão), preservando os resultados quase-estacionários lado a lado e **regressão zero (`delta = +0,0000`)** nas 7 métricas estacionárias/QS frente à `v0.3.0`.
-  - **7T dinâmico (`dt = 0,2 s`):** RMSE médio reduzido de `0,0572` (QS) para **`0,0537`** (`-6,1%`; `SCF 0,0431`), com `max_mass_err = 5,73e-16` e `max_energy_err = 1,16e-12` (abaixo da meta inicial `0,050` devido ao viés estacionário de vazio na cota superior do `7T_DP`, `0,0957` vs. SCF `0,0743`, documentado em `validation/psbt/results/v0.4.0/REPORT.md`).
-  - **DNB transiente 11T/12T (`dt = 0,2 s`):** RMSE relativo de potência crítica **`1,57%`** (vs. `1,55%` QS e `2,51%` SCF).
+### Added
+- **Count-First Spacer-Grid Definition with Equal/Individual Spacing & End Distances (`core/grids.py`, `io/schema.py`, `io/input_file.py`, `io/runner.py`, `gui/`):**
+  - Users now select `n_grids >= 0` first (`0` = bare bundle with zero grids), then choose `spacing_mode: uniform | individual` with explicit `bottom_end_distance` (from $z = 0$ to Grid 1 center) and `top_end_distance` (from Grid $N$ center to $z = H$; symmetric default $H / (N + 1)$ via `compute_uniform_grid_positions`).
+  - Added `definition_mode: uniform | individual`: all grids share a single specification by default, or each grid can define its own constructive type (`mv`, `nmv`, `ifm`, `simple`, `support`), dimensions, vane geometry, and **independent pressure-loss model** within the same fuel bundle.
+  - Dedicated interactive **Spacer Grids** workflow in the Web GUI (`gui/static/index.html`, `app.js`, `styles.css`) featuring dynamic preset loading, inline Save/Delete user preset panel, visual axial schematic bar, individual elevation editor, per-grid editor with template fill, and batch copy actions.
+- **File-Backed YAML Spacer-Grid Presets & User Preset Library (`core/database.py`, `data/spacer_grid_presets/`, `gui/server.py`, `gui/service.py`):**
+  - Replaced hardcoded built-in grid bank presets with individual YAML files in `src/pysubchannel/data/spacer_grid_presets/` (`uniform_mv.yaml`, `vera_17x17.yaml`, `beavrs_17x17.yaml`, `psbt_b5.yaml`) and added `nmv_default` / `ifm_default` templates to `src/pysubchannel/data/spacer_grids.yaml`.
+  - Added dynamic user preset directory (`~/.pysubchannel/spacer_grid_presets/` or `PYSUBCHANNEL_USER_GRID_PRESETS_DIR`) with `mtime`-keyed caching in `SpacerGridDatabase.load()`, `save_user_preset()`, `delete_user_preset()` (protecting built-in presets), and HTTP endpoints `GET /api/grid-presets`, `POST /api/grid-presets/save`, and `POST /api/grid-presets/delete`.
 
-### Corrigido
-- **Cache miss do dispatcher Numba em kernels transientes (`src/pysubchannel/backends/numba_cpu.py`):** passagem explícita dos argumentos default em `solve_pressure_correction_pcg_ssor_transient_kernel` (`600, 1.45`), `_solve_energy_implicit_transient_kernel` e `_solve_energy_implicit_transient_kernel_colored_parallel` (`250, 1.0e-13`), eliminando recompilação/re-dispatch `Dispatcher._compile_for_args` a cada iteração externa.
-- **Estabilidade transiente em `dt` pequeno, guardas PKE/finitude e playback na GUI (`docs/PHYSICS_SPEC.md`, `core/kinetics.py`, `session.py`, `backends/numba_cpu.py`, `backends/linear_solvers.py`, `io/transient_runner.py`, `gui/`):** forma de continuidade subtraída (Patankar/CTF) nos kernels implícitos de energia transiente (serial e paralelo colorido), *fallback* de compressibilidade líquida em ebulição sub-resfriada, sub-relaxação contínua de densidade e polimento em dois estágios, guardas de denominador/overflow na cinética pontual 0D e de finitude/singularidade em `solve_pressure_correction_direct`/`solve_transient_step` (eliminando `RuntimeWarning` e `MatrixRankWarning`), sub-relaxação de feedback Picard, captura de campos completos por snapshot (`fields_cell`, `fields_node`, `fuel`, `core_assemblies`) para animação real dos mapas 2D/1D/radiais no *playback*, qualificação automática de unidades padrão nas curvas transientes (`pcm`, `MPa`, `C`/`K`) com preservação de curvas compatíveis ao ativar PKE, e exibição explícita de falhas/*rollback* no `#error-banner` e status da GUI.
+### Changed & Fixed
+- **Removed Legacy `legacy_mid` Preset and `k_grid_mid`; Mandatory `k_loss` for `Direct` (`core/grids.py`, `io/`, `grid_analyzer/`, `optimization/`, `gui/`):**
+  - Removed `preset: legacy_mid` and `k_grid_mid` across schema, parser, core builders, optimization, Grid Analyzer, and GUI (clear validation error emitted if encountered in old files).
+  - Enforced mandatory `k_loss` whenever `loss_model: direct` is selected (uniformly or per individual item without a template), automatically enabling/validating the `K_loss` input in the GUI only for `direct`.
+- **Fixed 3×3 Example Spacer-Grid Consistency & Zero-Grid Clearing (`examples/bundles/pwr_3x3.yaml`, `gui/yaml_bridge.py`):**
+  - Converted `examples/bundles/pwr_3x3.yaml` to the count-first schema (`n_grids: 5`, `bottom_end_distance: 0.61 m`, `top_end_distance: 0.61 m`, `loss_model: direct`, `k_loss: 0.90`).
+  - Removed `spacer_grids.items` from `unmapped_blocks` so the GUI always reflects the true grid count (`sg_n_grids`), and setting `sg_n_grids: 0` cleanly clears all grids (`n_grids: 0`) so bare-bundle runs have strictly zero localized grid pressure drop.
+- **Performance & Validation (`core/database.py`, `core/grids.py`, `tests/test_spacer_grid_validation.py`):**
+  - Hoisted `yang_chung` database lookup out of axial/gap compilation loops and added `mtime`-keyed preset directory caching in `SpacerGridDatabase.load()`.
+  - Expanded `tests/test_spacer_grid_validation.py` to 30 tests covering `legacy_mid`/`k_grid_mid` removal, mandatory `direct` `k_loss`, 3×3 bare-bundle & multi-grid regression, asymmetric end distances, 4-model heterogeneous 2×2 bundles (mass `< 1e-12`, energy `< 1e-11`, symmetry `< 1e-12`), and full user YAML preset HTTP lifecycle.
 
 ---
 
-## [0.3.2] — 2026-12-13 *(Núcleos Heterogêneos, Elementos Combustíveis Distintos & Combustível Anômalo)*
+## [0.5.8] — 2026-12-30 *(Spacer-Grid Physics & Dimension Fixes + Integrated Spacer Grid Analyzer & Experimental Validation)*
 
-### Adicionado
-- **Elementos Combustíveis Distintos no Mesmo Núcleo (`src/pysubchannel/core/core_map.py`):**
-  - Nova especificação opcional `CoreAssemblyTypeSpec` aceita em `ReactorCoreBuilder(..., assembly_types=..., assembly_type_map=...)` permitindo distribuir elementos de projetos/fornecedores distintos dentro da mesma grade estrutural do núcleo (`assembly_pitch`, `height`), variando diâmetros de varetas/tubos guias, arranjo de tubos guias, passo/malha local, bocais inferior/superior (`lower_nozzle_k`, `lower_nozzle_blockage`, `upper_nozzle_k`, `upper_nozzle_blockage`), grades espaçadoras e propriedades radiais 1D da vareta.
-  - Combinação convexa ponderada por área ($f_{i,t} = A_{i,t}/A_i$) em subcanais compartilhados (`boundary_mode="shared"`) na interface entre tipos distintos e conexão 1-para-$N$ automática entre redes de passo ou `n_rods` diferentes.
-  - Metadados de tipo propagados em `AssemblySlotInfo`, `AssemblySummary`, `CoreModel`, tabelas CSV (`assemblies.csv`), `summary.json`, GUI drill-down e campo `assembly_type_id` no VTK 3D (`export_core_vtu`).
-- **Modelagem Exata de Combustíveis Anômalos (Dilatação/*Swelling*, *Bowing* Lateral & Bloqueios Axiais):**
-  - `rod_diameter_overrides` (dilatação/*ballooning* de pinos individuais) e `rod_bowing_offsets` (deslocamento lateral `[dx, dy]`) compilados via interseção analítica fechada círculo–retângulo (`circle_rect_area_and_arc`, conservando exatamente área $\pi R^2$ e perímetro $2\pi R$ à precisão de máquina $< 10^{-15}$), largura de gap euclidiana exata $s_g = \|\mathbf{x}_b - \mathbf{x}_a\| - (R_a + R_b)$, repartição angular exata de potência vareta→subcanal e guarda física estrita contra colisão/interpenetração entre pinos.
-  - `LocalAxialBlockageSpec` e compilador heterogêneo de grades (`build_heterogeneous_grid_aligned_z_nodes`, `compile_heterogeneous_core_spacer_grids` em `src/pysubchannel/core/grids.py`): alinha a malha axial compartilhada `z_nodes` à união das faces das grades e bloqueios axiais de todos os tipos ativos, distribuindo perdas $K$ / Rehme $\varepsilon^2$ de forma conservativa ($\Delta z_n / L_g$) em grades multi-célula e aplicando bloqueios axiais Idelchik/Borda-Carnot por elemento inteiro ou por subcanais específicos `[iy, ix]`.
-- **Condução Radial 1D Heterogênea por Vareta (`src/pysubchannel/core/fuel.py`, `session.py`):** `solve_core_fuel_rods` aceita arrays SoA contíguos por vareta (`rod_r_fuel`, `rod_r_clad_inner`, `rod_r_clad_outer`, `rod_h_gap`), preservando fluxo térmico de superfície exato em elementos de diferentes diâmetros, varetas dilatadas e elementos anômalos com *gap* degradado.
-- **Interface YAML Estilo OpenMC + Diagnóstico "Banana" (`src/pysubchannel/io/`):**
-  - Novas chaves opcionais em `geometry` (`assembly_types`, `assembly_type_map`, `assembly_type_overrides`, incluindo `rod_diameter_overrides`, `rod_bowing_offsets`, `local_blockages`, `lower_nozzle_k`, `upper_nozzle_k`, `spacer_grids` e `fuel` por tipo) com suporte completo a unidades (`mm`, `um`, `m`, `W/(m^2*K)`), round-trip YAML e validação *banana* (incluindo sugestões de typo e detecção antecipada de colisão de pinos).
-  - Novo preset oficial legível [`src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml`](src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml) (11º preset oficial) e exemplo didático [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](examples/inputs/nucleo_heterogeneo_anomalo.yaml).
-- **Integração Completa na Interface Gráfica Web (`src/pysubchannel/gui/`):**
-  - Novos presets no módulo **Reator Completo**: **Núcleo Heterogêneo 3×3 + Anômalo**, **Reator SMR NuScale NPM-160 (37 elem., H = 2,0 m)** e **Reator SMR Customizado (21 elem. 7×7 do zero)**, além de painel dedicado na sidebar (*Elementos Distintos & Anômalo*) com preenchimento rápido de exemplo para `assembly_types` e mapa/sobrescritas.
-  - Visualização 2D do núcleo aprimorada com campo categórico `assembly_type_id` (*Tipo de Elemento* + legenda por tipo), badge de heterogeneidade, destaque tracejado âmbar para elementos com bloqueio axial localizado e exibição do tipo/bloqueios no tooltip, *drill-down* e inspetor.
-  - Nova aba **Arquivo YAML** (Studio de entrada única + validador *banana* em tempo real) com navegador de todos os 11 presets oficiais e 7 exemplos didáticos, upload/download `.yaml`, geração automática de YAML a partir da configuração atual da GUI (`POST /api/yaml/export`), validação interativa (`POST /api/yaml/validate`) e execução com streaming SSE no Console e visualizações completas (`POST /api/yaml/run` e `/api/yaml/start`).
-- **Especificação & Testes:** Seção 10.6 em `docs/PHYSICS_SPEC.md`, atualização de `docs/INPUT_FILE_SPEC.md` e novas suítes `tests/test_heterogeneous_core.py` e expansão de `tests/test_gui.py` (verificação analítica da interseção círculo–retângulo e conservação exata de área/perímetro/gaps sob *bowing*, conservação exata de massa/energia em núcleos heterogêneos, simetria 2×2 heterogênea, desvio de vazão por bocal/grade/diâmetro, bloqueio axial localizado, condução 1D por vareta, YAML round-trip, erros *banana* e novos endpoints/presets da GUI).
+### Fixed
+- **Spacer-Grid Model Selection Never Reverts to Fixed $K$ (`io/runner.py`, `io/input_file.py`, `gui/yaml_bridge.py`):**
+  - Selecting any physical loss model or geometric/mixing override on `preset: legacy_mid` now compiles a full `SpacerGridSpec` at mid-plane instead of silently reverting to fixed `k_grid_mid`.
+  - `spacer_grids.items` entries that omit `loss_model` now inherit the section-level `spacer_grids.loss_model` instead of reverting to `"direct"`.
+  - Full bidirectional synchronization in `gui/yaml_bridge.py` and `gui/static/app.js` for all 22 advanced grid geometry/mixing fields (`strap_thickness`, `strap_height`, `blockage_ratio`, `eps_*`, `vane_*`, `mixing_decay_model`, `delta_beta_mv`, `decay_length_*`) with propagation onto `spacer_grids.items`.
+- **Strict No-Vane Grid Physics (`core/grids.py`, `closures/spacer_grids.py`):**
+  - Enforced `SpacerGridSpec.has_vanes` invariant: plain/no-vane grids (`vane_pattern="none"` on presets/banks, `vane_angle_deg <= 0`, `vane_drag_type="none"`, or zero vane area) strictly produce zero vane projected blockage, zero vane form drag ($K_{\text{form}}^{\text{vane}} = 0$), zero directed swirl crossflow, `term_vane = 1.0` in YHL HTC, and no mixing-vane $\Delta\beta_{\text{mv}}$ boost.
+  - Removed the artificial `0.06` floor in `effective_vane_force_0` and restored `z_offset_dh` (`0.57`) in Yang & Chung (1996b) post-grid mixing decay (`docs/PHYSICS_SPEC.md` §6.3).
+- **Grid Dimensions Respected Across All Geometric Models (`core/grids.py`, `closures/spacer_grids.py`):**
+  - Shared exact per-subchannel blockage computation (`_compute_subchannel_blockages`) now propagates `strap_thickness`, `strap_height`, spring/dimple/weld/vane areas, and vane angle across `rehme`, `detailed_geometric`, `chun_oh_in`, and the newly added `idelchik`, `cigarini_donne`, `ctf_paik`, and `in_2002_vane` `@njit(cache=True)` SI closures.
+  - Added geometry/angle-dependent post-grid mixing & secondary-flow decay (`mixing_decay_model="angle_dependent"`, Tas-Koehler 2020 / Navarro & Santos 2009 / No-Vane Structural baseline).
 
----
-
-## [0.3.1] — 2026-12-13 *(Interface por Arquivo Único YAML Estilo OpenMC + Recurso "Banana" Estilo OpenFOAM)*
-
-### Adicionado
-- **Camada de Arquivo Único de Entrada (`src/pysubchannel/io/input_file.py`, `io/schema.py`, `io/units.py`, `io/runner.py`):**
-  - Entrada declarativa em arquivo único `.yaml` / `.json` cobrindo todos os modos físicos do PySubchannel: **`bundle`** (feixes e elementos completos `westinghouse_17x17`, `kwu_16x16`, `westinghouse_16x16`, tubos guias, grades espaçadoras e perfis radiais/axiais), **`core`** multi-escala (BEAVRS 17×17, mini-núcleos e `core_mask` customizado em 0/1 ou ASCII, `lumped_1ch`/`lumped_4ch`/`zooming`/`pin_by_pin`, canal de *bypass*, bocais inferior/superior, bloqueios locais parciais/totais e aranha RCCA) e **`psbt`** (subcanais S1–S4 e feixe 5×5 B5 com casos oficiais embutidos).
-  - **SI estrito + unidades explícitas opcionais (`io/units.py`):** números puros são sempre interpretados no SI; strings legíveis com unidade (`15.5 MPa`, `296 C`, `12.6 mm`, `24 kW/m`, `3411 MW`, `10000 W/(m^2*K)`) são convertidas na fronteira do Anel 3 preservando 100% o contrato SI do núcleo.
-  - **API Python estilo OpenMC (`pysubchannel.io`):** `SimulationInput.from_file(...)`, `from_yaml(...)`, `from_dict(...)`, `from_template(...)`, `to_yaml(...)`, `build()`, `run()` e `run_input_file(...)`, com exportação opcional integrada de `summary.json`, tabelas CSV (`outlet.csv` / `assemblies.csv` e perfil axial `axial_hot.csv`) e malhas 3D VTK (`.vtu`).
-- **Diagnóstico Interativo "Banana" Estilo OpenFOAM (`src/pysubchannel/io/schema.py`):**
-  - Qualquer entrada inválida, erro de digitação, unidade incompatível, número fora da faixa física, inconsistência cruzada (ex.: `rod_diameter >= pitch`, `t_inlet >= T_sat`), campo obrigatório ausente ou consulta explícita com `banana` (ou `?` / `help`) dispara `InputValidationError` com formato padronizado **`"Ops! Isso não está certo ... Esperamos por algo assim:"`**, rastreamento de **número da linha YAML**, detecção de chaves duplicadas, sugestões de typo (`Você quis dizer ...?`), descrição curta da variável, lista completa de opções ou faixa numérica/unidades aceitas e bloco **`Mínimo necessário para rodar`** quando faltam campos obrigatórios.
-- **Presets Oficiais como Arquivos YAML Legíveis (`src/pysubchannel/io/presets/`, `io/presets.py`):** todos os 10 presets oficiais (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml` e `psbt_s1_12223.yaml`) são arquivos YAML completos, comentados e diretamente executáveis (sem parâmetros escondidos em Python), suportando herança via `preset: <nome_ou_caminho.yaml>` no topo do arquivo ou em `geometry.preset` e inspeção direta via `pysubchannel presets [nome]`.
-- **CLI Unificada (`pysubchannel` / `python -m pysubchannel`, `src/pysubchannel/io/cli.py`, `src/pysubchannel/__main__.py`):**
-  - `pysubchannel run caso.yaml` (ou atalho `pysubchannel caso.yaml`), `pysubchannel validate caso.yaml [--check-build]`, `pysubchannel presets [nome]`, `pysubchannel init [preset] [-o caso.yaml]`, `pysubchannel schema [caminho]` (aliases `banana`, `help-input`) e `pysubchannel --version`.
-- **Especificação, Exemplos e Testes:** criado `docs/INPUT_FILE_SPEC.md`, atualizado `docs/ARCHITECTURE.md` (Anel 3), adicionados 6 arquivos YAML prontos em `examples/inputs/` — destacando o reator SMR **NuScale NPM-160** (`nuscale_smr.yaml`, 37 elementos NuFuel-HTP2™ 17×17 em circulação natural) e o exemplo didático de reator criado 100% pelo usuário (`reator_customizado_completo.yaml`, 21 elementos 7×7 sem presets ocultos), além de `pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `beavrs_quarter_zooming.yaml` e `psbt_b5_51121.yaml` — e nova suíte abrangente `tests/test_input_file.py` validando todos os fluxos *banana*, presets em arquivo, conservação exata, caso analítico 1D, simetria 2×2, núcleo multi-escala, PSBT, round-trip YAML e CLI.
-
-### Corrigido
-- **Aquecimento gama volumétrico em canal de *bypass* sem parede aquecida (`src/pysubchannel/backends/numba_cpu.py`):** nos kernels de propriedades bifásicas e DNBR (`_update_properties_two_phase_kernel*` e `_compute_dnbr_kernel*`), canais com perímetro aquecido nulo (`heated_perim[i] <= 1e-12`, como o canal de *bypass* com `gamma_heating_fraction > 0`) agora usam $q''_{\text{wall}} = 0$ em vez de dividir $q'$ por `1e-12`, preservando o aquecimento volumétrico da entalpia sem disparar ebulição subresfriada de parede nem DNBR espúrios (efeito zero em todos os canais com varetas aquecidas e na linha de base PSBT).
+### Added
+- **Incorporated `spacer-grid-analyzer` (Ring 3 Module, Experimental Database, CLI & Web GUI):**
+  - Bundled the curated experimental & CFD database in `src/pysubchannel/data/spacer_grid_dataset.csv` (1,091 rows, 137 grids, including 33 peer-reviewed configurations from 10 papers) and `src/pysubchannel/data/pwr_spacer_grid_literature_catalog.csv` (28 PWR papers with DOIs), alongside the standalone `spacer-grid-analyzer/` workspace app.
+  - Added pure-NumPy, zero-extra-dependency Ring 3 engine `src/pysubchannel/grid_analyzer/` (`engine.py`) with 11 pressure-loss models, 5 HTC models, 5 SFI mixing-decay models, 4 two-phase multipliers, quantitative benchmarking leaderboard, Pareto frontier extraction, 6 pure-NumPy regressors, model recommendation, and direct `SpacerGridSpec` / YAML export.
+  - Added CLI subcommand `pysubchannel grid-analyzer benchmark|list|export-yaml` (`io/cli.py`).
+  - Added a **5th top-level Web GUI master tab (`Grid Analyzer`)** (`gui/server.py` `/api/grid-analyzer/*`, `static/index.html`, `static/app.js`, `static/styles.css`) for side-by-side comparison, benchmarking, Pareto analysis, regression fitting, and one-click **"Apply to Active Case"** export directly into the active fuel assembly YAML.
+- **Experimental Validation Test Suite (`tests/test_spacer_grid_validation.py`):**
+  - 24 automated tests validating all 8 loss models, no-vane invariants, dimension monotonicity, GUI YAML round-trip, integrated Grid Analyzer API/HTTP endpoints, and 5×5 PWR fuel-assembly simulations against peer-reviewed experimental/CFD data (Navarro & Santos 2009 ICONE17, Karoutas 1995 / Navarro & Santos 2011, Qu et al. 2021, Lee et al. 2012, Holloway et al. 2008, and Matozinhos et al. 2021) with exact mass (`< 1e-12`), energy (`< 1e-11`), and 2×2 symmetry (`< 1e-12`).
 
 ---
 
-## [0.3.0] — 2026-12-13 *(Onda 3 — Análise Multi-Escala de Núcleo PWR, Bocais, Bloqueios & Aranha RCCA)*
+## [0.5.7] — 2026-12-26 *(Universal Dakota Optimization Plugin, Mixed/Linked Variables, Pre-Test Estimator & Top-Level GUI Tab)*
 
-### Adicionado
-- **Construtor Multi-Escala de Núcleo (`src/pysubchannel/core/core_map.py`):** `ReactorCoreBuilder` e `CoreModel` com suporte a mapas 2D arbitrários e preset **Westinghouse 17×17 VERA/BEAVRS (193 elementos)** em simetria **`360°` (`full`)** e **`1/4` (`quarter`)** (com preservação exata de centroide físico para equivalência 1/4 vs. 360°), fidelidades **`lumped_1ch`**, **`lumped_4ch`**, **Zooming 2-way monolítico** e **Full-Core `pin_by_pin`** (~14.076 subcanais em 1/4 BEAVRS), fronteiras inter-elemento `shared` (padrão CTF/SUBCHANFLOW) e `split`, canal de **bypass** paralelo auto-calibrado (`CoreBypassSpec`) e agregação sem dupla contagem (`summarize_by_assembly`).
-- **Bocais Inferior/Superior, Bloqueios Parciais/Totais e Posição da Aranha RCCA (`src/pysubchannel/closures/nozzles.py`, `core/geometry.py`, `core/core_map.py`, `backends/numba_cpu.py`):**
-  - Fechamentos puros `@njit(cache=True)` em SI: `blockage_loss_coefficient` (Idelchik / Borda-Carnot) e `spider_proximity_factor` (decaimento exponencial normalizado entre ARO=0 e ARI=1).
-  - Especificações `LowerNozzleSpec`, `UpperNozzleSpec` e `SpiderSpec` para perdas localizadas nos bocais, *orificing*, bloqueios locais **parciais** ($\varepsilon \in (0, 1)$) ou **totais** ($\varepsilon = 1 \Rightarrow \dot{m}_{\text{in},i}=0$ ou $\dot{m}_{\text{out},i}=0$ com 100% de redistribuição lateral conservativa e validação topológica de bloqueio total inválido), além de perda de carga adicional no topo devida à proximidade da aranha de barras de controle.
-- **Pleno Inferior de Pressão Uniforme e Solver Escalável Paralelo (`src/pysubchannel/backends/linear_solvers.py`, `backends/numba_cpu.py`, `backends/base.py`):**
-  - Modo `inlet_bc_mode="uniform_pressure"` com nó de pressão de pleno acoplado implicitamente ao sistema SPD de $P'$, equalizando a pressão de entrada entre elementos ativos e *bypass* com conservação exata da vazão total.
-  - Kernels Numba paralelos (`@njit(cache=True, parallel=True)`) ativados automaticamente para `n_ch >= 64`, energia Gauss-Seidel paralela por coloração de grafo, PCG matrix-free com pré-condicionador simétrico V-cycle de 2 níveis (`Line-TDMA` axial + espaço grosso de Galerkin, `linear_solver="pcg_2level"`), integração opcional MIT com **`pyamg`** (`pip install -e ".[fullcore]"`, `linear_solver="pcg_pyamg"` com cache de hierarquia AMG) e trava de segurança `direct_solver_max_unknowns` contra explosão de RAM no `spsolve`.
-- **Condução Radial 1D Generalizada em CSR (`src/pysubchannel/core/fuel.py`, `session.py`):** `solve_core_fuel_rods` paralelo para topologias arbitrárias vareta↔subcanais (pinos reais finos e varetas representativas *coarse*), `SubchannelSession.from_core(...)`, `set_core_power(...)` e contorno termo-estrutural por vareta em `get_structural_boundary()`.
-- **Exportação VTK Binária Base64 & GUI Reorganizada (`src/pysubchannel/io/vtk_export.py`, `gui/`):** `export_core_vtu(..., binary=True)` vetorizado em binário base64 (zero dependências externas, escalável para $>10^5$ células); interface web reorganizada em **3 abas master** (**Subcanal** com módulo Dakota, **Reator Completo** com 5 presets incluindo 1/4 BEAVRS pino-a-pino, controles de bocais/bloqueios/aranha, mapa 2D + *drill-down* via `GET /api/core/assembly`, e **Acoplamento** *Soon*); **aba Console/Terminal em tempo real** (streaming SSE `/api/simulate/start|stream|cancel`, gráfico ao vivo $\log_{10}$ dos resíduos SIMPLE, avisos proativos de instabilidade do `pcg_pyamg` e detecção de oscilações); **botão Parar (`STOP`)** com cancelamento seguro no solver; e exemplo didático `examples/run_core_multiscale.py`.
-- **Especificação, Governança e Testes:** Seção 10 de `docs/PHYSICS_SPEC.md`, atualização de `docs/ARCHITECTURE.md` e `tests/test_architecture.py` (Anel 2 `core_map` e guarda `pyamg`), nova suíte `tests/test_core_multiscale.py` (incluindo caso real 1/4 BEAVRS 17×17 `pin_by_pin` com `n_z=12` e teste `pyamg`) e linha de base congelada `validation/psbt/results/v0.3.0/` confirmando **delta `+0,0000`** em todas as métricas PSBT frente à `v0.2.5`.
+### Added
+- **Universal Dakota Specification (`docs/PHYSICS_SPEC.md` §12.11, `docs/INPUT_FILE_SPEC.md`):**
+  - Optional top-level `dakota:` (alias `optimization:`) block with `"banana"` validation in `io/schema.py` and `io/input_file.py` (`SimulationInput.dakota`), standalone `reference_case:` study YAMLs, and full backward compatibility with legacy Wave 2 `base_config:` files. `pysubchannel run` remains strictly single-case TH.
+  - Mixed variable types in `optimization/case_spec.py` & `parameterizer.py`: `continuous`, `stepped` (`lower`/`upper`/`step`), `list` (discrete numeric/string), and `dict`/`linked` multi-parameter dictionaries (including `db_source` shortcuts to `spacer_grids.yaml`, `materials.yaml`, `assemblies.yaml`, `kinetics.yaml`) plus safe AST `derived_targets` and wildcard spacer-grid preset auto-expansion.
+  - Multi-level KPI registry (`optimization/metrics_registry.py`) spanning steady TH, transient envelopes, full-core assembly summaries, OpenMC neutronics/depletion, and external coupling metrics, plus `sense: target` objectives (`|f - f_target|`) and safe AST custom expressions (`optimization/safe_expr.py`).
+- **Algorithm Catalog, Dakota/WSL Runtime, Pre-Test & Resume:**
+  - `optimization/algorithms.py`: typed catalog for Dakota (`moga`, `soga`, `pareto_set`, `coliny_ea`, `coliny_pattern_search`, `efficient_global`, `optpp_q_newton`, `sampling`, `multidim_parameter_study`, `list_parameter_study` + raw keyword pass-through) and mixed-variable Native Python (`nsga2`, `lhs`, `full_factorial`, `sweep_1d`, `grid_2d`, `list_study`, `scipy_opt`), with compatibility checks and budget estimation.
+  - Upgraded `optimization/dakota_io.py`, `evaluator.py`, `pareto.py`, and `study_runner.py` with discrete Dakota variable blocks, `sense: target` handling, auto-dispatch across TH/transient/OpenMC/FMI/preCICE/Serpent/4-way (with `external_launcher` support), optional Windows WSL Dakota engine (`dakota_wsl`), `artifact_policy` (`minimal` | `pareto_only` | `all`), checkpoint/resume via `eval_history.jsonl`, and nested `<CASE>_RES/dakota/<STUDY_NAME>/` storage.
+  - `optimization/pretest.py`: instant static preflight (schema, paths, boundary/option geometry builds, compatibility, CPU/RAM/disk checks) and optional timed reference probe (`--probe`) projecting total wall time, peak RAM, and disk usage.
+- **Unified CLI, 4th Top-Level GUI Tab & Examples:**
+  - New `pysubchannel dakota pretest|run|deck|init|driver` subcommands and upgraded `pysubchannel-dakota` CLI.
+  - Promoted Dakota to a **4th top-level Web GUI master tab** (`data-master="dakota"`) with 6-step Studio workflow and new HTTP endpoints (`/api/study/pretest`, `/api/study/deck-preview`, `/api/study/apply-design`).
+  - Added multi-level examples in `examples/optimization_dakota/` and comprehensive test suite `tests/test_dakota_universal.py`.
 
 ---
 
-## [0.2.5] — 2026-12-13 *(Linha de Base Validada — Aprimoramento dos Modelos Físicos Estacionários)*
+## [0.5.6] — 2026-12-26 *(Single-File Bundle & Full-Core OpenMC Coupling, Burnup $k(T,B)$, Depletion, CLI & GUI)*
 
-### Adicionado
-- **Deriva de vazio EMVD — Lahey & Moody (1977) (`lahey_moody_emvd_enthalpy_offset` em `src/pysubchannel/closures/two_phase.py`):** opção configurável via `SolverConfig.void_drift_model` (`"none"` padrão EM alinhado ao SUBCHANFLOW/PSBT, ou `"lahey_moody"` para EMVD com `void_drift_km=1.4`), preservando transferência líquida nula de massa, M-matriz na energia e conservação exata.
-- **Multiplicador de mistura turbulenta bifásica de Beus (1970, WAPD-T-2438) (`beus_two_phase_mixing_multiplier` em `src/pysubchannel/closures/two_phase.py`):** implementação pura em SI com `@njit(cache=True)`, transição *slug*–anular de Wallis ($x_M$) e decaimento hiperbólico com assíntota $x_0$, selecionável via `SolverConfig.two_phase_mixing_model` (`"beus"` padrão ou `"none"`) e `beus_theta_m` (padrão `5.0`), preservando transferência líquida nula de massa e conservação exata de energia.
-- **Fração de vazio Chexal-Lellouche (1992) + Ebulição sub-resfriada de Bowring (1962) (`void_fraction_chexal_lellouche` e `bowring_levy_quality` em `src/pysubchannel/closures/two_phase.py`):** implementações puras em SI com `@njit(cache=True)`, selecionáveis via `SolverConfig.void_model` (`"chexal_lellouche"` padrão, `"drift_flux"` ou `"hem"`) e `SolverConfig.subcooled_boiling_model` (`"bowring"` padrão ou `"saha_zuber"`).
-- **Correlação de CHF de faixa ampla EPRI-1 / Columbia (`chf_epri_si` em `src/pysubchannel/closures/two_phase.py`):** implementação pura em SI com `@njit(cache=True)` de Reddy & Fighetti (1983, EPRI-NP-2609), cobrindo $P \in [1{,}38;\,16{,}9]\text{ MPa}$ e $x_e \in [-0{,}25;\,0{,}75]$, com fator de fluxo axial não-uniforme $C_{\text{nu}}$, fatores opcionais de parede fria ($F_A, F_C$) e grade espaçadora ($F_g$), selecionável via `SolverConfig.chf_model` (`"epri"` padrão ou `"w3"`).
-- **Construtor genérico S1–S4:** adicionado `build_psbt_single_channel_geometry(channel_type, n_z, height)` (com `PSBT_SINGLE_CHANNEL_TABLE13`) cobrindo S1, S2, S3 e S4, reutilizado diretamente pela suíte `validation/psbt/scripts/run_validation.py`.
-- **Linha de Base Validada `v0.2.5` (`validation/psbt/results/v0.2.5/`):** campanha completa PSBT (Seções 3.1 a 3.6), relatório comparativo (`REPORT.md`), KPIs (`summary.json`), resultados caso a caso (`validation_results.json`) e 6 gráficos comparativos em SVG e PNG.
+### Added
+- **Single-File OpenMC ↔ PySubchannel Coupling — Bundle (`docs/PHYSICS_SPEC.md` §12.9) & Multi-Scale Core (`docs/PHYSICS_SPEC.md` §12.10):**
+  - Unified `neutronics:` (bundle, `core`, `control_rods`, and `depletion`) and extended `coupling.openmc:` YAML schema (`src/pysubchannel/io/schema.py`, `input_file.py`, `units.py`, `docs/INPUT_FILE_SPEC.md`).
+  - Bundle builder & runner (`src/pysubchannel/coupling/openmc_builder.py`, `openmc_runner.py`) supporting `auto|docker|native|lib|surrogate` backends, quarter/full symmetry, pin-by-pin enrichment grids, boron patching, and depletion (`per_step` / `boc_fixed` with boron letdown schedules).
+  - Multi-scale core builder & runner (`src/pysubchannel/coupling/openmc_core_builder.py`, `openmc_core_runner.py`) supporting `lumped_1ch`, `lumped_4ch`, 2-way `zoom_assemblies`, `pin_by_pin`, heterogeneous `assembly_types`, `full`/`quarter` symmetry, steel baffle, radial reflector, optional core barrel, RCCA control rods synced with `upper_nozzle.spider`, depletion, and core VTK neutronics export (`extra_cell_data` in `vtk_export.py`).
+  - Fixed relative `coupling.openmc.working_dir` anchoring in `resolve_openmc_dirs(...)` to respect `workdir`/`output_dir` instead of writing into `examples/`.
+- **Burnup-Degraded UO₂ Thermal Conductivity & Depletion (`docs/PHYSICS_SPEC.md` §4.1):**
+  - NFI/FRAPCON-4 burnup-dependent UO₂ conductivity $k(T, B)$ (`evaluate_material_conductivity_burnup_kernel` in `core/fuel.py`, `core/database.py`, `data/materials.yaml`), `set_fuel_burnup`, and `SessionCheckpoint.fuel_burnup_j_kg` persistence in `session.py`.
+  - Added `zircaloy_2`, `ag_in_cd`, `b4c`, and `neutronics:` compositions in `src/pysubchannel/data/materials.yaml`.
+- **Dedicated CLIs, Examples & Web GUI Studio:**
+  - New `pysubchannel-openmc` script entrypoint, `pysubchannel coupling openmc` subcommand, and `pysubchannel init openmc_bundle|openmc_core` templates (`coupling/cli.py`, `io/cli.py`, `io/examples_catalog.py`), keeping `pysubchannel run` strictly standalone TH.
+  - Web GUI single-file OpenMC bundle & core coupling studio (`gui/yaml_bridge.py`, `service.py`, `server.py`, `static/index.html`, `static/app.js`, `static/styles.css`) with bidirectional YAML sync, interactive pin/core enrichment editors, Prepare/Run/Isothermal/Cancel controls, SSE streaming, and automatic result loading.
+  - Upgraded `examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml` and `test_case_2b_vera_p6_openmc.yaml`; added `examples/multiphysics_coupling/test_case_core_3x3_openmc.yaml`.
+  - Added test suites `tests/test_burnup_conductivity.py`, `tests/test_openmc_single_file.py`, and `tests/test_openmc_core_coupling.py`; extended `tests/test_gui.py`.
 
-### Corrigido
-- **Geometria experimental PSBT Exercício 1 (`src/pysubchannel/benchmarks/psbt.py`):** corrigidas as dimensões de `build_psbt_s1_geometry()` para os valores oficiais da Tabela 13 do Volume I OECD/NEA PSBT ($A = 107{,}098\text{ mm}^2$, $P_h = 29{,}845\text{ mm}$, $P_w = 54{,}645\text{ mm}$, $D_h = 4A/P_w \approx 7{,}840\text{ mm}$), substituindo os valores anteriores de célula nominal de feixe ($A = 87{,}878\text{ mm}^2$, $P_w = 29{,}845\text{ mm}$).
-- **Especificação e testes:** atualizadas as Seções 5.1, 5.2, 5.5, 5.10, 5.11 e 8 de `docs/PHYSICS_SPEC.md` e expandida a suíte para 67 testes em `tests/` (incluindo integridade da baseline `v0.2.5` e regressão contra `v0.2.0`).
+---
 
-### Resumo Quantitativo da Linha de Base PSBT (`v0.2.0` → `v0.2.5`)
+## [0.5.4] — 2026-12-21 *(OpenMC Test Case 2A Coupling, Default ParaView & Result Loading in GUI)*
 
-| Campanha PSBT (Imke & Sanchez, 2012) | PySubchannel `v0.2.0` | **PySubchannel `v0.2.5`** | SUBCHANFLOW 2.1 (Ref.) |
+### Added
+- **Serial OpenMC ↔ PySubchannel Coupling — Test Case 2A (`docs/PHYSICS_SPEC.md` §12.8):**
+  - Pin-by-pin helpers in `src/pysubchannel/coupling/openmc_adapter.py`: `PinCellFeedback`, `HierarchicalConvergenceReport`, `pysc_pin_to_openmc_lattice_rc`, `compute_pin_effective_fuel_temperature` (Arnold & Dannels), `extract_pin_cell_feedback`, `map_pin_power_w_to_session`, `evaluate_hierarchical_convergence`, and `build_constant_property_fluid_table`.
+  - Declarative input [`examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml`](examples/multiphysics_coupling/test_case_2a_5x5_openmc.yaml) (aliases `test_case_2a` / `test_case_2a_5x5` in `io/examples_catalog.py`) and runner [`examples/multiphysics_coupling/run_test_case_2a_openmc.py`](examples/multiphysics_coupling/run_test_case_2a_openmc.py) with `auto|docker|native|surrogate` backends, `iapws|constant` fluid, `export_vtk=True` by default, and self-contained `test_case_2a_RES/` bundle (enriched ParaView `.vtm`/`.vtu`, `test_case_2a_axial_profiles.csv`, `test_case_2a_pins_3d.csv`, `test_case_2a_subchannels_3d.csv`, `test_case_2a_outlet.csv`, `test_case_2a_axial_hot.csv`, `coupling_history.csv`, `coupling_summary.json`, `coupled_fields_3d.npz`, and `gui_result.json`).
+- **Default ParaView & Post-Processing (`src/pysubchannel/io/`):**
+  - `vtk_export.py`: support for `extra_cell_data` / `extra_rod_data` and new `export_multiblock_vtm(...)` function (exported in `pysubchannel.io`).
+  - `input_file.py` / `schema.py` / `cli.py` / `yaml_bridge.py` / `examples/**/*.yaml`: defaults for `outputs.summary_json`, `outputs.outlet_csv`, `outputs.axial_csv`, and `outputs.vtk` changed to `true` (opt-out via `vtk: false` or `--no-vtk`).
+  - `runner.py`: reusable helper `export_standard_outputs(...)` writing meshes to `vtk/` and guard in `run_simulation_input(...)` preventing writes to `Path.cwd()` during purely in-memory runs.
+- **Full `*_RES/` Loading in the Web GUI (`src/pysubchannel/gui/`):**
+  - `result_store.py` (`list_result_dirs(..., max_depth=1)`) and `workspace.py` (`max_depth=2`) to automatically detect results in `workdir` subfolders.
+  - `service.py`: automatic reconstruction of `gui_result.json` from `checkpoint.npz` + `input_snapshot.yaml` when missing, automatic resolution of parent folder containing a single `*_RES`, `build_gui_result_from_built_session(...)`, artifact collection (`meta.artifacts`) and coupling metadata (`coupling`), and `export_last_vtk()` working on loaded results as well.
+  - `server.py`: safe download support for loaded result artifacts (including outside `workdir`, keeping *path traversal* blocking `403`) and MIME types for `.vtm`/`.npz`.
+  - `static/index.html`, `static/app.js`, `static/styles.css`: **Open Result (`*_RES`)...** buttons, automatic ParaView links in the top bar, **ParaView & Post-Processing Files** and **Neutronics ↔ Thermal-Hydraulics Coupling** cards in the **Data & Table** tab, and automatic population of coupling plots.
+
+### Changed
+- `.gitignore`: added `*_RES/`, `*_coupled_run/`, `*.vtm`, and `*.pvd` to keep local outputs out of version control.
+
+---
+
+## [0.5.3] — 2026-12-19 *(File-Based Paradigm, Protected Thematic Examples, `NAME_RES` & Initial Condition)*
+
+### Added
+- **Axial Checkpoint Remapping & Initial Condition (`docs/PHYSICS_SPEC.md` §12.7, `src/pysubchannel/session.py`):**
+  - `SessionCheckpoint.z_nodes` persisted in `.npz` as `geom_z_nodes` (backward compatible with legacy checkpoints).
+  - `remap_checkpoint_axial(...)` function with linear interpolation in normalized axial coordinate $\xi \in [0, 1]$ (preserving `inf` in `dnbr`/`chf` and validating `(n_ch, n_gap)` topology).
+  - `SubchannelSession.apply_initial_condition(..., allow_axial_interpolation=True, reset_time=False, for_transient=False)` supporting steady-state *warm-start* (preserving new BCs/power) and transient *restart*/continuation (auto-initializing missing `fuel_state` and `kinetics_state`).
+- **Thematic Examples Catalog & `is_example` Protection (`src/pysubchannel/io/examples_catalog.py`, `examples/`):**
+  - Reorganized `examples/` into thematic subfolders: `bundles/`, `grids_and_materials/`, `full_core/`, `transients/`, `benchmarks_psbt/`, `optimization_dakota/`, `multiphysics_coupling/`, and `scripts/`.
+  - Overwrite protection for files inside `examples/`, carrying `case.is_example: true` in YAML or `# pysubchannel-example: true` in the first 15 lines (including user-created example files outside `examples/`).
+  - New optional `initial_condition:` block and `case.is_example` field in `io/schema.py` and `io/input_file.py` with *banana* validation.
+- **Standardized `<workdir>/<NAME>_RES/` Storage (`src/pysubchannel/io/result_store.py`, `io/runner.py`, `io/cli.py`):**
+  - Complete per-simulation bundle (`manifest.json`, `input_snapshot.yaml`, `checkpoint.npz`, `gui_result.json`, `transient_frames.json`, `core_drilldowns.json`, `summary.json`, CSVs, and on-demand subfolders `vtk/`, `dakota/`, `coupling/`) with `stale` detection via SHA-256 hash of the snapshot.
+  - CLI aligned with `--workdir`, `pysubchannel examples` subcommand (keeping `presets` alias), and automatic removal of the `is_example` flag in `pysubchannel init -o`.
+- **File-Based Web GUI (`src/pysubchannel/gui/`):**
+  - New modules `workspace.py` (persistence of `workdir` and recent files in `~/.pysubchannel/gui_state.json`, quick shortcuts, fast drive enumeration via `GetLogicalDrives`, safe folder creation, and instant listing without `tkinter`) and `yaml_bridge.py` (surgical patch of sidebar form into YAML preserving unmapped advanced blocks).
+  - Lightweight built-in web file browser (`/api/fs/list`, `/api/fs/mkdir`) + native browser import (`<input type="file">` and *Drag-and-Drop* via `/api/case/open-content`), completely eliminating the `tkinter` subprocess (`file_dialogs.py` removed).
+  - Fixed project bar (**New / Open / Examples / Save / Save As / Results & IC**), redesigned home screen, examples/results/file-browser modals, `loaded`/`stale` badge, and REST endpoints `/api/bootstrap`, `/api/examples*`, `/api/workspace*`, `/api/fs/*`, `/api/results/*`, `/api/case/*`, and `/api/download-artifact`.
+
+### Removed
+- Hardcoded presets from the graphical interface (`get_presets_catalog`, `get_transient_presets_catalog`) and `src/pysubchannel/io/presets/` directory + `io/presets.py` module, fully replaced by YAML files in `examples/` and `io/examples_catalog.py`.
+
+---
+
+## [0.5.0] — 2026-12-19 *(Wave 5 — Multiphysics Coupling & GCI Numerical Uncertainty)*
+
+### Added
+- **Isolated 2D Axial Deformation & Vector `pressure_out` (Rings 0A–2):**
+  - Optional 2D fields (`area_z`, `wetted_perim_z`, `heated_perim_z`, `dh_z`, `gap_width_z`) in `SubchannelGeometry`, new isolated module `src/pysubchannel/backends/numba_cpu_deformed.py` with steady-state and transient `@njit(cache=True)` kernels (automatic dispatch only when `geom.has_axial_deformation` is `True`, keeping the 1D kernels in `numba_cpu.py` 100% untouched).
+  - Vector outlet boundary `pressure_out` in `SubchannelSession.set_inlet_bc(...)` and readback via `get_outlet_boundary()`.
+  - Thermo-mechanical coupling methods on the session: `set_axial_geometry_deformation`, `clear_axial_geometry_deformation`, `apply_rod_radius_deformation`, `set_external_rod_wall_heat_flux`, `set_external_fuel_doppler_temperature`, addition of `"t_bulk"` + actual HTC in `get_structural_boundary()`, and full persistence in `SessionCheckpoint` (in-memory and `.npz`).
+- **Decoupled Multiphysics Layer (`src/pysubchannel/coupling/`, Ring 3):**
+  - `mesh_mapper.py`: `MeshMapper` conservative in power, mass flow, and enthalpy flux ($\dot{m} h$) with 1:1 (`identity_1to1`), 1D axial, 2D CSR box, 3D Cartesian grid, unstructured cell, and point-cloud modes.
+  - `relaxation.py`: fixed Picard, Robbins-Monro, and Aitken $\Delta^2$ relaxation.
+  - `uncertainty.py`: Richardson extrapolation and **GCI** (Celik et al., 2008; Vieira et al., 2020) for scalar QoIs and axial profiles with $U_{\text{num}} = \sqrt{U_d^2 + U_{\text{MC}}^2 + U_{\text{iter}}^2}$.
+  - `openmc_adapter.py` & `serpent_adapter.py`: drivers `OpenMCLibDriver`, `OpenMCSubprocessDriver`, `SerpentIFCDriver` (regular type 2 and 1:1 unstructured type 7 IFC with negative density convention `-rho_g_cm3` and `*_res.m` parser), `SurrogateNeutronicsDriver`, and `OpenMCCoupler` with optional MC statistical criterion ($\sigma(k_{\text{eff}})$ / $\sigma(P)$) and preservation of 1D rod conduction for real Doppler feedback.
+  - `precice_adapter.py` & `orchestrator.py`: preCICE v3 adapter (*lazy import*), `mass_flow_enthalpy`/`velocity_temperature` modes, `robin_neumann`/`dirichlet_deformation`, implicit checkpointing via `SessionCheckpoint`, `generate_precice_config_xml` generator for 2/3/4-way scenarios, and `Multiphysics4WayOrchestrator`.
+  - `fmi_adapter.py`: `PySubchannelFMUSlave` (bidirectional FMI 2.0 CS with `inlet_bc_type="enthalpy"|"temperature"`, `power_factor` working with or without PKE kinetics, `get/set/serialize/deserialize_fmu_state`), portable ZIP `.fmu` export (or lazy `pythonfmu`), lazy `FmpySlaveWrapper`, `SimplePrimaryLoopModel`, and `FMICoSimMaster` (explicit and implicit with rollback).
+- **YAML, CLI, Examples & Coupling Studio GUI:**
+  - Optional `coupling:` block with *banana* validation in `io/schema.py` and `io/input_file.py`; subcommands `pysubchannel coupling status|precice-config|export-fmu|fmi-manifest|gci-demo` in `io/cli.py`.
+  - Standalone examples in `examples/coupling/` and `examples/inputs/acoplamento_multifisico_demo.yaml`.
+  - New active **Coupling** tab in the Web GUI (`pysubchannel-gui`) with 3 sub-tabs (**OpenMC/Serpent & GCI**, **preCICE 2/3/4-Way**, **FMI 2.0 Co-Sim**), optional dependency badges, `.xml`/`.fmu` downloads, and native SVG plots.
+  - Normative specification updated in `docs/PHYSICS_SPEC.md` (Section 12), `docs/ARCHITECTURE.md`, and `docs/INPUT_FILE_SPEC.md`.
+
+---
+
+## [0.4.0] — 2026-12-19 *(Wave 4 — Implicit Transient Solver, 0D Point Kinetics & Decay Heat)*
+
+### Added
+- **0D Point Kinetics & Decay Heat (`src/pysubchannel/data/kinetics.yaml`, `src/pysubchannel/core/kinetics.py`, `core/database.py`):**
+  - Declarative database `kinetics.yaml` with presets `u235_thermal_keepin`, `pu239_thermal_keepin`, `pwr_uo2_boc`, `pwr_uo2_eoc`, **ANSI/ANS-5.1-1979 (23 groups)** and **ANS-73 (11 groups)** decay curves, and `U-239 → Np-239` actinide chain.
+  - Exact exponential advancement (`-expm1`) for 6 delayed neutron precursor groups and decay groups, exact equilibrium normalization $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$ for any `operating_time_s` (default `3.1536e7 s` = 1 year; supports `inf`), and Doppler/moderator/density reactivity feedback.
+  - `cp(T)` tables in `src/pysubchannel/data/materials.yaml` and new materials `inconel_600`, `boron_nitride`, `alumina`, and `psbt_heater_uniform`.
+- **1D Transient Radial Conduction & PSBT Electric Heater Tube (`src/pysubchannel/core/fuel.py`):**
+  - Coupled TDMA `@njit(cache=True)` kernels with effective specific heat `cp_eff` / exact internal energy `u(T)` (`compute_rod_stored_energy_j`), support for `rod_type="heater_tube"` (hollow or with internal `BN`/`Al2O3` insulator and axially variable thickness `r_clad_inner_z`), and `solve_core_fuel_rods_transient` in CSR topology.
+- **Pre-CHF Implicit Transient SIMPLE Solver (`src/pysubchannel/backends/numba_cpu.py`, `backends/linear_solvers.py`, `backends/base.py`):**
+  - Backward Euler `solve_transient_step` (mass, momentum, and energy with compressibility stabilization disabled in *polish* mode), explicit pre-CHF envelope guards (`m_dot >= 0`, `h <= h_g`), and full preservation (bit-for-bit) of `solve_steady_state`.
+- **Session, Checkpoints, *Tight* Picard & Dynamic Spider (`src/pysubchannel/session.py`, `core/state.py`, `core/core_map.py`):**
+  - In-memory and atomic `.npz` (`allow_pickle=False`) `SessionCheckpoint`, `SubchannelSession.solve(dt=...)` / `solve_monitored(...)` with `UserWarning` on cold start, automatic sub-stepping (`dt/2` down to `transient_dt_min`) with clean *rollback*, *tight* Picard loop `kinetics/decay ↔ rod ↔ fluid`, `DNBR` based on actual wall heat flux `q''_wall`, combined energy balance (fluid + rod + $-V\Delta P/\Delta t$), and `CoreModel.with_spider_insertion(...)`.
+- **YAML Interface, CLI, ParaView `.pvd` & Examples (`src/pysubchannel/io/`):**
+  - `transient:`, `kinetics:`, and `decay_heat:` blocks in `schema.py`/`input_file.py` with *banana* validation, time/reactivity units (`ms`, `min`, `h`, `d`, `yr`, `pcm`, `$`, `dk/k`), `TimeSchedule` curves (inline/CSV) and `PowerField3DSchedule` (`.npz` and `.h5` with lazy sliced reading), `TransientRunner` with decimated snapshots, `export_pvd_collection` in `vtk_export.py`, and CLI command `pysubchannel db kinetics [name]`.
+  - Updated documentation in `docs/PHYSICS_SPEC.md` (Section 11), `docs/ARCHITECTURE.md`, and `docs/INPUT_FILE_SPEC.md`, plus 4 ready-to-run examples in `examples/inputs/`: `transiente_lofa_pwr3x3.yaml`, `transiente_scram_decaimento.yaml`, `transiente_ria_cinetica.yaml`, and `transiente_psbt_7t_dp.yaml`.
+- **Transient Web GUI (`src/pysubchannel/gui/`):**
+  - `Steady-State / Transient` selector, 5 presets (`scram_decay`, `lofa_coastdown`, `power_ramp`, `depressurization`, `ria_pke`), `[t, value]` curve editor, 0D PKE and decay heat *toggles*, SSE streaming of `transient_step` events with `STOP` button, new **Time Series** tab with native SVG plots, *playback* bar coupled to 2D/1D maps, and `timeseries.csv` / `.pvd`+`.vtu` `.zip` export.
+- **OECD/NEA PSBT `v0.4.0` Validation (`validation/psbt/results/v0.4.0/`):**
+  - Added `build_bundle_rod_power`, `build_psbt_heater_rod_spec`, `run_section_34_transient_b7_dynamic`, and `run_section_36_transient_dnb_dynamic` (parallelized via `ProcessPoolExecutor` with default `--transient-dt 0.2`), preserving quasi-steady results side-by-side and **zero regression (`delta = +0.0000`)** on all 7 steady-state/QS metrics vs. `v0.3.0`.
+  - **Dynamic 7T (`dt = 0.2 s`):** mean RMSE reduced from `0.0572` (QS) to **`0.0537`** (`-6.1%`; `SCF 0.0431`), with `max_mass_err = 5.73e-16` and `max_energy_err = 1.16e-12` (below the initial target `0.050` due to the steady-state void bias at the upper elevation of `7T_DP`, `0.0957` vs. SCF `0.0743`, documented in `validation/psbt/results/v0.4.0/REPORT.md`).
+  - **Transient DNB 11T/12T (`dt = 0.2 s`):** critical power relative RMSE **`1.57%`** (vs. `1.55%` QS and `2.51%` SCF).
+
+### Fixed
+- **Numba dispatcher cache miss in transient kernels (`src/pysubchannel/backends/numba_cpu.py`):** explicit passing of default arguments in `solve_pressure_correction_pcg_ssor_transient_kernel` (`600, 1.45`), `_solve_energy_implicit_transient_kernel`, and `_solve_energy_implicit_transient_kernel_colored_parallel` (`250, 1.0e-13`), eliminating `Dispatcher._compile_for_args` recompilation/re-dispatch on every outer iteration.
+- **Transient stability at small `dt`, PKE/finiteness guards, and GUI playback (`docs/PHYSICS_SPEC.md`, `core/kinetics.py`, `session.py`, `backends/numba_cpu.py`, `backends/linear_solvers.py`, `io/transient_runner.py`, `gui/`):** subtracted continuity form (Patankar/CTF) in implicit transient energy kernels (serial and colored parallel), liquid compressibility *fallback* in subcooled boiling, continuous density under-relaxation and two-stage polishing, denominator/overflow guards in 0D point kinetics and finiteness/singularity guards in `solve_pressure_correction_direct`/`solve_transient_step` (eliminating `RuntimeWarning` and `MatrixRankWarning`), Picard feedback under-relaxation, full field capture per snapshot (`fields_cell`, `fields_node`, `fuel`, `core_assemblies`) for real 2D/1D/radial map animation during *playback*, automatic qualification of default units on transient curves (`pcm`, `MPa`, `C`/`K`) with preservation of compatible curves when enabling PKE, and explicit display of failures/*rollbacks* in `#error-banner` and GUI status.
+
+---
+
+## [0.3.2] — 2026-12-13 *(Heterogeneous Cores, Distinct Fuel Assemblies & Anomalous Fuel)*
+
+### Added
+- **Distinct Fuel Assemblies in the Same Core (`src/pysubchannel/core/core_map.py`):**
+  - New optional `CoreAssemblyTypeSpec` accepted in `ReactorCoreBuilder(..., assembly_types=..., assembly_type_map=...)` allowing assemblies from distinct designs/vendors to be distributed inside the same core structural pitch (`assembly_pitch`, `height`), varying rod/guide tube diameters, guide tube layout, local pitch/mesh, lower/upper nozzles (`lower_nozzle_k`, `lower_nozzle_blockage`, `upper_nozzle_k`, `upper_nozzle_blockage`), spacer grids, and 1D radial rod properties.
+  - Area-weighted convex combination ($f_{i,t} = A_{i,t}/A_i$) in shared subchannels (`boundary_mode="shared"`) at the interface between distinct types and automatic 1-to-$N$ connection between lattices of different pitch or `n_rods`.
+  - Type metadata propagated to `AssemblySlotInfo`, `AssemblySummary`, `CoreModel`, CSV tables (`assemblies.csv`), `summary.json`, GUI drill-down, and `assembly_type_id` field in 3D VTK (`export_core_vtu`).
+- **Exact Anomalous Fuel Modeling (*Swelling*, Lateral *Bowing* & Axial Blockages):**
+  - `rod_diameter_overrides` (*swelling*/*ballooning* of individual pins) and `rod_bowing_offsets` (lateral displacement `[dx, dy]`) compiled via closed-form analytical circle–rectangle intersection (`circle_rect_area_and_arc`, conserving area $\pi R^2$ and perimeter $2\pi R$ exactly to machine precision $< 10^{-15}$), exact Euclidean gap width $s_g = \|\mathbf{x}_b - \mathbf{x}_a\| - (R_a + R_b)$, exact angular rod→subchannel power splitting, and strict physical guard against pin-to-pin collision/interpenetration.
+  - `LocalAxialBlockageSpec` and heterogeneous grid compiler (`build_heterogeneous_grid_aligned_z_nodes`, `compile_heterogeneous_core_spacer_grids` in `src/pysubchannel/core/grids.py`): aligns the shared `z_nodes` axial mesh to the union of grid and axial blockage faces across all active types, distributing $K$ / Rehme $\varepsilon^2$ losses conservatively ($\Delta z_n / L_g$) across multi-cell grids, and applying Idelchik/Borda-Carnot axial blockages per entire assembly or specific `[iy, ix]` subchannels.
+- **Heterogeneous Per-Rod 1D Radial Conduction (`src/pysubchannel/core/fuel.py`, `session.py`):** `solve_core_fuel_rods` accepts contiguous per-rod SoA arrays (`rod_r_fuel`, `rod_r_clad_inner`, `rod_r_clad_outer`, `rod_h_gap`), preserving exact surface heat flux across assemblies of different diameters, swollen rods, and anomalous assemblies with degraded *gap*.
+- **OpenMC-Style YAML Interface + "Banana" Diagnostics (`src/pysubchannel/io/`):**
+  - New optional keys under `geometry` (`assembly_types`, `assembly_type_map`, `assembly_type_overrides`, including `rod_diameter_overrides`, `rod_bowing_offsets`, `local_blockages`, `lower_nozzle_k`, `upper_nozzle_k`, `spacer_grids`, and per-type `fuel`) with full unit support (`mm`, `um`, `m`, `W/(m^2*K)`), YAML round-trip, and *banana* validation (including typo suggestions and early pin-collision detection).
+  - New official readable preset [`src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml`](src/pysubchannel/io/presets/core_heterogeneous_mixed.yaml) (11th official preset) and educational example [`examples/inputs/nucleo_heterogeneo_anomalo.yaml`](examples/inputs/nucleo_heterogeneo_anomalo.yaml).
+- **Full Web GUI Integration (`src/pysubchannel/gui/`):**
+  - New presets in the **Full Core** module: **Heterogeneous 3×3 + Anomalous Core**, **SMR NuScale NPM-160 Reactor (37 elem., H = 2.0 m)**, and **Custom SMR Reactor (21 elem. 7×7 from scratch)**, plus a dedicated sidebar panel (*Distinct Assemblies & Anomalous Fuel*) with quick example fill for `assembly_types` and map/overrides.
+  - Enhanced 2D core visualization with categorical `assembly_type_id` field (*Assembly Type* + legend per type), heterogeneity badge, dashed amber highlight for assemblies with localized axial blockage, and type/blockage display in tooltip, *drill-down*, and inspector.
+  - New **YAML File** tab (single-input Studio + real-time *banana* validator) with browser for all 11 official presets and 7 educational examples, `.yaml` upload/download, automatic YAML generation from the current GUI configuration (`POST /api/yaml/export`), interactive validation (`POST /api/yaml/validate`), and execution with SSE streaming to the Console and full visualizations (`POST /api/yaml/run` and `/api/yaml/start`).
+- **Specification & Tests:** Section 10.6 in `docs/PHYSICS_SPEC.md`, update to `docs/INPUT_FILE_SPEC.md`, new `tests/test_heterogeneous_core.py` suite, and expanded `tests/test_gui.py` (analytical verification of circle–rectangle intersection and exact conservation of area/perimeter/gaps under *bowing*, exact mass/energy conservation in heterogeneous cores, 2×2 heterogeneous symmetry, flow diversion by nozzle/grid/diameter, localized axial blockage, per-rod 1D conduction, YAML round-trip, *banana* errors, and new GUI endpoints/presets).
+
+---
+
+## [0.3.1] — 2026-12-13 *(OpenMC-Style Single-File YAML Interface + OpenFOAM-Style "Banana" Feature)*
+
+### Added
+- **Single-File Input Layer (`src/pysubchannel/io/input_file.py`, `io/schema.py`, `io/units.py`, `io/runner.py`):**
+  - Declarative single-file `.yaml` / `.json` input covering all PySubchannel physical modes: **`bundle`** (bundles and full assemblies `westinghouse_17x17`, `kwu_16x16`, `westinghouse_16x16`, guide tubes, spacer grids, and radial/axial profiles), multi-scale **`core`** (BEAVRS 17×17, mini-cores, and custom `core_mask` in 0/1 or ASCII, `lumped_1ch`/`lumped_4ch`/`zooming`/`pin_by_pin`, *bypass* channel, lower/upper nozzles, partial/total local blockages, and RCCA spider), and **`psbt`** (subchannels S1–S4 and 5×5 B5 bundle with built-in official cases).
+  - **Strict SI + optional explicit units (`io/units.py`):** pure numbers are always interpreted in SI; human-readable strings with units (`15.5 MPa`, `296 C`, `12.6 mm`, `24 kW/m`, `3411 MW`, `10000 W/(m^2*K)`) are converted at the Ring 3 boundary preserving 100% of the core SI contract.
+  - **OpenMC-Style Python API (`pysubchannel.io`):** `SimulationInput.from_file(...)`, `from_yaml(...)`, `from_dict(...)`, `from_template(...)`, `to_yaml(...)`, `build()`, `run()`, and `run_input_file(...)`, with optional integrated export of `summary.json`, CSV tables (`outlet.csv` / `assemblies.csv` and `axial_hot.csv` axial profile), and 3D VTK meshes (`.vtu`).
+- **Interactive OpenFOAM-Style "Banana" Diagnostics (`src/pysubchannel/io/schema.py`):**
+  - Any invalid input, typo, incompatible unit, number out of physical range, unknown key, cross-field inconsistency (e.g., `rod_diameter >= pitch`, `t_inlet >= T_sat`), missing required field, or explicit query using `banana` (or `?` / `help`) raises `InputValidationError` in the standardized **`"Oops! That's not right ... We expected something like this:"`** format, with **YAML line number** tracking, duplicate key detection, typo suggestions (`Did you mean ...?`), short variable description, complete list of options or accepted numeric range/units, and **`Minimum required to run`** block when required fields are missing.
+- **Official Presets as Readable YAML Files (`src/pysubchannel/io/presets/`, `io/presets.py`):** all 10 official presets (`pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `kwu_16x16.yaml`, `westinghouse_16x16.yaml`, `core_beavrs_17x17.yaml`, `core_minicore_3x3.yaml`, `core_nuscale.yaml`, `core_custom_reactor.yaml`, `psbt_b5_51121.yaml`, and `psbt_s1_12223.yaml`) are complete, commented, directly executable YAML files (no hidden parameters in Python), supporting inheritance via `preset: <name_or_path.yaml>` at the top level or under `geometry.preset`, and direct inspection via `pysubchannel presets [name]`.
+- **Unified CLI (`pysubchannel` / `python -m pysubchannel`, `src/pysubchannel/io/cli.py`, `src/pysubchannel/__main__.py`):**
+  - `pysubchannel run caso.yaml` (or shorthand `pysubchannel caso.yaml`), `pysubchannel validate caso.yaml [--check-build]`, `pysubchannel presets [name]`, `pysubchannel init [preset] [-o caso.yaml]`, `pysubchannel schema [path]` (aliases `banana`, `help-input`), and `pysubchannel --version`.
+- **Specification, Examples, and Tests:** created `docs/INPUT_FILE_SPEC.md`, updated `docs/ARCHITECTURE.md` (Ring 3), added 6 ready-to-run YAML files in `examples/inputs/` — highlighting the **NuScale NPM-160** SMR (`nuscale_smr.yaml`, 37 NuFuel-HTP2™ 17×17 assemblies under natural circulation) and the educational example of a reactor built 100% by the user (`reator_customizado_completo.yaml`, 21 7×7 assemblies without hidden presets), plus `pwr_3x3.yaml`, `westinghouse_17x17.yaml`, `beavrs_quarter_zooming.yaml`, and `psbt_b5_51121.yaml` — and a comprehensive new test suite `tests/test_input_file.py` validating all *banana* workflows, file-based presets, exact conservation, 1D analytical case, 2×2 symmetry, multi-scale core, PSBT, YAML round-trip, and CLI.
+
+### Fixed
+- **Volumetric gamma heating in unheated *bypass* channel (`src/pysubchannel/backends/numba_cpu.py`):** in the two-phase property and DNBR kernels (`_update_properties_two_phase_kernel*` and `_compute_dnbr_kernel*`), channels with zero heated perimeter (`heated_perim[i] <= 1e-12`, such as the *bypass* channel with `gamma_heating_fraction > 0`) now use $q''_{\text{wall}} = 0$ instead of dividing $q'$ by `1e-12`, preserving volumetric enthalpy heating without triggering spurious subcooled wall boiling or DNBR (zero effect on all heated-rod channels and on the PSBT baseline).
+
+---
+
+## [0.3.0] — 2026-12-13 *(Wave 3 — Multi-Scale PWR Core Analysis, Nozzles, Blockages & RCCA Spider)*
+
+### Added
+- **Multi-Scale Core Builder (`src/pysubchannel/core/core_map.py`):** `ReactorCoreBuilder` and `CoreModel` with support for arbitrary 2D maps and **Westinghouse 17×17 VERA/BEAVRS preset (193 assemblies)** in **`360°` (`full`)** and **`1/4` (`quarter`)** symmetry (with exact physical centroid preservation for 1/4 vs. 360° equivalence), **`lumped_1ch`**, **`lumped_4ch`**, **2-way monolithic Zooming**, and **Full-Core `pin_by_pin`** (~14,076 subchannels in 1/4 BEAVRS) fidelities, inter-assembly boundaries `shared` (CTF/SUBCHANFLOW default) and `split`, self-calibrated parallel **bypass** channel (`CoreBypassSpec`), and double-count-free aggregation (`summarize_by_assembly`).
+- **Lower/Upper Nozzles, Partial/Total Blockages, and RCCA Spider Position (`src/pysubchannel/closures/nozzles.py`, `core/geometry.py`, `core/core_map.py`, `backends/numba_cpu.py`):**
+  - Pure `@njit(cache=True)` SI closures: `blockage_loss_coefficient` (Idelchik / Borda-Carnot) and `spider_proximity_factor` (normalized exponential decay between ARO=0 and ARI=1).
+  - Specifications `LowerNozzleSpec`, `UpperNozzleSpec`, and `SpiderSpec` for localized nozzle losses, *orificing*, **partial** ($\varepsilon \in (0, 1)$) or **total** ($\varepsilon = 1 \Rightarrow \dot{m}_{\text{in},i}=0$ or $\dot{m}_{\text{out},i}=0$ with 100% conservative lateral redistribution and topological validation against invalid total blockage) local blockages per assembly or subchannel, plus additional upper pressure loss due to control-rod spider proximity.
+- **Uniform-Pressure Lower Plenum and Parallel Scalable Solver (`src/pysubchannel/backends/linear_solvers.py`, `backends/numba_cpu.py`, `backends/base.py`):**
+  - `inlet_bc_mode="uniform_pressure"` mode with plenum pressure node implicitly coupled to the SPD $P'$ system, equalizing inlet pressure between active assemblies and *bypass* with exact conservation of total mass flow.
+  - Parallel Numba kernels (`@njit(cache=True, parallel=True)`) automatically activated for `n_ch >= 64`, parallel graph-colored Gauss-Seidel energy solver, matrix-free PCG with symmetric 2-level V-cycle preconditioner (axial `Line-TDMA` + Galerkin coarse space, `linear_solver="pcg_2level"`), optional MIT **`pyamg`** integration (`pip install -e ".[fullcore]"`, `linear_solver="pcg_pyamg"` with AMG hierarchy caching), and `direct_solver_max_unknowns` safety guard against `spsolve` RAM exhaustion.
+- **Generalized 1D Radial Conduction in CSR (`src/pysubchannel/core/fuel.py`, `session.py`):** parallel `solve_core_fuel_rods` for arbitrary rod↔subchannel topologies (fine real pins and *coarse* representative rods), `SubchannelSession.from_core(...)`, `set_core_power(...)`, and per-rod thermo-structural boundary in `get_structural_boundary()`.
+- **Binary Base64 VTK Export & Reorganized GUI (`src/pysubchannel/io/vtk_export.py`, `gui/`):** vectorized base64 binary `export_core_vtu(..., binary=True)` (zero external dependencies, scalable to $>10^5$ cells); web interface reorganized into **3 master tabs** (**Subchannel** with Dakota module, **Full Core** with 5 presets including pin-by-pin 1/4 BEAVRS, nozzle/blockage/spider controls, 2D map + *drill-down* via `GET /api/core/assembly`, and **Coupling** *Soon*); **real-time Console/Terminal tab** (SSE streaming `/api/simulate/start|stream|cancel`, live $\log_{10}$ plot of SIMPLE residuals, proactive `pcg_pyamg` instability warnings, and oscillation detection); **Stop (`STOP`) button** with safe solver cancellation; and educational example `examples/run_core_multiscale.py`.
+- **Specification, Governance, and Tests:** Section 10 of `docs/PHYSICS_SPEC.md`, update to `docs/ARCHITECTURE.md` and `tests/test_architecture.py` (Ring 2 `core_map` and `pyamg` guard), new suite `tests/test_core_multiscale.py` (including real 1/4 BEAVRS 17×17 `pin_by_pin` case with `n_z=12` and `pyamg` test), and frozen baseline `validation/psbt/results/v0.3.0/` confirming **delta `+0.0000`** on all PSBT metrics vs. `v0.2.5`.
+
+---
+
+## [0.2.5] — 2026-12-13 *(Validated Baseline — Enhanced Steady-State Physical Models)*
+
+### Added
+- **EMVD Void Drift — Lahey & Moody (1977) (`lahey_moody_emvd_enthalpy_offset` in `src/pysubchannel/closures/two_phase.py`):** configurable option via `SolverConfig.void_drift_model` (`"none"` default EM aligned with SUBCHANFLOW/PSBT, or `"lahey_moody"` for EMVD with `void_drift_km=1.4`), preserving zero net mass transfer, M-matrix in energy, and exact conservation.
+- **Beus Two-Phase Turbulent Mixing Multiplier (1970, WAPD-T-2438) (`beus_two_phase_mixing_multiplier` in `src/pysubchannel/closures/two_phase.py`):** pure SI `@njit(cache=True)` implementation, Wallis *slug*–annular transition ($x_M$) and hyperbolic decay with asymptote $x_0$, selectable via `SolverConfig.two_phase_mixing_model` (`"beus"` default or `"none"`) and `beus_theta_m` (default `5.0`), preserving zero net mass transfer and exact energy conservation.
+- **Chexal-Lellouche Void Fraction (1992) + Bowring Subcooled Boiling (1962) (`void_fraction_chexal_lellouche` and `bowring_levy_quality` in `src/pysubchannel/closures/two_phase.py`):** pure SI `@njit(cache=True)` implementations, selectable via `SolverConfig.void_model` (`"chexal_lellouche"` default, `"drift_flux"`, or `"hem"`) and `SolverConfig.subcooled_boiling_model` (`"bowring"` default or `"saha_zuber"`).
+- **Broad-Range EPRI-1 / Columbia CHF Correlation (`chf_epri_si` in `src/pysubchannel/closures/two_phase.py`):** pure SI `@njit(cache=True)` implementation of Reddy & Fighetti (1983, EPRI-NP-2609), covering $P \in [1.38,\,16.9]\text{ MPa}$ and $x_e \in [-0.25,\,0.75]$, with non-uniform axial flux factor $C_{\text{nu}}$, optional cold-wall factors ($F_A, F_C$), and spacer grid factor ($F_g$), selectable via `SolverConfig.chf_model` (`"epri"` default or `"w3"`).
+- **Generic S1–S4 Builder:** added `build_psbt_single_channel_geometry(channel_type, n_z, height)` (with `PSBT_SINGLE_CHANNEL_TABLE13`) covering S1, S2, S3, and S4, reused directly by `validation/psbt/scripts/run_validation.py`.
+- **Validated Baseline `v0.2.5` (`validation/psbt/results/v0.2.5/`):** full PSBT campaign (Sections 3.1 to 3.6), comparative report (`REPORT.md`), KPIs (`summary.json`), case-by-case results (`validation_results.json`), and 6 comparative plots in SVG and PNG.
+
+### Fixed
+- **PSBT Exercise 1 Experimental Geometry (`src/pysubchannel/benchmarks/psbt.py`):** corrected `build_psbt_s1_geometry()` dimensions to the official values of Table 13, OECD/NEA PSBT Volume I ($A = 107.098\text{ mm}^2$, $P_h = 29.845\text{ mm}$, $P_w = 54.645\text{ mm}$, $D_h = 4A/P_w \approx 7.840\text{ mm}$), replacing the previous nominal bundle cell values ($A = 87.878\text{ mm}^2$, $P_w = 29.845\text{ mm}$).
+- **Specification and tests:** updated Sections 5.1, 5.2, 5.5, 5.10, 5.11, and 8 of `docs/PHYSICS_SPEC.md` and expanded the suite to 67 tests in `tests/` (including `v0.2.5` baseline integrity and regression against `v0.2.0`).
+
+### Quantitative Summary of PSBT Baseline (`v0.2.0` → `v0.2.5`)
+
+| PSBT Campaign (Imke & Sanchez, 2012) | PySubchannel `v0.2.0` | **PySubchannel `v0.2.5`** | SUBCHANFLOW 2.1 (Ref.) |
 | :--- | :---: | :---: | :---: |
-| **3.1 Subcanais Individuais S1–S4** ($N=124$) | RMSE $\alpha = 0{,}0747$ | **RMSE $\alpha = 0{,}0487$** (`−34,8%`) | RMSE $\alpha = 0{,}0498$ |
-| **3.2 Mistura Monofásica A1** ($2.124$ pts, $\beta=0{,}06$) | RMSE $= 4{,}62\text{ °C}$ | **RMSE $= 4{,}62\text{ °C}$** (`95,4%`) | RMSE $= 4{,}84\text{ °C}$ (`95,2%`) |
-| **3.3 Feixe Estacionário B5** ($N=73$, 3 cotas) | RMSE $\alpha = 0{,}0613$ | **RMSE $\alpha = 0{,}0473$** (`−22,8%`) | RMSE $\alpha = 0{,}0473$ |
-| **Ex. I-4 Queda de Pressão 7T-PI** ($t=0\text{ s}$) | $\Delta P = 1{,}65\text{ kg/cm}^2$ | **$\Delta P = 1{,}65\text{ kg/cm}^2$ (+3,1%)** | $\Delta P = 2{,}02\text{ kg/cm}^2$ (+26,3%) |
-| **3.4 Transientes B7 — Série 7T** (4 casos) | RMSE $\alpha = 0{,}0542$ *(QS)* | RMSE $\alpha = 0{,}0572$ *(QS)* | RMSE $\alpha = 0{,}0431$ *(Trans.)* |
-| **3.5 DNB Estacionário A0–A13** ($N=422$) | `16,25%` (`14,85%` em $P\ge 6{,}9$) | **`9,61%`** (**`8,76%`** em $P\ge 6{,}9$) | `8,90%` |
-| **3.6 DNB Transiente 11T/12T** (8 casos, Tab. 10) | `3,47%` (`6,0 s`) *(QS)* | **`1,55%`** (**`3,08 s`**) *(QS)* | `2,51%` (`3,8 s`) *(Trans.)* |
+| **3.1 Individual Subchannels S1–S4** ($N=124$) | RMSE $\alpha = 0.0747$ | **RMSE $\alpha = 0.0487$** (`−34.8%`) | RMSE $\alpha = 0.0498$ |
+| **3.2 Single-Phase Mixing A1** ($2,124$ pts, $\beta=0.06$) | RMSE $= 4.62\text{ °C}$ | **RMSE $= 4.62\text{ °C}$** (`95.4%`) | RMSE $= 4.84\text{ °C}$ (`95.2%`) |
+| **3.3 Steady-State Bundle B5** ($N=73$, 3 elevations) | RMSE $\alpha = 0.0613$ | **RMSE $\alpha = 0.0473$** (`−22.8%`) | RMSE $\alpha = 0.0473$ |
+| **Ex. I-4 Pressure Drop 7T-PI** ($t=0\text{ s}$) | $\Delta P = 1.65\text{ kg/cm}^2$ | **$\Delta P = 1.65\text{ kg/cm}^2$ (+3.1%)** | $\Delta P = 2.02\text{ kg/cm}^2$ (+26.3%) |
+| **3.4 B7 Transients — 7T Series** (4 cases) | RMSE $\alpha = 0.0542$ *(QS)* | RMSE $\alpha = 0.0572$ *(QS)* | RMSE $\alpha = 0.0431$ *(Trans.)* |
+| **3.5 Steady-State DNB A0–A13** ($N=422$) | `16.25%` (`14.85%` at $P\ge 6.9$) | **`9.61%`** (**`8.76%`** at $P\ge 6.9$) | `8.90%` |
+| **3.6 Transient DNB 11T/12T** (8 cases, Tab. 10) | `3.47%` (`6.0 s`) *(QS)* | **`1.55%`** (**`3.08 s`**) *(QS)* | `2.51%` (`3.8 s`) *(Trans.)* |
 
 ---
 
-## [0.2.0] — 2026-12-13 *(Linha de Base Validada — Limite desta Versão)*
+## [0.2.0] — 2026-12-13 *(Validated Baseline — Boundary of This Version)*
 
-### Capacidades Consolidadas
-- **Núcleo Termo-hidráulico SoA + Numba (`@njit(cache=True)`):** solver acoplado `SIMPLE` em malha deslocada com PCG/SuperLU, conservação exata de massa ($< 10^{-15}$) e energia ($< 10^{-12}$), condições de contorno de parede/simetria, perfis radiais/axiais configuráveis e arranjos PWR completos ($16 \times 16$ KWU/Westinghouse e $17 \times 17$).
-- **Escoamento Bifásico (Fase 2):** `FluidTable2D` IAPWS-IF97 com serialização binária `.npz`, ebulição sub-resfriada (Saha-Zuber + Levy), fração de vazio (Drift-Flux Zuber-Findlay e HEM), multiplicador de atrito (Müller-Steinhagen & Heck), transferência de calor (Thom) e CHF/DNBR (Westinghouse W-3 + fator de espaçador de Tong $F_s$).
-- **Grades Espaçadoras Detalhadas (Onda 1):** malha axial alinhada às faces da grade, perdas de carga (`direct`, `rehme`, `detailed_geometric`), aletas misturadoras (`checkerboard_swirl`) e fator de ganho de CHF/HTC.
-- **Condução Radial 1D na Vareta:** pastilha $\text{UO}_2$ (Fink 2000) + *gap* de hélio + Zircaloy-4 (MATPRO/IAEA) + temperatura efetiva de Rowlands.
-- **Módulo de Desempenho, Otimização Dakota e Interface Web (Onda 2):** `PerformanceEvaluator`, driver `pysubchannel-dakota`, análise multiobjetivo de Pareto / NSGA-II e interface gráfica web local (`pysubchannel-gui`) com exportação VTK 3D (`.vtu`).
-- **Suíte Completa de Validação OECD/NEA PSBT (`validation/psbt/`):** base experimental + curvas SUBCHANFLOW 2.1 (`psbt_reference_dataset.json`), tabela IAPWS-IF97 comprimida (`iapws_psbt_full.npz`), executores locais (`run_psbt_validation.bat` / `.sh`), gerador de gráficos SVG/PNG e resultados congelados em `validation/psbt/results/v0.2.0/`.
+### Consolidated Capabilities
+- **SoA + Numba Thermal-Hydraulic Core (`@njit(cache=True)`):** coupled `SIMPLE` solver on staggered mesh with PCG/SuperLU, exact conservation of mass ($< 10^{-15}$) and energy ($< 10^{-12}$), wall/symmetry boundary conditions, configurable radial/axial profiles, and full PWR arrays ($16 \times 16$ KWU/Westinghouse and $17 \times 17$).
+- **Two-Phase Flow (Phase 2):** IAPWS-IF97 `FluidTable2D` with `.npz` binary serialization, subcooled boiling (Saha-Zuber + Levy), void fraction (Zuber-Findlay Drift-Flux and HEM), friction multiplier (Müller-Steinhagen & Heck), heat transfer (Thom), and CHF/DNBR (Westinghouse W-3 + Tong spacer factor $F_s$).
+- **Detailed Spacer Grids (Wave 1):** axial mesh aligned to grid faces, pressure losses (`direct`, `rehme`, `detailed_geometric`), mixing vanes (`checkerboard_swirl`), and CHF/HTC enhancement factor.
+- **1D Radial Fuel Rod Conduction:** $\text{UO}_2$ pellet (Fink 2000) + helium *gap* + Zircaloy-4 (MATPRO/IAEA) + Rowlands effective temperature.
+- **Performance, Dakota Optimization & Web GUI Module (Wave 2):** `PerformanceEvaluator`, `pysubchannel-dakota` driver, multi-objective Pareto / NSGA-II analysis, and local web GUI (`pysubchannel-gui`) with 3D VTK export (`.vtu`).
+- **Full OECD/NEA PSBT Validation Suite (`validation/psbt/`):** experimental database + SUBCHANFLOW 2.1 curves (`psbt_reference_dataset.json`), compressed IAPWS-IF97 table (`iapws_psbt_full.npz`), local runners (`run_psbt_validation.bat` / `.sh`), SVG/PNG plot generator, and frozen results in `validation/psbt/results/v0.2.0/`.
 
-### Resumo Quantitativo da Linha de Base PSBT (`v0.2.0`)
+### Quantitative Summary of PSBT Baseline (`v0.2.0`)
 
-| Campanha PSBT (Imke & Sanchez, 2012) | PySubchannel `v0.2.0` | SUBCHANFLOW 2.1 (Ref.) | Observação |
+| PSBT Campaign (Imke & Sanchez, 2012) | PySubchannel `v0.2.0` | SUBCHANFLOW 2.1 (Ref.) | Notes |
 | :--- | :---: | :---: | :--- |
-| **3.1 Subcanais Individuais S1–S4** ($N=124$) | RMSE médio $\alpha = 0{,}075$ | RMSE médio $\alpha = 0{,}050$ | Drift-Flux supera HEM em S1, S2 e S4. |
-| **3.2 Mistura Monofásica A1** ($2.124$ pts, $\beta=0{,}06$) | **RMSE $= 4{,}62\text{ °C}$** (`95,4%` em ±10 °C) | RMSE $= 4{,}84\text{ °C}$ (`95,2%` em ±10 °C) | 59/59 convergidos; ótimo em $\beta=0{,}05$ (`4,49 °C`). |
-| **3.3 Feixe Estacionário B5** ($N=73$, 3 cotas) | RMSE médio $\alpha = 0{,}061$ | RMSE médio $\alpha = 0{,}047$ | Qualidade média B5–B8 vs. Tab. AII-1: RMSE $\le 0{,}0037$. |
-| **Ex. I-4 Queda de Pressão 7T-PI** ($t=0\text{ s}$) | **$\Delta P = 1{,}65\text{ kg/cm}^2$ (+3,1%)** | $\Delta P = 2{,}02\text{ kg/cm}^2$ (+26,3%) | Referência OECD/PSBT: $1{,}60\text{ kg/cm}^2$. |
-| **3.4 Transientes B7 — Série 7T** (4 casos) | RMSE médio $\alpha = 0{,}054$ *(QS)* | RMSE médio $\alpha = 0{,}043$ *(Trans.)* | Avaliação quase-estacionária (solver $dt>0$ na Onda 4). |
-| **3.5 DNB Estacionário A0–A13** ($N=422$) | RMSE rel. `16,3%` (`14,9%` em $P \ge 6{,}9\text{ MPa}$) | RMSE rel. `8,9%` | W-3 + Tong $F_s$ (`9,8%` em A13; viés `−0,2%` em A4). |
-| **3.6 DNB Transiente 11T/12T** (8 casos, Tab. 10) | RMSE $Q_{\text{crit}} = 3{,}5\%$ *(QS)* | RMSE $Q_{\text{crit}} = 2{,}5\%$ *(Trans.)* | Potência crítica entre `−5,7%` e `+3,0%` do experimento. |
+| **3.1 Individual Subchannels S1–S4** ($N=124$) | Mean RMSE $\alpha = 0.075$ | Mean RMSE $\alpha = 0.050$ | Drift-Flux outperforms HEM in S1, S2, and S4. |
+| **3.2 Single-Phase Mixing A1** ($2,124$ pts, $\beta=0.06$) | **RMSE $= 4.62\text{ °C}$** (`95.4%` in ±10 °C) | RMSE $= 4.84\text{ °C}$ (`95.2%` in ±10 °C) | 59/59 converged; optimum at $\beta=0.05$ (`4.49 °C`). |
+| **3.3 Steady-State Bundle B5** ($N=73$, 3 elevations) | Mean RMSE $\alpha = 0.061$ | Mean RMSE $\alpha = 0.047$ | Mean quality B5–B8 vs. Tab. AII-1: RMSE $\le 0.0037$. |
+| **Ex. I-4 Pressure Drop 7T-PI** ($t=0\text{ s}$) | **$\Delta P = 1.65\text{ kg/cm}^2$ (+3.1%)** | $\Delta P = 2.02\text{ kg/cm}^2$ (+26.3%) | OECD/PSBT reference: $1.60\text{ kg/cm}^2$. |
+| **3.4 B7 Transients — 7T Series** (4 cases) | Mean RMSE $\alpha = 0.054$ *(QS)* | Mean RMSE $\alpha = 0.043$ *(Trans.)* | Quasi-steady evaluation ($dt>0$ solver in Wave 4). |
+| **3.5 Steady-State DNB A0–A13** ($N=422$) | Rel. RMSE `16.3%` (`14.9%` at $P \ge 6.9\text{ MPa}$) | Rel. RMSE `8.9%` | W-3 + Tong $F_s$ (`9.8%` in A13; bias `−0.2%` in A4). |
+| **3.6 Transient DNB 11T/12T** (8 cases, Tab. 10) | RMSE $Q_{\text{crit}} = 3.5\%$ *(QS)* | RMSE $Q_{\text{crit}} = 2.5\%$ *(Trans.)* | Critical power between `−5.7%` and `+3.0%` of experiment. |

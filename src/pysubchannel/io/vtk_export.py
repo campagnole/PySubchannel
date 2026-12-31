@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import math
 import struct
+import zlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
@@ -17,10 +19,98 @@ from pysubchannel.core.state import SubchannelState
 
 
 def _encode_vtk_binary(arr: NDArray[np.generic], dtype: str) -> str:
-    """Codifica um array NumPy no formato inline binary base64 padrão VTK XML (header UInt32 LE)."""
+    """Encodes a NumPy array in the standard VTK XML inline binary base64 format (UInt32 LE header)."""
     raw = np.ascontiguousarray(arr, dtype=dtype).tobytes()
     header = struct.pack("<I", len(raw))
     return base64.b64encode(header + raw).decode("ascii")
+
+
+def _encode_vtk_zlib_binary(
+    arr: NDArray[np.generic],
+    dtype: str,
+    *,
+    block_size: int = 32768,
+    level: int = 6,
+) -> str:
+    """Encodes a NumPy array in the inline `vtkZLibDataCompressor` format (UInt32 LE).
+
+    Important: in the VTK XML inline base64 standard with zlib compression, the header
+    and compressed body MUST be base64-encoded separately and concatenated.
+    """
+    raw = np.ascontiguousarray(arr, dtype=dtype).tobytes()
+    total_len = len(raw)
+    if total_len == 0:
+        header = struct.pack("<3I", 0, 0, 0)
+        return base64.b64encode(header).decode("ascii")
+
+    bs = max(int(block_size), 1)
+    n_blocks = (total_len + bs - 1) // bs
+    last_block_size = total_len - (n_blocks - 1) * bs
+
+    comp_blocks: list[bytes] = []
+    comp_sizes: list[int] = []
+    for i in range(n_blocks):
+        start = i * bs
+        chunk = raw[start : start + bs]
+        comp = zlib.compress(chunk, level=level)
+        comp_blocks.append(comp)
+        comp_sizes.append(len(comp))
+
+    header = struct.pack(
+        f"<{3 + n_blocks}I",
+        n_blocks,
+        bs,
+        last_block_size,
+        *comp_sizes,
+    )
+    return base64.b64encode(header).decode("ascii") + base64.b64encode(
+        b"".join(comp_blocks)
+    ).decode("ascii")
+
+
+def _b64_chars_for_bytes(num_bytes: int) -> int:
+    return ((num_bytes + 2) // 3) * 4
+
+
+def decode_vtk_zlib_binary(b64_text: str, dtype: str) -> NDArray[Any]:
+    """Decodes an inline base64 block produced by `_encode_vtk_zlib_binary`."""
+    cleaned = "".join(b64_text.split())
+    first_chars = _b64_chars_for_bytes(12)
+    fixed_hdr_bytes = base64.b64decode(cleaned[:first_chars])
+    n_blocks, _, _ = struct.unpack("<3I", fixed_hdr_bytes[:12])
+    if n_blocks == 0:
+        return np.empty(0, dtype=dtype)
+
+    full_hdr_bytes_len = (3 + n_blocks) * 4
+    full_hdr_chars = _b64_chars_for_bytes(full_hdr_bytes_len)
+    hdr_bytes = base64.b64decode(cleaned[:full_hdr_chars])
+    hdr_vals = struct.unpack(f"<{3 + n_blocks}I", hdr_bytes[:full_hdr_bytes_len])
+    comp_sizes = hdr_vals[3:]
+
+    body = base64.b64decode(cleaned[full_hdr_chars:])
+    parts: list[bytes] = []
+    offset = 0
+    for csize in comp_sizes:
+        parts.append(zlib.decompress(body[offset : offset + csize]))
+        offset += csize
+    return np.frombuffer(b"".join(parts), dtype=dtype).copy()
+
+
+def _encode_data_array(
+    arr: NDArray[np.generic],
+    dtype: str,
+    *,
+    binary: bool,
+    compress: bool,
+) -> str:
+    if not binary:
+        return " ".join(
+            f"{v:.7g}" if np.issubdtype(np.dtype(dtype), np.floating) else str(int(v))
+            for v in np.asarray(arr).ravel()
+        )
+    if compress:
+        return _encode_vtk_zlib_binary(arr, dtype)
+    return _encode_vtk_binary(arr, dtype)
 
 
 def _write_vtu_hexahedra(
@@ -30,28 +120,32 @@ def _write_vtu_hexahedra(
     cell_data: dict[str, NDArray[np.float64]],
     *,
     binary: bool = False,
+    compress: bool = True,
 ) -> None:
-    """Escreve uma malha 3D de hexaedros (VTK_HEXAHEDRON = 12) em formato XML .vtu (ASCII ou binário base64)."""
+    """Writes a 3D hexahedral mesh (VTK_HEXAHEDRON = 12) in XML .vtu format (ASCII, binary, or zlib binary)."""
     n_pts = int(points.shape[0])
     n_cells = int(connectivity.shape[0])
     offsets = np.arange(8, 8 * n_cells + 1, 8, dtype=np.int32)
     cell_types = np.full(n_cells, 12, dtype=np.uint8)
     fmt = "binary" if binary else "ascii"
+    use_zlib = bool(binary and compress)
 
-    if binary:
-        pts_str = _encode_vtk_binary(points, "<f8")
-        conn_str = _encode_vtk_binary(connectivity, "<i4")
-        off_str = _encode_vtk_binary(offsets, "<i4")
-        typ_str = _encode_vtk_binary(cell_types, "<u1")
+    pts_str = _encode_data_array(points, "<f8", binary=binary, compress=use_zlib)
+    conn_str = _encode_data_array(connectivity, "<i4", binary=binary, compress=use_zlib)
+    off_str = _encode_data_array(offsets, "<i4", binary=binary, compress=use_zlib)
+    typ_str = _encode_data_array(cell_types, "<u1", binary=binary, compress=use_zlib)
+
+    if use_zlib:
+        vtk_open = (
+            '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian" '
+            'header_type="UInt32" compressor="vtkZLibDataCompressor">'
+        )
     else:
-        pts_str = " ".join(f"{v:.7g}" for v in points.ravel())
-        conn_str = " ".join(str(int(v)) for v in connectivity.ravel())
-        off_str = " ".join(str(int(v)) for v in offsets)
-        typ_str = " ".join(str(int(v)) for v in cell_types)
+        vtk_open = '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">'
 
     lines: list[str] = [
         '<?xml version="1.0"?>',
-        '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">',
+        vtk_open,
         "  <UnstructuredGrid>",
         f'    <Piece NumberOfPoints="{n_pts}" NumberOfCells="{n_cells}">',
         "      <Points>",
@@ -76,10 +170,7 @@ def _write_vtu_hexahedra(
     for name, arr in cell_data.items():
         flat = np.asarray(arr, dtype=np.float64).ravel()
         lines.append(f'        <DataArray type="Float64" Name="{name}" format="{fmt}">')
-        if binary:
-            lines.append("          " + _encode_vtk_binary(flat, "<f8"))
-        else:
-            lines.append("          " + " ".join(f"{v:.7g}" for v in flat))
+        lines.append("          " + _encode_data_array(flat, "<f8", binary=binary, compress=use_zlib))
         lines.append("        </DataArray>")
 
     lines.extend([
@@ -101,9 +192,10 @@ def export_subchannels_vtu(
     wall_distance: float | None = None,
     *,
     binary: bool = False,
+    compress: bool = True,
     extra_cell_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> Path:
-    """Exporta os campos termohidráulicos (monofásico + bifásico) dos subcanais para ParaView."""
+    """Exports subchannel thermal-hydraulic fields (single-phase + two-phase) to ParaView."""
     w_dist = 0.5 * pitch if wall_distance is None else wall_distance
     n_side = n_rods + 1
 
@@ -227,7 +319,7 @@ def export_subchannels_vtu(
             flat = np.ascontiguousarray(np.asarray(arr, dtype=np.float64)).ravel()
             if flat.size != n_cells:
                 raise ValueError(
-                    f"Campo extra VTK '{name}' tem {flat.size} elementos; esperado {n_cells}."
+                    f"Extra VTK field '{name}' has {flat.size} elements; expected {n_cells}."
                 )
             cell_data[name] = flat
 
@@ -238,6 +330,7 @@ def export_subchannels_vtu(
         conn,
         cell_data,
         binary=binary,
+        compress=compress,
     )
     return out_path
 
@@ -255,17 +348,22 @@ def export_fuel_rods_vtu(
     guide_tube_diameter: float | None = None,
     *,
     binary: bool = False,
+    compress: bool = True,
     extra_rod_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> Path:
-    """Exporta varetas combustíveis (UO2 + Zry-4) e tubos guias em 3D (.vtu).
+    """Exports fuel rods (UO2 + Zry-4) and guide tubes in 3D (.vtu) with shared vertices.
 
-    Códigos ``material_id``:
-      - ``0.0``: pastilha de UO2
-      - ``1.0``: revestimento de Zircaloy-4
-      - ``2.0``: tubo guia / instrumentação (anular, sem geração térmica)
+    ``material_id`` codes:
+      - ``0.0``: UO2 pellet
+      - ``1.0``: Zircaloy-4 cladding
+      - ``2.0``: guide / instrumentation tube (annular, no heat generation)
     """
     w_dist = 0.5 * pitch if wall_distance is None else wall_distance
-    n_r = spec.n_radial
+    n_z = int(geom.n_z)
+    n_planes = n_z + 1
+    n_f = int(spec.n_fuel_rings)
+    n_c = int(spec.n_clad_rings)
+    n_r = int(spec.n_radial)
 
     if guide_tube_mask is not None:
         gt_mask = np.asarray(guide_tube_mask, dtype=np.bool_).reshape(n_rods, n_rods)
@@ -277,33 +375,42 @@ def export_fuel_rods_vtu(
     r_gt_out = spec.r_clad_outer if guide_tube_diameter is None else 0.5 * float(guide_tube_diameter)
     r_gt_in = 0.90 * r_gt_out
 
-    rf_faces = np.linspace(0.0, spec.r_fuel, spec.n_fuel_rings + 1, dtype=np.float64)
+    rf_faces = np.linspace(0.0, spec.r_fuel, n_f + 1, dtype=np.float64)
     rf_faces[0] = 1e-4 * spec.r_fuel
     rc_faces = np.linspace(
-        spec.r_clad_inner, spec.r_clad_outer, spec.n_clad_rings + 1, dtype=np.float64
+        spec.r_clad_inner, spec.r_clad_outer, n_c + 1, dtype=np.float64
     )
+    # Shared radial levels preserving the physical He gap separation between pellet and cladding
+    fuel_r_levels = np.concatenate([rf_faces, rc_faces])
+    n_fuel_rad_pts = int(fuel_r_levels.shape[0])  # (n_f + 1) + (n_c + 1)
+    gt_r_levels = np.array([r_gt_in, r_gt_out], dtype=np.float64)
 
-    fuel_r0 = np.concatenate([rf_faces[:-1], rc_faces[:-1]])
-    fuel_r1 = np.concatenate([rf_faces[1:], rc_faces[1:]])
     fuel_mat = np.concatenate([
-        np.zeros(spec.n_fuel_rings, dtype=np.float64),
-        np.ones(spec.n_clad_rings, dtype=np.float64),
+        np.zeros(n_f, dtype=np.float64),
+        np.ones(n_c, dtype=np.float64),
     ])
 
-    thetas = np.linspace(0.0, 2.0 * math.pi, n_theta + 1, dtype=np.float64)
-    cos0, cos1 = np.cos(thetas[:-1]), np.cos(thetas[1:])
-    sin0, sin1 = np.sin(thetas[:-1]), np.sin(thetas[1:])
+    thetas = np.linspace(0.0, 2.0 * math.pi, n_theta, endpoint=False, dtype=np.float64)
+    cos_t = np.cos(thetas)
+    sin_t = np.sin(thetas)
 
     n_gt = int(np.sum(gt_mask))
     n_fuel = n_rods * n_rods - n_gt
-    n_cells = geom.n_z * (n_fuel * n_r + n_gt) * n_theta
+    n_cells = n_z * (n_fuel * n_r + n_gt) * n_theta
+    n_pts_fuel_rod = n_planes * n_fuel_rad_pts * n_theta
+    n_pts_gt_rod = n_planes * 2 * n_theta
+    n_points = n_fuel * n_pts_fuel_rod + n_gt * n_pts_gt_rod
 
-    points = np.empty((n_cells, 8, 3), dtype=np.float64)
-    conn = np.arange(n_cells * 8, dtype=np.int32).reshape(n_cells, 8)
+    points = np.empty((n_points, 3), dtype=np.float64)
+    conn = np.empty((n_cells, 8), dtype=np.int32)
 
     temp_c = np.empty(n_cells, dtype=np.float64)
     mat_c = np.empty(n_cells, dtype=np.float64)
     doppler_c = np.empty(n_cells, dtype=np.float64)
+    tcl_c = np.empty(n_cells, dtype=np.float64)
+    tfs_c = np.empty(n_cells, dtype=np.float64)
+    tfa_c = np.empty(n_cells, dtype=np.float64)
+    tco_c = np.empty(n_cells, dtype=np.float64)
     htc_c = np.empty(n_cells, dtype=np.float64)
     q_c = np.empty(n_cells, dtype=np.float64)
 
@@ -313,114 +420,151 @@ def export_fuel_rods_vtu(
     if extra_rod_data:
         for name, raw_arr in extra_rod_data.items():
             arr = np.asarray(raw_arr, dtype=np.float64)
-            if arr.shape == (geom.n_z, n_rods_tot):
+            if arr.shape == (n_z, n_rods_tot):
                 arr_2d = np.ascontiguousarray(arr, dtype=np.float64)
-            elif arr.shape == (geom.n_z, n_rods, n_rods):
-                arr_2d = np.ascontiguousarray(arr.reshape(geom.n_z, n_rods_tot), dtype=np.float64)
+            elif arr.shape == (n_z, n_rods, n_rods):
+                arr_2d = np.ascontiguousarray(arr.reshape(n_z, n_rods_tot), dtype=np.float64)
             elif arr.shape == (n_rods, n_rods):
                 arr_2d = np.ascontiguousarray(
-                    np.broadcast_to(arr.reshape(1, n_rods_tot), (geom.n_z, n_rods_tot)),
+                    np.broadcast_to(arr.reshape(1, n_rods_tot), (n_z, n_rods_tot)),
                     dtype=np.float64,
                 )
             elif arr.shape == (n_rods_tot,):
                 arr_2d = np.ascontiguousarray(
-                    np.broadcast_to(arr.reshape(1, n_rods_tot), (geom.n_z, n_rods_tot)),
+                    np.broadcast_to(arr.reshape(1, n_rods_tot), (n_z, n_rods_tot)),
                     dtype=np.float64,
                 )
             else:
                 raise ValueError(
-                    f"Campo extra de vareta '{name}' tem shape {arr.shape}; esperado "
-                    f"({geom.n_z}, {n_rods_tot}), ({geom.n_z}, {n_rods}, {n_rods}), "
-                    f"({n_rods}, {n_rods}) ou ({n_rods_tot},)."
+                    f"Extra rod field '{name}' has shape {arr.shape}; expected "
+                    f"({n_z}, {n_rods_tot}), ({n_z}, {n_rods}, {n_rods}), "
+                    f"({n_rods}, {n_rods}), or ({n_rods_tot},)."
                 )
             extra_rod_2d[name] = arr_2d
             extra_rod_cells[name] = np.empty(n_cells, dtype=np.float64)
 
-    z0_arr = geom.z_nodes[:-1]
-    z1_arr = geom.z_nodes[1:]
+    # Local offsets (n_rad, n_theta) for points
+    f_dx = fuel_r_levels[:, None] * cos_t[None, :]
+    f_dy = fuel_r_levels[:, None] * sin_t[None, :]
+    gt_dx = gt_r_levels[:, None] * cos_t[None, :]
+    gt_dy = gt_r_levels[:, None] * sin_t[None, :]
+    z_arr = np.asarray(geom.z_nodes, dtype=np.float64)
 
-    # Pré-calcula offsets angulares (n_rings, n_theta) para varetas combustíveis e tubos guias
-    f_x0 = fuel_r0[:, None] * cos0[None, :]
-    f_y0 = fuel_r0[:, None] * sin0[None, :]
-    f_x1 = fuel_r1[:, None] * cos0[None, :]
-    f_y1 = fuel_r1[:, None] * sin0[None, :]
-    f_x2 = fuel_r1[:, None] * cos1[None, :]
-    f_y2 = fuel_r1[:, None] * sin1[None, :]
-    f_x3 = fuel_r0[:, None] * cos1[None, :]
-    f_y3 = fuel_r0[:, None] * sin1[None, :]
+    # Local template connectivity (0-based) for fuel rod and guide tube
+    iz_idx = np.arange(n_z, dtype=np.int32)[:, None, None]
+    th0 = np.arange(n_theta, dtype=np.int32)[None, None, :]
+    th1 = ((np.arange(n_theta, dtype=np.int32) + 1) % n_theta)[None, None, :]
 
-    gt_x0 = r_gt_in * cos0
-    gt_y0 = r_gt_in * sin0
-    gt_x1 = r_gt_out * cos0
-    gt_y1 = r_gt_out * sin0
-    gt_x2 = r_gt_out * cos1
-    gt_y2 = r_gt_out * sin1
-    gt_x3 = r_gt_in * cos1
-    gt_y3 = r_gt_in * sin1
+    ring_in = np.concatenate([
+        np.arange(n_f, dtype=np.int32),
+        np.arange(n_f + 1, n_f + 1 + n_c, dtype=np.int32),
+    ])[None, :, None]
+    ring_out = ring_in + 1
+    f_stride_z = n_fuel_rad_pts * n_theta
+    f_base0 = iz_idx * f_stride_z
+    f_base1 = f_base0 + f_stride_z
+    fuel_conn_tmpl = np.stack(
+        [
+            f_base0 + ring_in * n_theta + th0,
+            f_base0 + ring_out * n_theta + th0,
+            f_base0 + ring_out * n_theta + th1,
+            f_base0 + ring_in * n_theta + th1,
+            f_base1 + ring_in * n_theta + th0,
+            f_base1 + ring_out * n_theta + th0,
+            f_base1 + ring_out * n_theta + th1,
+            f_base1 + ring_in * n_theta + th1,
+        ],
+        axis=-1,
+    ).reshape(-1, 8)
 
-    cursor = 0
+    gt_stride_z = 2 * n_theta
+    gt_iz = np.arange(n_z, dtype=np.int32)[:, None]
+    gt_th0 = np.arange(n_theta, dtype=np.int32)[None, :]
+    gt_th1 = ((np.arange(n_theta, dtype=np.int32) + 1) % n_theta)[None, :]
+    gt_b0 = gt_iz * gt_stride_z
+    gt_b1 = gt_b0 + gt_stride_z
+    gt_conn_tmpl = np.stack(
+        [
+            gt_b0 + gt_th0,
+            gt_b0 + n_theta + gt_th0,
+            gt_b0 + n_theta + gt_th1,
+            gt_b0 + gt_th1,
+            gt_b1 + gt_th0,
+            gt_b1 + n_theta + gt_th0,
+            gt_b1 + n_theta + gt_th1,
+            gt_b1 + gt_th1,
+        ],
+        axis=-1,
+    ).reshape(-1, 8)
+
+    fuel_mat_tiled = np.tile(np.repeat(fuel_mat, n_theta), n_z)
+    cell_cursor = 0
+    pt_cursor = 0
     for ry in range(n_rods):
         yc = w_dist + ry * pitch
         for rx in range(n_rods):
             xc = w_dist + rx * pitch
             r_id = ry * n_rods + rx
 
-            pts_view: NDArray[np.float64]
             if gt_mask[ry, rx]:
-                block = geom.n_z * n_theta
-                sl = slice(cursor, cursor + block)
-                pts_view = points[sl].reshape(geom.n_z, n_theta, 8, 3)
+                p_sl = slice(pt_cursor, pt_cursor + n_pts_gt_rod)
+                pts_view = points[p_sl].reshape(n_planes, 2, n_theta, 3)
+                pts_view[:, :, :, 0] = xc + gt_dx[None, :, :]
+                pts_view[:, :, :, 1] = yc + gt_dy[None, :, :]
+                pts_view[:, :, :, 2] = z_arr[:, None, None]
 
-                pts_view[:, :, 0, 0] = xc + gt_x0[None, :]
-                pts_view[:, :, 0, 1] = yc + gt_y0[None, :]
-                pts_view[:, :, 1, 0] = xc + gt_x1[None, :]
-                pts_view[:, :, 1, 1] = yc + gt_y1[None, :]
-                pts_view[:, :, 2, 0] = xc + gt_x2[None, :]
-                pts_view[:, :, 2, 1] = yc + gt_y2[None, :]
-                pts_view[:, :, 3, 0] = xc + gt_x3[None, :]
-                pts_view[:, :, 3, 1] = yc + gt_y3[None, :]
-                pts_view[:, :, 4:8, 0:2] = pts_view[:, :, 0:4, 0:2]
-                pts_view[:, :, 0:4, 2] = z0_arr[:, None, None]
-                pts_view[:, :, 4:8, 2] = z1_arr[:, None, None]
+                block = n_z * n_theta
+                c_sl = slice(cell_cursor, cell_cursor + block)
+                conn[c_sl] = gt_conn_tmpl + pt_cursor
 
-                temp_c[sl] = np.repeat(fstate.t_clad_outer[:, r_id], n_theta)
-                mat_c[sl] = 2.0
-                doppler_c[sl] = np.repeat(fstate.t_fuel_doppler[:, r_id], n_theta)
-                htc_c[sl] = np.repeat(fstate.htc[:, r_id], n_theta)
-                q_c[sl] = 0.0
+                temp_c[c_sl] = np.repeat(fstate.t_clad_outer[:, r_id], n_theta)
+                mat_c[c_sl] = 2.0
+                doppler_c[c_sl] = np.repeat(fstate.t_fuel_doppler[:, r_id], n_theta)
+                tcl_c[c_sl] = np.repeat(fstate.t_fuel_centerline[:, r_id], n_theta)
+                tfs_c[c_sl] = np.repeat(fstate.t_fuel_surface[:, r_id], n_theta)
+                tfa_c[c_sl] = np.repeat(fstate.t_fuel_avg[:, r_id], n_theta)
+                tco_c[c_sl] = np.repeat(fstate.t_clad_outer[:, r_id], n_theta)
+                htc_c[c_sl] = np.repeat(fstate.htc[:, r_id], n_theta)
+                q_c[c_sl] = 0.0
                 for ename, arr_2d in extra_rod_2d.items():
-                    extra_rod_cells[ename][sl] = np.repeat(arr_2d[:, r_id], n_theta)
-                cursor += block
+                    extra_rod_cells[ename][c_sl] = np.repeat(arr_2d[:, r_id], n_theta)
+
+                pt_cursor += n_pts_gt_rod
+                cell_cursor += block
             else:
-                block = geom.n_z * n_r * n_theta
-                sl = slice(cursor, cursor + block)
-                pts_view = points[sl].reshape(geom.n_z, n_r, n_theta, 8, 3)
+                p_sl = slice(pt_cursor, pt_cursor + n_pts_fuel_rod)
+                pts_view = points[p_sl].reshape(n_planes, n_fuel_rad_pts, n_theta, 3)
+                pts_view[:, :, :, 0] = xc + f_dx[None, :, :]
+                pts_view[:, :, :, 1] = yc + f_dy[None, :, :]
+                pts_view[:, :, :, 2] = z_arr[:, None, None]
 
-                pts_view[:, :, :, 0, 0] = xc + f_x0[None, :, :]
-                pts_view[:, :, :, 0, 1] = yc + f_y0[None, :, :]
-                pts_view[:, :, :, 1, 0] = xc + f_x1[None, :, :]
-                pts_view[:, :, :, 1, 1] = yc + f_y1[None, :, :]
-                pts_view[:, :, :, 2, 0] = xc + f_x2[None, :, :]
-                pts_view[:, :, :, 2, 1] = yc + f_y2[None, :, :]
-                pts_view[:, :, :, 3, 0] = xc + f_x3[None, :, :]
-                pts_view[:, :, :, 3, 1] = yc + f_y3[None, :, :]
-                pts_view[:, :, :, 4:8, 0:2] = pts_view[:, :, :, 0:4, 0:2]
-                pts_view[:, :, :, 0:4, 2] = z0_arr[:, None, None, None]
-                pts_view[:, :, :, 4:8, 2] = z1_arr[:, None, None, None]
+                block = n_z * n_r * n_theta
+                c_sl = slice(cell_cursor, cell_cursor + block)
+                conn[c_sl] = fuel_conn_tmpl + pt_cursor
 
-                temp_c[sl] = np.repeat(fstate.t_radial[:, r_id, :], n_theta, axis=1).ravel()
-                mat_c[sl] = np.tile(np.repeat(fuel_mat, n_theta), geom.n_z)
-                doppler_c[sl] = np.repeat(fstate.t_fuel_doppler[:, r_id], n_r * n_theta)
-                htc_c[sl] = np.repeat(fstate.htc[:, r_id], n_r * n_theta)
-                q_c[sl] = np.repeat(fstate.linear_power[:, r_id], n_r * n_theta)
+                temp_c[c_sl] = np.repeat(fstate.t_radial[:, r_id, :], n_theta, axis=1).ravel()
+                mat_c[c_sl] = fuel_mat_tiled
+                doppler_c[c_sl] = np.repeat(fstate.t_fuel_doppler[:, r_id], n_r * n_theta)
+                tcl_c[c_sl] = np.repeat(fstate.t_fuel_centerline[:, r_id], n_r * n_theta)
+                tfs_c[c_sl] = np.repeat(fstate.t_fuel_surface[:, r_id], n_r * n_theta)
+                tfa_c[c_sl] = np.repeat(fstate.t_fuel_avg[:, r_id], n_r * n_theta)
+                tco_c[c_sl] = np.repeat(fstate.t_clad_outer[:, r_id], n_r * n_theta)
+                htc_c[c_sl] = np.repeat(fstate.htc[:, r_id], n_r * n_theta)
+                q_c[c_sl] = np.repeat(fstate.linear_power[:, r_id], n_r * n_theta)
                 for ename, arr_2d in extra_rod_2d.items():
-                    extra_rod_cells[ename][sl] = np.repeat(arr_2d[:, r_id], n_r * n_theta)
-                cursor += block
+                    extra_rod_cells[ename][c_sl] = np.repeat(arr_2d[:, r_id], n_r * n_theta)
+
+                pt_cursor += n_pts_fuel_rod
+                cell_cursor += block
 
     rod_cell_data: dict[str, NDArray[np.float64]] = {
         "temperature_K": temp_c,
         "material_id": mat_c,
         "t_fuel_doppler_K": doppler_c,
+        "t_fuel_centerline_K": tcl_c,
+        "t_fuel_surface_K": tfs_c,
+        "t_fuel_avg_K": tfa_c,
+        "t_clad_outer_K": tco_c,
         "htc_W_m2K": htc_c,
         "linear_power_W_m": q_c,
     }
@@ -429,10 +573,11 @@ def export_fuel_rods_vtu(
     out_path = Path(filepath)
     _write_vtu_hexahedra(
         out_path,
-        points.reshape(-1, 3),
+        points,
         conn,
         rod_cell_data,
         binary=binary,
+        compress=compress,
     )
     return out_path
 
@@ -443,12 +588,14 @@ def export_core_vtu(
     state: SubchannelState,
     *,
     binary: bool = True,
+    compress: bool = True,
+    extra_cell_data: Mapping[str, NDArray[np.float64]] | None = None,
 ) -> Path:
-    """Exporta um núcleo multi-escala (Lumped, Zooming ou Full-Core + bypass) em `.vtu` 3D.
+    """Exports a multi-scale core (Lumped, Zooming, or Full-Core + bypass) in 3D `.vtu`.
 
-    Usa as fronteiras 2D reais ``core_model.channel_bounds`` de cada subcanal (retângulos de
-    tamanhos arbitrários) extrudadas ao longo de ``z_nodes``, com escrita binária base64
-    vetorizada (zero dependências externas, escalável para >10^5 células).
+    Uses the actual 2D channel boundaries ``core_model.channel_bounds`` (rectangles of
+    arbitrary size) extruded along ``z_nodes``, with vectorized binary base64 writing
+    (zero external dependencies, scalable to >10^5 cells).
     """
     geom = core_model.geometry
     n_z = geom.n_z
@@ -456,8 +603,8 @@ def export_core_vtu(
     n_planes = n_z + 1
     bounds = core_model.channel_bounds  # (n_ch, 4) -> x0, y0, x1, y1
 
-    # 4 vértices de canto (x, y) por subcanal extrudados em n_z + 1 planos axiais
-    # Layout de pontos: (n_ch, n_planes, 4, 3) -> shape (n_ch * n_planes * 4, 3)
+    # 4 corner vertices (x, y) per subchannel extruded over n_z + 1 axial planes
+    # Point layout: (n_ch, n_planes, 4, 3) -> shape (n_ch * n_planes * 4, 3)
     x0 = bounds[:, 0]
     y0 = bounds[:, 1]
     x1 = bounds[:, 2]
@@ -478,7 +625,7 @@ def export_core_vtu(
     pts[:, :, :, 2] = geom.z_nodes[None, :, None]
     points = pts.reshape(-1, 3)
 
-    # Conectividade vetorizada (n_z, n_ch, 8) -> (n_z * n_ch, 8)
+    # Vectorized connectivity (n_z, n_ch, 8) -> (n_z * n_ch, 8)
     ch_idx = np.arange(n_ch, dtype=np.int32)[None, :]
     z_idx = np.arange(n_z, dtype=np.int32)[:, None]
     base_bot = (ch_idx * n_planes + z_idx) * 4
@@ -506,7 +653,7 @@ def export_core_vtu(
         np.isfinite(state.dnbr), np.minimum(state.dnbr, 20.0), 20.0
     ).ravel()
 
-    # Campos por canal replicados axialmente (n_z, n_ch)
+    # Per-channel fields replicated axially (n_z, n_ch)
     def _bcast_ch(arr_1d: NDArray[np.generic]) -> NDArray[np.float64]:
         return np.broadcast_to(
             np.asarray(arr_1d, dtype=np.float64)[None, :], (n_z, n_ch)
@@ -545,9 +692,18 @@ def export_core_vtu(
         "inlet_blocked": _bcast_ch(geom.inlet_blocked),
         "outlet_blocked": _bcast_ch(geom.outlet_blocked),
     }
+    if extra_cell_data:
+        expected_n = n_z * n_ch
+        for name, raw_arr in extra_cell_data.items():
+            arr_f = np.ascontiguousarray(np.asarray(raw_arr, dtype=np.float64)).ravel()
+            if arr_f.size != expected_n:
+                raise ValueError(
+                    f"extra_cell_data['{name}'] size {arr_f.size} does not match n_z*n_ch={expected_n}."
+                )
+            cell_data[str(name)] = arr_f
 
     out_path = Path(filepath)
-    _write_vtu_hexahedra(out_path, points, conn, cell_data, binary=binary)
+    _write_vtu_hexahedra(out_path, points, conn, cell_data, binary=binary, compress=compress)
     return out_path
 
 
@@ -555,7 +711,7 @@ def export_pvd_collection(
     entries: Sequence[tuple[float, str | Path]],
     out_path: str | Path,
 ) -> Path:
-    """Exporta um índice temporal ParaView `.pvd` referenciando arquivos `.vtu` decimados."""
+    """Exports a ParaView `.pvd` time collection index referencing decimated `.vtu` files."""
     target = Path(out_path)
     if target.suffix.lower() != ".pvd":
         target = target.with_suffix(".pvd")
@@ -585,7 +741,7 @@ def export_multiblock_vtm(
     entries: Sequence[tuple[str, str | Path]],
     out_path: str | Path,
 ) -> Path:
-    """Exporta um conjunto VTK MultiBlock `.vtm` para abrir subcanais + varetas juntos no ParaView."""
+    """Exports a VTK MultiBlock `.vtm` dataset to open subchannels + rods together in ParaView."""
     target = Path(out_path)
     if target.suffix.lower() != ".vtm":
         target = target.with_suffix(".vtm")

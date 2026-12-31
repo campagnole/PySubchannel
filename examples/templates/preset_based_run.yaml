@@ -1,0 +1,30 @@
+# PySubchannel v0.6.0 — Minimal Starter Template: Preset-Based Run with Overrides
+# List available built-in & user presets: pysubchannel list-presets --json
+# Compile without running:               pysubchannel run preset_based_run.yaml --dry-run --json
+#
+# Precedence (highest -> lowest):
+#   Explicit YAML overrides > Full Core Preset > Coupling Preset > Assembly Preset
+
+assembly_preset: pwr_3x3_standard  # Built-in preset ID (or path to a custom assembly preset .yaml)
+
+case:
+  is_example: true
+  name: preset_based_run_template
+  description: "Inherits pwr_3x3_standard assembly preset and overrides operating power and closures"
+
+operating:
+  q_rod_avg: 26.0 kW/m             # Overrides the preset default (24.0 kW/m)
+  hot_rod_factor: 1.35             # Overrides the preset default (1.25)
+
+solver:
+  void_model: chexal_lellouche     # Any model from `pysubchannel list-models --category void_fraction`
+  chf_model: epri                  # Any model from `pysubchannel list-models --category chf`
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  vtk: false
+  print_summary: true

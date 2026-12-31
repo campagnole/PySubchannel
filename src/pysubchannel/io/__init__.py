@@ -1,7 +1,18 @@
-"""Camada de E/S do PySubchannel (Anel 3): arquivo único YAML, exemplos temáticos, `NOME_RES`, diagnóstico 'banana', CLI e VTK."""
+"""PySubchannel I/O layer (Ring 3): single YAML file, thematic examples, `NAME_RES`, 'banana' diagnostics, CLI, and VTK."""
 
 from __future__ import annotations
 
+from pysubchannel.io.console import (
+    CLIProgressPrinter,
+    PowerChangeMetrics,
+    TeeConsoleLogger,
+    compute_power_change_metrics,
+    extract_global_th_kpis,
+    format_openmc_style_banner,
+    format_phase_header,
+    format_power_update_block,
+    format_th_loop_summary,
+)
 from pysubchannel.io.examples_catalog import (
     DB_TEMPLATES_DIR,
     EXAMPLE_THEMES,
@@ -42,6 +53,7 @@ from pysubchannel.io.input_file import (
     load_input,
     validate_input,
 )
+from pysubchannel.io.plotting import plot_coupling_global_evolution
 from pysubchannel.io.result_store import (
     RESULT_DIR_SUFFIX,
     compute_yaml_sha256,
@@ -72,6 +84,7 @@ from pysubchannel.io.schema import (
     minimal_yaml_snippet,
 )
 from pysubchannel.io.vtk_export import (
+    decode_vtk_zlib_binary,
     export_core_vtu,
     export_fuel_rods_vtu,
     export_multiblock_vtm,
@@ -86,6 +99,7 @@ __all__ = [
     "BuiltSimulation",
     "BundleGeometryInput",
     "BypassInput",
+    "CLIProgressPrinter",
     "CaseMetadata",
     "CoreAssemblyTypeInput",
     "CoreGeometryInput",
@@ -102,18 +116,27 @@ __all__ = [
     "OperatingInput",
     "OutputsInput",
     "PSBTGeometryInput",
+    "PowerChangeMetrics",
     "SimulationInput",
     "SimulationRunResult",
     "SpacerGridsInput",
     "SpiderInput",
+    "TeeConsoleLogger",
     "UpperNozzleInput",
     "build_simulation",
+    "compute_power_change_metrics",
     "compute_yaml_sha256",
+    "decode_vtk_zlib_binary",
     "describe_schema",
     "export_core_vtu",
     "export_fuel_rods_vtu",
     "export_multiblock_vtm",
     "export_subchannels_vtu",
+    "extract_global_th_kpis",
+    "format_openmc_style_banner",
+    "format_phase_header",
+    "format_power_update_block",
+    "format_th_loop_summary",
     "generate_template",
     "get_examples_root",
     "get_preset_path",
@@ -130,6 +153,7 @@ __all__ = [
     "load_input",
     "load_result_bundle",
     "minimal_yaml_snippet",
+    "plot_coupling_global_evolution",
     "read_db_template_text",
     "read_example_text",
     "resolve_checkpoint_path",

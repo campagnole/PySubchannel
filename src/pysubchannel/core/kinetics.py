@@ -12,22 +12,22 @@ from pysubchannel.core.database import KineticsDatabase
 
 @dataclass(frozen=True)
 class PointKineticsSpec:
-    """Especificacao de cinetica pontual 0D (6 grupos) em unidades SI."""
+    """Specification for 0D point kinetics (6 groups) in SI units."""
 
     enabled: bool = False
     preset: str = "u235_thermal_keepin"
     beta_i: tuple[float, ...] | None = None
     lambda_i: tuple[float, ...] | None = None
     lambda_gen: float | None = None
-    alpha_doppler: float = 0.0      # [dk/k / K] (tipicamente negativo em PWR)
+    alpha_doppler: float = 0.0      # [dk/k / K] (typically negative in PWR)
     alpha_moderator: float = 0.0    # [dk/k / K]
-    alpha_density: float = 0.0      # [dk/k / (kg/m^3)] (tipicamente positivo em PWR)
+    alpha_density: float = 0.0      # [dk/k / (kg/m^3)] (typically positive in PWR)
     kinetics_db_path: str | None = None
 
     def resolve_arrays(
         self,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-        """Resolve `(beta_i, lambda_i, lambda_gen)` a partir de `kinetics.yaml` e overrides."""
+        """Resolve `(beta_i, lambda_i, lambda_gen)` from `kinetics.yaml` and overrides."""
         db = KineticsDatabase.load(self.kinetics_db_path)
         rec = db.get_delayed_preset(self.preset)
         beta_t = self.beta_i if self.beta_i is not None else rec.beta_i
@@ -35,16 +35,16 @@ class PointKineticsSpec:
         gen = float(self.lambda_gen) if self.lambda_gen is not None else rec.lambda_gen
 
         if len(beta_t) == 0 or len(beta_t) != len(lam_t):
-            raise ValueError("beta_i e lambda_i devem ser nao vazios e ter o mesmo comprimento.")
+            raise ValueError("beta_i and lambda_i must be non-empty and have the same length.")
         if gen <= 0.0 or not math.isfinite(gen):
-            raise ValueError(f"lambda_gen deve ser finito e > 0 s, recebido {gen}.")
+            raise ValueError(f"lambda_gen must be finite and > 0 s, got {gen}.")
 
         beta_arr = np.ascontiguousarray(np.asarray(beta_t, dtype=np.float64))
         lam_arr = np.ascontiguousarray(np.asarray(lam_t, dtype=np.float64))
         if np.any(beta_arr < 0.0) or np.any(~np.isfinite(beta_arr)):
-            raise ValueError("beta_i deve conter valores finitos >= 0.")
+            raise ValueError("beta_i must contain finite values >= 0.")
         if np.any(lam_arr <= 0.0) or np.any(~np.isfinite(lam_arr)):
-            raise ValueError("lambda_i deve conter valores finitos > 0.")
+            raise ValueError("lambda_i must contain finite values > 0.")
         return beta_arr, lam_arr, gen
 
     @property
@@ -55,14 +55,14 @@ class PointKineticsSpec:
 
 @dataclass(frozen=True)
 class DecayHeatSpec:
-    """Especificacao de calor de decaimento dinamico (ANSI/ANS-5.1 / ANS-73 / custom) em SI."""
+    """Specification for dynamic decay heat (ANSI/ANS-5.1 / ANS-73 / custom) in SI."""
 
     enabled: bool = False
     preset: str = "ans51_1979_u235_thermal"
-    operating_time_s: float = 3.1536e7   # 1 ano em segundos (aceita math.inf)
-    safety_factor: float = 1.0           # Fator multiplicativo conservativo (ex.: 1.2)
-    include_actinides: bool = True       # Cadeia U-239 -> Np-239
-    capture_ratio: float | None = None   # None usa default_capture_ratio de kinetics.yaml
+    operating_time_s: float = 3.1536e7   # 1 year in seconds (accepts math.inf)
+    safety_factor: float = 1.0           # Conservative multiplicative factor (e.g., 1.2)
+    include_actinides: bool = True       # U-239 -> Np-239 decay chain
+    capture_ratio: float | None = None   # None uses default_capture_ratio from kinetics.yaml
     custom_alpha: tuple[float, ...] | None = None
     custom_fraction: tuple[float, ...] | None = None
     custom_lambda: tuple[float, ...] | None = None
@@ -72,18 +72,18 @@ class DecayHeatSpec:
     def __post_init__(self) -> None:
         if math.isnan(self.operating_time_s) or self.operating_time_s <= 0.0:
             raise ValueError(
-                f"operating_time_s deve ser > 0 (ou inf), recebido {self.operating_time_s}."
+                f"operating_time_s must be > 0 (or inf), got {self.operating_time_s}."
             )
         if not math.isfinite(self.safety_factor) or self.safety_factor < 0.0:
             raise ValueError(
-                f"safety_factor deve ser finito e >= 0, recebido {self.safety_factor}."
+                f"safety_factor must be finite and >= 0, got {self.safety_factor}."
             )
         if self.capture_ratio is not None and (
             not math.isfinite(self.capture_ratio) or self.capture_ratio < 0.0
         ):
-            raise ValueError(f"capture_ratio deve ser finito e >= 0, recebido {self.capture_ratio}.")
+            raise ValueError(f"capture_ratio must be finite and >= 0, got {self.capture_ratio}.")
         if self.custom_alpha is not None and self.custom_fraction is not None:
-            raise ValueError("Informe custom_alpha OU custom_fraction, nunca ambos.")
+            raise ValueError("Specify custom_alpha OR custom_fraction, never both.")
 
     def resolve_arrays(
         self,
@@ -97,28 +97,28 @@ class DecayHeatSpec:
         float,
         float,
     ]:
-        """Resolve grupos de decaimento e constantes de actinideos em arrays contiguos SI."""
+        """Resolve decay groups and actinide constants into contiguous SI arrays."""
         db = KineticsDatabase.load(self.kinetics_db_path)
         act = db.actinides
         cap_ratio = act.default_capture_ratio if self.capture_ratio is None else float(self.capture_ratio)
 
         if self.custom_alpha is not None or self.custom_fraction is not None:
             if self.custom_lambda is None or len(self.custom_lambda) == 0:
-                raise ValueError("Grupos custom de calor de decaimento requerem custom_lambda.")
+                raise ValueError("Custom decay heat groups require custom_lambda.")
             lam_arr = np.ascontiguousarray(np.asarray(self.custom_lambda, dtype=np.float64))
             if np.any(lam_arr <= 0.0) or np.any(~np.isfinite(lam_arr)):
-                raise ValueError("custom_lambda deve ser finito e > 0 s^-1.")
+                raise ValueError("custom_lambda must be finite and > 0 s^-1.")
             q_mev = float(self.q_fission_mev) if self.q_fission_mev is not None else 200.0
             if q_mev <= 0.0 or not math.isfinite(q_mev):
-                raise ValueError(f"q_fission_mev deve ser > 0, recebido {q_mev}.")
+                raise ValueError(f"q_fission_mev must be > 0, got {q_mev}.")
             if self.custom_alpha is not None:
                 if len(self.custom_alpha) != lam_arr.shape[0]:
-                    raise ValueError("custom_alpha e custom_lambda devem ter o mesmo tamanho.")
+                    raise ValueError("custom_alpha and custom_lambda must have the same size.")
                 alpha_arr = np.ascontiguousarray(np.asarray(self.custom_alpha, dtype=np.float64))
             else:
                 assert self.custom_fraction is not None
                 if len(self.custom_fraction) != lam_arr.shape[0]:
-                    raise ValueError("custom_fraction e custom_lambda devem ter o mesmo tamanho.")
+                    raise ValueError("custom_fraction and custom_lambda must have the same size.")
                 frac_arr = np.asarray(self.custom_fraction, dtype=np.float64)
                 alpha_arr = np.ascontiguousarray(frac_arr * lam_arr * q_mev, dtype=np.float64)
         else:
@@ -140,7 +140,7 @@ class DecayHeatSpec:
 
 @dataclass(frozen=True)
 class KineticsSpec:
-    """Agrega configuracao opcional de cinetica pontual 0D e calor de decaimento."""
+    """Aggregates optional 0D point kinetics and decay heat configuration."""
 
     pke: PointKineticsSpec = field(default_factory=PointKineticsSpec)
     decay_heat: DecayHeatSpec = field(default_factory=DecayHeatSpec)
@@ -152,25 +152,25 @@ class KineticsSpec:
 
 @dataclass
 class KineticsState:
-    """Estado interno da cinetica pontual 0D e dos grupos de calor de decaimento."""
+    """Internal state of 0D point kinetics and decay heat groups."""
 
     n_rel: float
     precursors: NDArray[np.float64]          # Shape: (n_pke_groups,)
     decay_power_groups: NDArray[np.float64]  # Shape: (n_decay_groups,) [W]
-    a_u239_w: float                          # Potencia U-239 [W] (sem safety_factor)
-    a_np239_w: float                         # Potencia Np-239 [W] (sem safety_factor)
+    a_u239_w: float                          # U-239 power [W] (without safety_factor)
+    a_np239_w: float                         # Np-239 power [W] (without safety_factor)
     reactivity_total: float                  # [dk/k]
     reactivity_ext: float                    # [dk/k]
-    power_imm_w: float                       # Potencia de fissao imediata [W]
-    power_decay_w: float                     # Potencia de decaimento efetiva [W]
+    power_imm_w: float                       # Prompt/immediate fission power [W]
+    power_decay_w: float                     # Effective decay power [W]
     power_total_w: float                     # power_imm_w + power_decay_w [W]
     power_total_rel: float                   # power_total_w / p_total_0_w [-]
     t_doppler_ref: float                     # [K]
     t_mod_ref: float                         # [K]
     rho_mod_ref: float                       # [kg/m^3]
-    p_total_0_w: float                       # Potencia total nominal em t=0 [W]
-    p_imm_0_w: float                         # Potencia imediata nominal em t=0 [W]
-    q_prompt_mev: float                      # Energia pronta por fissao [MeV]
+    p_total_0_w: float                       # Nominal total power at t=0 [W]
+    p_imm_0_w: float                         # Nominal immediate power at t=0 [W]
+    q_prompt_mev: float                      # Prompt energy per fission [MeV]
 
     def copy(self) -> KineticsState:
         return KineticsState(
@@ -205,11 +205,11 @@ def step_point_kinetics_kernel(
     dt: float,
     max_substeps: int = 200000,
 ) -> tuple[float, np.ndarray]:
-    """Integra as EDOs de cinetica pontual 0D via Backward Euler com eliminacao escalar exata.
+    """Integrate the 0D point kinetics ODEs via Backward Euler with exact scalar elimination.
 
-    Como os precursores dependem linearmente de `n^{k+1}`, o sistema `(1+G)x(1+G)`
-    reduz-se a uma equacao escalar `O(G)` por subpasso com sub-stepping adaptativo
-    mantendo `|(rho - beta) * h / Lambda| <= 0.25`.
+    Because the precursors depend linearly on `n^{k+1}`, the `(1+G)x(1+G)` system
+    reduces to an `O(G)` scalar equation per substep with adaptive sub-stepping
+    maintaining `|(rho - beta) * h / Lambda| <= 0.25`.
     """
     n_grp = beta_i.shape[0]
     c_val = c_in.copy()
@@ -236,14 +236,14 @@ def step_point_kinetics_kernel(
     n_sub = 1
     if rate_scale * dt > 0.25:
         n_sub = int(math.ceil(rate_scale * dt / 0.25))
-    # Garante resolucao minima em transientes muito rapidos sem exceder o teto
+    # Ensure minimum resolution for very fast transients without exceeding the cap
     if n_sub < 1:
         n_sub = 1
     if n_sub > max_substeps:
         n_sub = max_substeps
 
     h = dt / float(n_sub)
-    # Verifica estabilidade/positividade do denominador mesmo em rho >> beta
+    # Check denominator stability/positivity even when rho >> beta
     for _ in range(16):
         denom_test = 1.0 - h * (rho - beta_tot) / lambda_gen
         for i in range(n_grp):
@@ -302,10 +302,10 @@ def step_decay_heat_kernel(
     e_u: float,
     e_np: float,
 ) -> tuple[np.ndarray, float, float, float]:
-    """Integracao exponencial exata para calor de decaimento (N grupos + cadeia U-239 -> Np-239).
+    """Exact exponential integration for decay heat (N groups + U-239 -> Np-239 chain).
 
-    Usa `-expm1(-lam * dt)` para preservar precisao e positividade em qualquer passo `dt`.
-    Se `dt` for infinito (flag negativa `dt < 0.0`), retorna o equilibrio assintotico `t -> inf`.
+    Uses `-expm1(-lam * dt)` to preserve accuracy and positivity for any step `dt`.
+    If `dt` is infinite (negative flag `dt < 0.0`), returns the asymptotic equilibrium `t -> inf`.
     """
     n_grp = alpha_i.shape[0]
     d_out = np.empty(n_grp, dtype=np.float64)
@@ -358,10 +358,10 @@ def initialize_kinetics_state(
     t_mod_ref: float,
     rho_mod_ref: float,
 ) -> KineticsState:
-    """Inicializa estado estacionario de cinetica 0D e calor de decaimento em t = 0."""
+    """Initialize steady-state 0D kinetics and decay heat state at t = 0."""
     p0 = float(p_total_0_w)
     if p0 < 0.0 or not math.isfinite(p0):
-        raise ValueError(f"Potencia inicial p_total_0_w deve ser finita e >= 0, recebido {p0}.")
+        raise ValueError(f"Initial power p_total_0_w must be finite and >= 0, got {p0}.")
 
     if spec.pke.enabled:
         beta_arr, lam_arr, lam_gen = spec.pke.resolve_arrays()
@@ -437,9 +437,9 @@ def advance_kinetics(
     rho_mod: float,
     fission_power_factor: float = 1.0,
 ) -> KineticsState:
-    """Avanca cinetica pontual 0D e/ou calor de decaimento em um passo `dt` [s]."""
+    """Advance 0D point kinetics and/or decay heat by one step `dt` [s]."""
     if dt <= 0.0 or not math.isfinite(dt):
-        raise ValueError(f"dt deve ser finito e > 0 s, recebido {dt}.")
+        raise ValueError(f"dt must be finite and > 0 s, got {dt}.")
     if not (
         math.isfinite(rho_ext)
         and math.isfinite(t_doppler)
@@ -448,7 +448,7 @@ def advance_kinetics(
         and math.isfinite(fission_power_factor)
     ):
         raise ValueError(
-            "Entradas não finitas na cinética pontual "
+            "Non-finite inputs in point kinetics "
             f"(rho_ext={rho_ext}, T_D={t_doppler}, T_M={t_mod}, rho_M={rho_mod}, "
             f"fission_power_factor={fission_power_factor})."
         )
@@ -462,7 +462,7 @@ def advance_kinetics(
             + spec.pke.alpha_density * (float(rho_mod) - state_old.rho_mod_ref)
         )
         if not math.isfinite(rho_tot):
-            raise ValueError(f"Reatividade total não finita (rho_tot={rho_tot}).")
+            raise ValueError(f"Non-finite total reactivity (rho_tot={rho_tot}).")
         n_new, c_new = step_point_kinetics_kernel(
             state_old.n_rel,
             state_old.precursors,
@@ -476,9 +476,9 @@ def advance_kinetics(
             np.all(np.isfinite(c_new))
         ):
             raise ValueError(
-                "Excursão ou overflow numérico na cinética pontual 0D "
+                "Excursion or numerical overflow in 0D point kinetics "
                 f"(rho_tot={rho_tot * 1.0e5:.1f} pcm, dt={dt:.4g} s). "
-                "Verifique se a unidade de rho_ext está em pcm/$ (e não dk/k) ou reduza dt."
+                "Verify whether rho_ext is specified in pcm/$ (not dk/k) or reduce dt."
             )
         p_imm_new = float(n_new * state_old.p_imm_0_w)
     else:
@@ -519,7 +519,7 @@ def advance_kinetics(
     p_rel_new = (p_tot_new / state_old.p_total_0_w) if state_old.p_total_0_w > 0.0 else 0.0
     if not (math.isfinite(p_tot_new) and math.isfinite(p_rel_new)):
         raise ValueError(
-            "Potência total não finita calculada pela cinética "
+            "Non-finite total power computed by kinetics "
             f"(p_imm={p_imm_new}, p_decay={p_decay_new}, dt={dt:.4g} s)."
         )
 

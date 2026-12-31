@@ -1,11 +1,11 @@
-# PySubchannel v0.5.3 — Feixe / Elemento PWR Personalizado (5x5)
-# Exemplo editável para partir de uma geometria livre sem tubos guias fixos.
-# Execute: pysubchannel run examples/bundles/pwr_custom_bundle.yaml
+# PySubchannel v0.6.0 — Custom PWR Bundle / Assembly (5x5)
+# Editable example to start from a custom geometry without fixed guide tubes.
+# Run: pysubchannel run examples/bundles/pwr_custom_bundle.yaml
 
 case:
   is_example: true
   name: pwr_custom_bundle
-  description: "Feixe PWR 5x5 personalizado com perfil radial cossenoidal e grade central"
+  description: "Custom 5x5 PWR bundle with cosine radial profile and central grid"
 
 geometry:
   type: bundle

@@ -1,4 +1,4 @@
-"""Testes da interface gráfica web (v0.5.3): paradigma de arquivos, proteção `is_example`, `<NOME>_RES/` e acoplamento."""
+"""Web GUI tests (v0.5.3): file paradigm, `is_example` protection, `<NAME>_RES/`, and coupling."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def _read_example_fast(example_id: str, *, n_z: int = 8, solve_fuel: bool | None
 
 
 def test_gui_service_pwr_3x3_conservation_and_fuel(tmp_path: Path) -> None:
-    """Valida execução via YAML no exemplo PWR 3x3 com conservação exata, vareta 1D e VTK."""
+    """Validate YAML run on the PWR 3x3 example with exact conservation, 1D fuel rod, and VTK."""
     svc = SimulationService(workdir=tmp_path)
     yml = _read_example_fast("bundles/pwr_3x3", n_z=12)
     res = svc.run_yaml_text(yml, save_results=False)
@@ -85,7 +85,7 @@ def test_gui_service_pwr_3x3_conservation_and_fuel(tmp_path: Path) -> None:
 
 
 def test_gui_service_psbt_examples(tmp_path: Path) -> None:
-    """Valida exemplos PSBT S1 e B5 retornando métricas de benchmark e conservação exata."""
+    """Validate PSBT S1 and B5 examples returning benchmark metrics and exact conservation."""
     svc = SimulationService(workdir=tmp_path)
 
     res_s1 = svc.run_yaml_text(_read_example_fast("benchmarks_psbt/psbt_s1_12223", n_z=16), save_results=False)
@@ -106,11 +106,11 @@ def test_gui_service_psbt_examples(tmp_path: Path) -> None:
     assert res_b5["summary"]["energy_conservation_rel_err"] < 1e-11
 
 
-def test_gui_service_full_16x16_17x17_and_custom_guide_tubes(tmp_path: Path) -> None:
-    """Valida elementos completos 17x17, 16x16 e posições customizadas de tubos guias via YAML."""
+def test_gui_service_full_17x17_vera_beavrs_and_custom_guide_tubes(tmp_path: Path) -> None:
+    """Validate full VERA 17x17, BEAVRS 17x17 OFA, and custom guide tubes via YAML."""
     svc = SimulationService(workdir=tmp_path)
 
-    res_17 = svc.run_yaml_text(_read_example_fast("bundles/westinghouse_17x17", n_z=10), save_results=False)
+    res_17 = svc.run_yaml_text(_read_example_fast("bundles/vera_17x17", n_z=10), save_results=False)
     assert res_17["meta"]["n_rods"] == 17
     assert res_17["meta"]["n_fuel_rods"] == 264
     assert res_17["meta"]["n_guide_tubes"] == 25
@@ -120,16 +120,16 @@ def test_gui_service_full_16x16_17x17_and_custom_guide_tubes(tmp_path: Path) -> 
     hot_rod_17 = res_17["fuel"]["hot_rod"]
     assert res_17["geometry"]["pin_types"][hot_rod_17] == "fuel"
 
-    yml_16 = _read_example_fast("bundles/kwu_16x16_angra2", n_z=10).replace(
+    yml_beavrs = _read_example_fast("bundles/beavrs_17x17", n_z=10).replace(
         "fuel:\n  enabled: true", "fuel:\n  enabled: false"
     )
-    res_16 = svc.run_yaml_text(yml_16, save_results=False)
-    assert res_16["meta"]["n_rods"] == 16
-    assert res_16["meta"]["n_fuel_rods"] == 236
-    assert res_16["meta"]["n_guide_tubes"] == 20
-    assert res_16["meta"]["n_ch"] == 289
-    assert res_16["summary"]["mass_conservation_rel_err"] < 1e-12
-    assert res_16["summary"]["energy_conservation_rel_err"] < 1e-11
+    res_beavrs = svc.run_yaml_text(yml_beavrs, save_results=False)
+    assert res_beavrs["meta"]["n_rods"] == 17
+    assert res_beavrs["meta"]["n_fuel_rods"] == 264
+    assert res_beavrs["meta"]["n_guide_tubes"] == 25
+    assert res_beavrs["meta"]["n_ch"] == 324
+    assert res_beavrs["summary"]["mass_conservation_rel_err"] < 1e-12
+    assert res_beavrs["summary"]["energy_conservation_rel_err"] < 1e-11
 
     custom_yaml = """
 case:
@@ -168,7 +168,7 @@ fuel:
 
 
 def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_path: Path) -> None:
-    """Valida paradigma de arquivos v0.5.3: proteção is_example, NOME_RES, stale, patch-form e IC."""
+    """Validate v0.5.3 file paradigm: is_example protection, NAME_RES, stale, patch-form, and IC."""
     workdir = tmp_path / "work"
     workdir.mkdir()
     httpd = create_server(host="127.0.0.1", port=0, workdir=workdir)
@@ -178,7 +178,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
     thread.start()
 
     try:
-        # 0. file_dialogs.py (subprocesso tkinter) foi removido completamente
+        # 0. file_dialogs.py (tkinter subprocess) was completely removed
         assert (
             Path(__file__).resolve().parent.parent
             / "src"
@@ -187,7 +187,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
             / "file_dialogs.py"
         ).exists() is False
 
-        # 1. HTML v0.5.3 contém barra de projeto fixa, welcome screen, navegador leve e drag-and-drop
+        # 1. HTML v0.5.3 contains fixed project bar, welcome screen, lightweight browser, and drag-and-drop
         with urlopen(f"{base}/") as resp:
             assert resp.status == 200
             html = resp.read().decode("utf-8")
@@ -205,7 +205,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
             assert 'id="preset"' not in html
             assert 'id="tr_preset"' not in html
 
-        # /api/fs/dialog foi removido (404)
+        # /api/fs/dialog was removed (404)
         st_dlg, _ = _http_json(f"{base}/api/fs/dialog", method="POST", body={"kind": "open_file"})
         assert st_dlg == 404
 
@@ -222,7 +222,8 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         all_ids = {item["id"] for th in ex_cat["themes"] for item in th["items"]}
         assert {
             "bundles/pwr_3x3",
-            "bundles/westinghouse_17x17",
+            "bundles/vera_17x17",
+            "bundles/beavrs_17x17",
             "full_core/core_beavrs_quarter_zooming",
             "full_core/core_heterogeneous_mixed",
             "benchmarks_psbt/psbt_b5_51121",
@@ -236,9 +237,9 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert st == 200
         assert "dirs" in fs_data and "files" in fs_data
         shortcut_labels = {s["label"] for s in fs_data["shortcuts"]}
-        assert {"Pasta de Trabalho", "Exemplos"} <= shortcut_labels
+        assert {"Workspace", "Examples"} <= shortcut_labels
 
-        # /api/fs/mkdir: válido dentro de workdir, bloqueia '..' e dentro de examples/
+        # /api/fs/mkdir: valid inside workdir, blocks '..' and inside examples/
         st_mk, mk_ok = _http_json(
             f"{base}/api/fs/mkdir",
             method="POST",
@@ -262,7 +263,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert st_mk_ex == 400
         assert not (get_examples_root() / "_nao_criar").exists()
 
-        # 3. Proteção is_example: abrir exemplo oficial e tentar Save / Save As dentro de examples/
+        # 3. is_example protection: open an official example and try Save / Save As inside examples/
         ex_path = resolve_example_path("bundles/pwr_3x3")
         st, opened_ex = _http_json(f"{base}/api/case/open", method="POST", body={"path": str(ex_path)})
         assert st == 200
@@ -285,7 +286,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert save_into_ex["is_example_protected"] is True
         assert not forbidden_dst.exists()
 
-        # 4. Save As com keep_as_example=False remove flag e libera Save normal
+        # 4. Save As with keep_as_example=False removes flag and enables normal Save
         copy_path = workdir / "copy.yaml"
         fast_copy_yaml = (
             opened_ex["yaml"]
@@ -308,7 +309,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert st == 200
         assert save_ok["ok"] is True
 
-        # 5. Save As com keep_as_example=True cria exemplo protegido do usuário fora de examples/
+        # 5. Save As with keep_as_example=True creates a protected user example outside examples/
         user_ex = workdir / "my_example.yaml"
         st, saved_uex = _http_json(
             f"{base}/api/case/save-as",
@@ -320,14 +321,14 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert saved_uex["is_example"] is True
         assert is_example_file(user_ex.read_text(encoding="utf-8"), user_ex)
 
-        # Save direto em my_example.yaml é bloqueado
+        # Direct Save to my_example.yaml is blocked
         st, blk_save = _http_json(f"{base}/api/case/save", method="POST", body={"yaml": saved_uex["yaml"]})
         assert st == 200
         assert blk_save["ok"] is False
         assert blk_save["requires_save_as"] is True
         assert blk_save["is_example_protected"] is True
 
-        # Sobrescrever my_example.yaml via Save As também é bloqueado
+        # Overwriting my_example.yaml via Save As is also blocked
         st, blk_save_as = _http_json(
             f"{base}/api/case/save-as",
             method="POST",
@@ -337,7 +338,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert blk_save_as["ok"] is False
         assert blk_save_as["is_example_protected"] is True
 
-        # 6. Auto-carregamento <workdir>/caso_a_RES/, detecção de `stale` e Save As -> caso_b_RES/
+        # 6. Auto-load <workdir>/caso_a_RES/, `stale` detection, and Save As -> caso_b_RES/
         caso_a = workdir / "caso_a.yaml"
         caso_b = workdir / "caso_b.yaml"
         st, sa = _http_json(
@@ -362,7 +363,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert any(p.suffix == ".vtm" for p in (res_a_dir / "vtk").iterdir())
         assert any(a["group"] == "paraview" for a in run_a["meta"].get("artifacts", []))
 
-        # Download de artefato VTK em caso_a_RES/vtk/ + proteção contra path traversal
+        # Download VTK artifact in caso_a_RES/vtk/ + path traversal protection
         st, vtk_exp = _http_json(f"{base}/api/export-vtk", method="POST", body={})
         assert st == 200 and len(vtk_exp["files"]) >= 1
         with urlopen(f"{base}{vtk_exp['files'][0]['download_url']}") as resp:
@@ -376,23 +377,23 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert st == 200
         assert any(r["dir_name"] == "caso_a_RES" for r in res_list["results"])
 
-        # Reabre caso_a.yaml -> auto-load `loaded`
+        # Reopen caso_a.yaml -> auto-load `loaded`
         st, open_loaded = _http_json(f"{base}/api/case/open", method="POST", body={"path": str(caso_a)})
         assert st == 200
         assert open_loaded["result_status"] == "loaded"
         assert open_loaded["result"] is not None
 
-        # Modifica YAML, salva e reabre -> `stale`
+        # Modify YAML, save, and reopen -> `stale`
         mod_yaml = open_loaded["yaml"].replace("18", "19", 1)
         if mod_yaml == open_loaded["yaml"]:
-            mod_yaml = open_loaded["yaml"] + "\n# modificado\n"
+            mod_yaml = open_loaded["yaml"] + "\n# modified\n"
         st, _ = _http_json(f"{base}/api/case/save", method="POST", body={"yaml": mod_yaml})
         assert st == 200
         st, open_stale = _http_json(f"{base}/api/case/open", method="POST", body={"path": str(caso_a)})
         assert st == 200
         assert open_stale["result_status"] == "stale"
 
-        # Save As para caso_b.yaml -> troca pasta alvo para caso_b_RES (`none`)
+        # Save As to caso_b.yaml -> switches target folder to caso_b_RES (`none`)
         st, saved_b = _http_json(
             f"{base}/api/case/save-as",
             method="POST",
@@ -402,8 +403,8 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         assert Path(saved_b["result_dir"]) == (workdir / "caso_b_RES").resolve()
         assert saved_b["result_status"] == "none"
 
-        # 6b. Importação nativa do navegador (/api/case/open-content):
-        # auto-carrega caso_a_RES/, exige Save As e detecta is_example sem caminho em disco
+        # 6b. Native browser import (/api/case/open-content):
+        # auto-loads caso_a_RES/, requires Save As, and detects is_example without a disk path
         st, imp_a = _http_json(
             f"{base}/api/case/open-content",
             method="POST",
@@ -429,7 +430,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         )
         assert st == 200 and imp_ex["ok"] is True and imp_ex["is_example"] is True
 
-        # 7. Verificação de compatibilidade IC (/api/results/check-ic): exact, axial_interpolation, incompatible
+        # 7. IC compatibility check (/api/results/check-ic): exact, axial_interpolation, incompatible
         st, ic_exact = _http_json(
             f"{base}/api/results/check-ic",
             method="POST",
@@ -453,7 +454,7 @@ def test_gui_http_v053_file_workflow_example_protection_and_res_autoload(tmp_pat
         )
         assert st == 200 and ic_bad["ok"] is False and ic_bad["status"] == "incompatible"
 
-        # 8. /api/case/patch-form preserva blocos avançados não mapeados (limits, spacer_grids.items, coupling)
+        # 8. /api/case/patch-form preserves unmapped advanced blocks (limits, spacer_grids.items, coupling)
         adv_yaml = """
 case:
   name: adv_preserve
@@ -507,7 +508,7 @@ coupling:
 
 
 def test_gui_core_reload_drilldown_from_disk_and_cancel(tmp_path: Path) -> None:
-    """Valida SSE + STOP, gravação de core_drilldowns.json e recarga do drill-down em novo servidor."""
+    """Validate SSE + STOP, core_drilldowns.json persistence, and drill-down reload on a new server."""
     workdir = tmp_path / "core_wd"
     workdir.mkdir()
     httpd = create_server(host="127.0.0.1", port=0, workdir=workdir)
@@ -516,7 +517,7 @@ def test_gui_core_reload_drilldown_from_disk_and_cancel(tmp_path: Path) -> None:
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
-        # 1. HTML inclui abas master, console, botão Parar e aviso pyamg
+        # 1. HTML includes master tabs, console, Stop button, and pyamg warning
         with urlopen(f"{base}/") as resp:
             html = resp.read().decode("utf-8")
             assert 'data-master="subchannel"' in html
@@ -527,7 +528,7 @@ def test_gui_core_reload_drilldown_from_disk_and_cancel(tmp_path: Path) -> None:
             assert 'id="stop-btn"' in html
             assert 'id="pyamg-inline-warn"' in html
 
-        # 2. Execução SSE de mini-núcleo 3x3 heterogêneo e gravação em mini_het_RES/
+        # 2. SSE execution of heterogeneous 3x3 mini-core and write to mini_het_RES/
         het_yaml = _read_example_fast("full_core/core_heterogeneous_mixed", n_z=8, solve_fuel=False)
         case_file = workdir / "mini_het.yaml"
         st, started = _http_json(
@@ -552,7 +553,7 @@ def test_gui_core_reload_drilldown_from_disk_and_cancel(tmp_path: Path) -> None:
         res_dir = workdir / "mini_het_RES"
         assert (res_dir / "core_drilldowns.json").is_file()
 
-        # 3. Cancelamento (STOP) de uma simulação pesada BEAVRS pin-by-pin
+        # 3. Cancel (STOP) a heavy BEAVRS pin-by-pin simulation
         solver_choice = "pcg_pyamg" if is_pyamg_available() else "pcg_2level"
         heavy_yaml = (
             _read_example_fast("full_core/core_beavrs_quarter_pin_by_pin", n_z=12, solve_fuel=False)
@@ -591,7 +592,7 @@ def test_gui_core_reload_drilldown_from_disk_and_cancel(tmp_path: Path) -> None:
         httpd.server_close()
         thread.join(timeout=3.0)
 
-    # 4. Novo servidor recarrega mini_het_RES/ do disco e serve /api/core/assembly?ay=1&ax=1
+    # 4. New server reloads mini_het_RES/ from disk and serves /api/core/assembly?ay=1&ax=1
     httpd2 = create_server(host="127.0.0.1", port=0, workdir=workdir)
     port2 = int(httpd2.server_address[1])
     base2 = f"http://127.0.0.1:{port2}"
@@ -616,8 +617,8 @@ def test_gui_core_reload_drilldown_from_disk_and_cancel(tmp_path: Path) -> None:
         thread2.join(timeout=3.0)
 
 
-def test_gui_new_core_examples_nuscale_custom_and_heterogeneous(tmp_path: Path) -> None:
-    """Valida NuScale, SMR Customizado e Núcleo Heterogêneo via YAML no SimulationService."""
+def test_gui_core_examples_custom_and_heterogeneous(tmp_path: Path) -> None:
+    """Validate Custom SMR and Heterogeneous Core via YAML in SimulationService."""
     svc = SimulationService(workdir=tmp_path)
 
     res_het = svc.run_yaml_text(_read_example_fast("full_core/core_heterogeneous_mixed", n_z=12), save_results=False)
@@ -634,15 +635,6 @@ def test_gui_new_core_examples_nuscale_custom_and_heterogeneous(tmp_path: Path) 
     assert len(vtk_het["files"]) == 1
     assert b"assembly_type_id" in Path(vtk_het["files"][0]["path"]).read_bytes()
 
-    nu_yml = _read_example_fast("full_core/core_nuscale_smr", n_z=10, solve_fuel=False).replace(
-        "pin_by_pin", "lumped_1ch"
-    ).replace("lumped_4ch", "lumped_1ch")
-    res_nu = svc.run_yaml_text(nu_yml, save_results=False)
-    assert res_nu["core"]["n_assemblies"] == 37
-    assert pytest.approx(res_nu["meta"]["height_m"], abs=1e-4) == 2.00
-    assert res_nu["summary"]["mass_conservation_rel_err"] < 1e-12
-    assert res_nu["summary"]["energy_conservation_rel_err"] < 1e-11
-
     smr_yml = _read_example_fast("full_core/core_custom_reactor_7x7", n_z=10, solve_fuel=False).replace(
         "pin_by_pin", "lumped_1ch"
     ).replace("lumped_4ch", "lumped_1ch")
@@ -654,7 +646,7 @@ def test_gui_new_core_examples_nuscale_custom_and_heterogeneous(tmp_path: Path) 
 
 
 def test_gui_databases_banana_and_atf_vs_uo2(tmp_path: Path) -> None:
-    """Valida /api/databases, validação Banana e comparação Anexo A + ATF (U3Si2/FeCrAl) vs UO2."""
+    """Validate /api/databases, Banana validation, and Appendix A + ATF (U3Si2/FeCrAl) vs. UO2."""
     httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path)
     port = int(httpd.server_address[1])
     base = f"http://127.0.0.1:{port}"
@@ -666,26 +658,26 @@ def test_gui_databases_banana_and_atf_vs_uo2(tmp_path: Path) -> None:
         assert {"uo2_95td", "u3si2", "zircaloy_4", "fecral", "m5"} <= {
             m["name"] for m in db_payload["materials"]
         }
-        assert {"santos_2012_cdtn_asc", "karoutas_1995_as"} <= {
+        assert {"karoutas_1995_as", "vera_17x17_mid", "beavrs_17x17_mid"} <= {
             t["name"] for t in db_payload["grid_templates"]
         }
 
         banana_yaml = "preset: bundles/pwr_3x3\nsolver:\n  void_model: banana\n"
         st, v_ban = _http_json(f"{base}/api/case/validate", method="POST", body={"yaml": banana_yaml})
         assert st == 200 and v_ban["ok"] is False and v_ban["has_banana"] is True
-        assert "Ops! Isso não está certo" in v_ban["error"]
+        assert "Oops! That's not right" in v_ban["error"]
         assert "chexal_lellouche" in v_ban["error"]
 
         st, bad_run = _http_json(f"{base}/api/case/run", method="POST", body={"yaml": banana_yaml})
         assert st == 400 and bad_run["banana"] is True
 
-        base_santos = _read_example_fast("grids_and_materials/santos_2012_cdtn_5x5", n_z=10)
+        base_chun = _read_example_fast("grids_and_materials/chun_oh_grid_and_atf_materials", n_z=10)
         yml_uo2 = (
-            base_santos.replace("fuel_material: u3si2", "fuel_material: uo2_95td")
+            base_chun.replace("fuel_material: u3si2", "fuel_material: uo2_95td")
             .replace("clad_material: fecral", "clad_material: zircaloy_4")
         )
         yml_atf = (
-            base_santos.replace("fuel_material: uo2_95td", "fuel_material: u3si2")
+            base_chun.replace("fuel_material: uo2_95td", "fuel_material: u3si2")
             .replace("clad_material: zircaloy_4", "clad_material: fecral")
         )
         st, res_uo2 = _http_json(f"{base}/api/case/run", method="POST", body={"yaml": yml_uo2, "save_results": False})
@@ -700,7 +692,7 @@ def test_gui_databases_banana_and_atf_vs_uo2(tmp_path: Path) -> None:
 
 
 def test_gui_coupling_studio_endpoints(tmp_path: Path) -> None:
-    """Valida todas as rotas HTTP do Estúdio de Acoplamento Multifísico e downloads via /api/download-artifact."""
+    """Validate all HTTP routes of the Multiphysics Coupling Studio and downloads via /api/download-artifact."""
     httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path)
     port = int(httpd.server_address[1])
     base = f"http://127.0.0.1:{port}"
@@ -789,7 +781,7 @@ def test_gui_coupling_studio_endpoints(tmp_path: Path) -> None:
 
 
 def test_gui_loads_cli_and_external_res_without_gui_result_json(tmp_path: Path) -> None:
-    """GUI carrega `*_RES/` externo gerado pela CLI (sem `gui_result.json`), reconstrói e baixa VTK."""
+    """GUI loads external `*_RES/` generated by the CLI (no `gui_result.json`), rebuilds, and downloads VTK."""
     from pysubchannel.io.cli import main as cli_main
 
     ext_dir = tmp_path / "external_cli"
@@ -849,20 +841,208 @@ solver:
         assert any(a["filename"].endswith(".vtm") for a in pv_arts)
         assert any(a["filename"].endswith(".vtu") for a in pv_arts)
 
-        # Download de arquivo ParaView externo do resultado carregado funciona
+        # Downloading an external ParaView file from the loaded result works
         vtm_art = next(a for a in pv_arts if a["filename"].endswith(".vtm"))
         with urlopen(f"{base}{vtm_art['download_url']}") as resp:
             assert resp.status == 200
             assert b"vtkMultiBlockDataSet" in resp.read()
 
-        # Exportar VTK novamente a partir do resultado carregado funciona sem re-simular
+        # Re-exporting VTK from the loaded result works without re-running the simulation
         st_vtk, vtk_exp = _http_json(f"{base}/api/export-vtk", method="POST", body={})
         assert st_vtk == 200
         assert any(f["filename"].endswith(".vtm") for f in vtk_exp["files"])
 
-        # Proteção contra path traversal continua ativa
+        # Path traversal protection remains active
         st_trav, _ = _http_json(f"{base}/api/download-artifact?path=..%2Fsecret.xml")
         assert st_trav in (400, 403, 404)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+
+
+def test_gui_openmc_single_file_endpoints_and_round_trip(tmp_path: Path) -> None:
+    """Validate single-file OpenMC Studio routes, YAML<->Form sync, prepare, and surrogate SSE run."""
+    httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path, persist_state=False)
+    port = int(httpd.server_address[1])
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1. /api/coupling/status reports docker and OpenMC env vars
+        st, cstat = _http_json(f"{base}/api/coupling/status")
+        assert st == 200
+        assert "docker" in cstat["dependencies"]
+        assert "openmc_cross_sections_env" in cstat
+        assert "openmc_chain_file_env" in cstat
+
+        # 2. /api/case/new with kind='openmc_bundle'
+        st, created = _http_json(f"{base}/api/case/new", method="POST", body={"kind": "openmc_bundle"})
+        assert st == 200 and created["ok"] is True
+        assert "neutronics:" in created["yaml"]
+        assert "coupling" not in created["parsed"]["unmapped_blocks"]
+        fs = created["parsed"]["form_state"]
+        assert fs["neutronics"] is not None
+        assert fs["coupling_openmc"]["mode"] == "openmc"
+
+        # 3. Bidirectional patch-form round-trip preserves neutronics & coupling_openmc
+        mod_neut = dict(fs["neutronics"])
+        mod_neut["batches"] = 80
+        mod_co = dict(fs["coupling_openmc"])
+        mod_co["backend"] = "surrogate"
+        mod_co["run_immediately"] = True
+        st, patched = _http_json(
+            f"{base}/api/case/patch-form",
+            method="POST",
+            body={"yaml": created["yaml"], "form_state": {"neutronics": mod_neut, "coupling_openmc": mod_co}},
+        )
+        assert st == 200 and patched["ok"] is True
+        assert "coupling" not in patched["unmapped_blocks"]
+        st, reparsed = _http_json(f"{base}/api/case/parse-yaml", method="POST", body={"yaml": patched["yaml"]})
+        assert st == 200 and reparsed["ok"] is True
+        assert reparsed["form_state"]["neutronics"]["batches"] == 80
+        assert reparsed["form_state"]["coupling_openmc"]["backend"] == "surrogate"
+
+        # 4. /api/coupling/openmc/prepare writes scripts & returns previews + download links
+        st, prep = _http_json(
+            f"{base}/api/coupling/openmc/prepare",
+            method="POST",
+            body={"yaml": patched["yaml"], "backend": "surrogate"},
+        )
+        assert st == 200 and prep["ok"] is True
+        file_names = {f["name"] for f in prep["files"]}
+        assert {"openmc_case_spec.json", "build_model.py", "extract_statepoint.py"} <= file_names
+        assert "build_model.py" in prep["preview"]
+        bm_item = next(f for f in prep["files"] if f["name"] == "build_model.py")
+        with urlopen(f"{base}{bm_item['download_url']}") as resp:
+            assert resp.status == 200 and b"openmc_case_spec.json" in resp.read()
+
+        def _read_sse_events(url: str) -> list[dict[str, Any]]:
+            evs: list[dict[str, Any]] = []
+            with urlopen(url, timeout=60) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8").strip()
+                    if line.startswith("data:"):
+                        ev = json.loads(line[5:].strip())
+                        evs.append(ev)
+                        if ev.get("type") in ("done", "cancelled", "error"):
+                            break
+            return evs
+
+        # 5. /api/coupling/openmc/start (surrogate coupled) completes via SSE stream
+        st, started = _http_json(
+            f"{base}/api/coupling/openmc/start",
+            method="POST",
+            body={"yaml": patched["yaml"], "run_immediately": True, "run_mode": "coupled", "backend": "surrogate"},
+        )
+        assert st == 200 and "job_id" in started
+        events = _read_sse_events(f"{base}/api/simulate/stream/{started['job_id']}")
+        done_evs = [e for e in events if e.get("type") == "done"]
+        assert len(done_evs) == 1
+        wf = done_evs[0]["result"]["openmc_workflow"]
+        assert wf["status"] == "completed" and wf["converged"] is True
+        assert wf["k_eff"] is not None
+
+        # 6. /api/coupling/openmc/start (surrogate isothermal) completes cleanly
+        st, iso_start = _http_json(
+            f"{base}/api/coupling/openmc/start",
+            method="POST",
+            body={"yaml": patched["yaml"], "run_immediately": True, "run_mode": "isothermal", "backend": "surrogate"},
+        )
+        assert st == 200 and "job_id" in iso_start
+        iso_evs = _read_sse_events(f"{base}/api/simulate/stream/{iso_start['job_id']}")
+        iso_done = [e for e in iso_evs if e.get("type") == "done"]
+        assert len(iso_done) == 1
+        assert iso_done[0]["result"]["openmc_workflow"]["status"] == "completed"
+        assert iso_done[0]["result"]["summary"]["t_outlet_max_K"] > 300.0
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+
+
+def test_gui_openmc_core_single_file_endpoints_and_round_trip(tmp_path: Path) -> None:
+    """Validate core-mode single-file OpenMC GUI routes, YAML<->Form sync, prepare, and SSE runs."""
+    httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path, persist_state=False)
+    port = int(httpd.server_address[1])
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, created = _http_json(f"{base}/api/case/new", method="POST", body={"kind": "openmc_core"})
+        assert st == 200 and created["ok"] is True
+        assert created["parsed"]["mode"] == "core"
+        assert "coupling" not in created["parsed"]["unmapped_blocks"]
+        fs = created["parsed"]["form_state"]
+        assert fs["core_mask_grid"] and len(fs["core_mask_grid"]) == 3
+        assert fs["neutronics"]["core"]["coupling_granularity"] == "match_th"
+        assert fs["neutronics"]["control_rods"]["enabled"] is True
+
+        # Bidirectional patch-form round-trip for core neutronics + enrichment matrix
+        mod_neut = dict(fs["neutronics"])
+        mod_neut["core"] = {**dict(mod_neut["core"]), "coupling_granularity": "assembly"}
+        mod_neut["materials"] = {
+            **dict(mod_neut["materials"]),
+            "fuel": {
+                **dict(mod_neut["materials"]["fuel"]),
+                "assembly_enrichment_map": [[2.5, 3.0, 2.5], [3.0, 3.5, 3.0], [2.5, 3.0, 2.5]],
+            },
+        }
+        mod_co = {**dict(fs["coupling_openmc"]), "backend": "surrogate", "run_immediately": True}
+        st, patched = _http_json(
+            f"{base}/api/case/patch-form",
+            method="POST",
+            body={"yaml": created["yaml"], "form_state": {"neutronics": mod_neut, "coupling_openmc": mod_co}},
+        )
+        assert st == 200 and patched["ok"] is True
+        st, reparsed = _http_json(f"{base}/api/case/parse-yaml", method="POST", body={"yaml": patched["yaml"]})
+        assert st == 200 and reparsed["ok"] is True
+        assert reparsed["form_state"]["neutronics"]["core"]["coupling_granularity"] == "assembly"
+        assert reparsed["form_state"]["neutronics"]["materials"]["fuel"]["assembly_enrichment_map"][1][1] == 3.5
+
+        # Prepare endpoint
+        st, prep = _http_json(
+            f"{base}/api/coupling/openmc/prepare",
+            method="POST",
+            body={"yaml": patched["yaml"], "backend": "surrogate"},
+        )
+        assert st == 200 and prep["ok"] is True
+        assert {"openmc_case_spec.json", "build_model.py", "extract_statepoint.py"} <= {f["name"] for f in prep["files"]}
+
+        def _read_sse(url: str) -> list[dict[str, Any]]:
+            evs: list[dict[str, Any]] = []
+            with urlopen(url, timeout=60) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8").strip()
+                    if line.startswith("data:"):
+                        ev = json.loads(line[5:].strip())
+                        evs.append(ev)
+                        if ev.get("type") in ("done", "cancelled", "error"):
+                            break
+            return evs
+
+        # Coupled surrogate core run via SSE
+        st, started = _http_json(
+            f"{base}/api/coupling/openmc/start",
+            method="POST",
+            body={"yaml": patched["yaml"], "run_immediately": True, "run_mode": "coupled", "backend": "surrogate"},
+        )
+        assert st == 200 and "job_id" in started
+        done_ev = next(e for e in _read_sse(f"{base}/api/simulate/stream/{started['job_id']}") if e.get("type") == "done")
+        assert done_ev["result"]["meta"]["mode"] == "core"
+        assert done_ev["result"]["openmc_workflow"]["status"] == "completed"
+        assert done_ev["result"]["openmc_workflow"]["k_eff"] is not None
+
+        # Isothermal core run via SSE
+        st, iso_st = _http_json(
+            f"{base}/api/coupling/openmc/start",
+            method="POST",
+            body={"yaml": patched["yaml"], "run_immediately": True, "run_mode": "isothermal", "backend": "surrogate"},
+        )
+        assert st == 200 and "job_id" in iso_st
+        iso_done = next(e for e in _read_sse(f"{base}/api/simulate/stream/{iso_st['job_id']}") if e.get("type") == "done")
+        assert iso_done["result"]["meta"]["mode"] == "core"
+        assert iso_done["result"]["openmc_workflow"]["status"] == "completed"
     finally:
         httpd.shutdown()
         httpd.server_close()

@@ -1,4 +1,4 @@
-"""Executor de simulações transientes a partir de cronogramas (Anel 3)."""
+"""Schedule-driven transient simulation runner (Ring 3)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from pysubchannel.session import SessionCheckpoint, SubchannelSession
 
 @dataclass(frozen=True)
 class TransientScheduleBundle:
-    """Conjunto de cronogramas em SI pronto para o `TransientRunner`."""
+    """Bundle of SI schedules ready for `TransientRunner`."""
 
     t_start: float = 0.0
     t_end: float = 10.0
@@ -53,7 +53,7 @@ class TransientScheduleBundle:
 
 @dataclass(frozen=True)
 class TransientSnapshot:
-    """Quadro leve decimado de um instante transiente (para playback na GUI sem estourar RAM)."""
+    """Lightweight decimated snapshot of a transient instant (for GUI playback without RAM bloat)."""
 
     t_s: float
     step: int
@@ -73,7 +73,7 @@ class TransientSnapshot:
 
 @dataclass(frozen=True)
 class TransientRunResult:
-    """Resultado completo de uma simulação transiente."""
+    """Complete result of a transient simulation."""
 
     times: tuple[float, ...]
     records: tuple[dict[str, float], ...]
@@ -180,7 +180,7 @@ def _capture_full_frame_data(
     fuel_spec: FuelRodSpec | None,
     n_rods: int,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
-    """Serializa campos 2D/axiais/radiais de um snapshot transiente no mesmo formato da GUI."""
+    """Serializes 2D/axial/radial fields of a transient snapshot in the same format as the GUI."""
     st = session.state
     geom = session.geom
     fstate = session.fuel_state
@@ -352,7 +352,7 @@ def _enthalpy_from_t_inlet(session: SubchannelSession, p_out: float, t_in_k: flo
 
 
 class TransientRunner:
-    """Executa uma simulação transiente completa usando `SubchannelSession`."""
+    """Runs a complete transient simulation using `SubchannelSession`."""
 
     @staticmethod
     def run(
@@ -384,10 +384,10 @@ class TransientRunner:
         t_wall0 = time.perf_counter()
         if schedule.t_end <= schedule.t_start:
             raise ValueError(
-                f"t_end ({schedule.t_end}) deve ser > t_start ({schedule.t_start})."
+                f"t_end ({schedule.t_end}) must be > t_start ({schedule.t_start})."
             )
         if schedule.dt <= 0.0 or not math.isfinite(schedule.dt):
-            raise ValueError(f"dt deve ser finito e > 0, recebido {schedule.dt}.")
+            raise ValueError(f"dt must be finite and > 0, received {schedule.dt}.")
 
         p_tot_base = float(np.sum(q_ch_base * session.geom.dz[:, None]))
         m_tot_base = float(np.sum(m_in_base))
@@ -461,7 +461,7 @@ class TransientRunner:
                     else:
                         session.set_linear_power(pf * q_ch_base)
 
-        # Inicialização explícita em t_start (ou continuação de checkpoint / pasta *_RES)
+        # Explicit initialization at t_start (or continuation from checkpoint / *_RES folder)
         if schedule.init_checkpoint is not None:
             from pysubchannel.io.result_store import resolve_checkpoint_path
 
@@ -583,7 +583,7 @@ class TransientRunner:
         while t_cur < float(schedule.t_end) - 1.0e-12 * max(total_span, 1.0):
             if cancel_event is not None and cancel_event.is_set():
                 raise SimulationCancelledError(
-                    f"Simulação transiente cancelada em t = {t_cur:.3f} s."
+                    f"Transient simulation cancelled at t = {t_cur:.3f} s."
                 )
             step += 1
             dt_step = min(float(schedule.dt), float(schedule.t_end) - t_cur)
@@ -602,8 +602,8 @@ class TransientRunner:
                     rp_f = float(m_step.get("res_pressure", float("nan")))
                     rh_f = float(m_step.get("res_enthalpy", float("nan")))
                     failure_reason = (
-                        f"Passo {step} (t={t_prev:.3f}→{t_next:.3f} s) falhou sem convergir "
-                        f"(res_P={rp_f:.2e}, res_H={rh_f:.2e}). Estado revertido para t={t_cur:.3f} s."
+                        f"Step {step} (t={t_prev:.3f}->{t_next:.3f} s) failed to converge "
+                        f"(res_P={rp_f:.2e}, res_H={rh_f:.2e}). State reverted to t={t_cur:.3f} s."
                     )
 
             k_step = _extract_kpis(session, m_step, p_tot_base=p_tot_base)

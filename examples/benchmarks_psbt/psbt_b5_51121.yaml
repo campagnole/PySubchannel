@@ -1,19 +1,19 @@
 # ==============================================================================
-# PySubchannel v0.3.1 — Preset Oficial: Benchmark OECD/NEA PSBT Ex. 2 (Feixe B5)
-# Arquivo: src/pysubchannel/examples/psbt_b5_51121.yaml
+# PySubchannel v0.6.0 — Example: OECD/NEA PSBT Benchmark Ex. 2 (Bundle B5)
+# File: examples/benchmarks_psbt/psbt_b5_51121.yaml
 # ==============================================================================
-# Benchmark experimental oficial OECD/NEA NUPEC PSBT Fase I, Exercício 2:
-#   • Feixe 5x5 aquecido (25 varetas D = 9.50 mm, P = 12.60 mm, duto 64.9 mm ->
-#     wall_distance = 7.25 mm, H = 3.658 m, 36 subcanais, 60 gaps).
-#   • 17 grades espaçadoras reais (7 MV, 2 NMV extremas, 8 suporte simples).
+# Official experimental benchmark OECD/NEA NUPEC PSBT Phase I, Exercise 2:
+#   • Heated 5x5 bundle (25 rods D = 9.50 mm, P = 12.60 mm, 64.9 mm duct ->
+#     wall_distance = 7.25 mm, H = 3.658 m, 36 subchannels, 60 gaps).
+#   • 17 actual spacer grids (7 MV, 2 end NMV, 8 simple support).
 #   • Run 5.1121: P = 167.39 kg/cm^2a (16.415 MPa), G = 4155.56 kg/(m^2*s),
-#     T_in = 316.9 C, Q = 2990 kW, fração de vazio medida alpha_exp = 0.1791
-#     nos 4 subcanais centrais na elevação z = 3.177 m.
+#     T_in = 316.9 C, Q = 2990 kW, measured void fraction alpha_exp = 0.1791
+#     in the 4 central subchannels at elevation z = 3.177 m.
 
 case:
   is_example: true
   name: psbt_b5_51121
-  description: "OECD/NEA PSBT Fase I Ex. 2 — Feixe 5x5 B5, Run 5.1121 (alpha_exp = 0.1791)"
+  description: "OECD/NEA PSBT Phase I Ex. 2 — 5x5 Bundle B5, Run 5.1121 (alpha_exp = 0.1791)"
   schema_version: 1
 
 geometry:
@@ -29,7 +29,7 @@ operating:
   pressure_out: 16.41535 MPa    # 167.39 kg/cm^2a
   mass_flux: 4155.5556          # 14.96e6 kg/(m^2*h)
   t_inlet: 316.9 C              # 590.05 K
-  total_power: 2990 kW          # 2.990 MW (distribuição radial Tipo A)
+  total_power: 2990 kW          # 2.990 MW (Type A radial distribution)
 
 fluid:
   source: auto

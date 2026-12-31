@@ -67,7 +67,7 @@ def test_transient_rod_energy_conservation_variable_k_cp() -> None:
     f0 = solve_bundle_fuel_rods(geom, state, fluid, spec, q_rod, n_rods_side=2)
     u0 = compute_rod_stored_energy_j(geom, spec, f0)
 
-    # Degrau de potencia (SCRAM para 20%) com cp(T) e k(T) variaveis
+    # Power step-down (SCRAM to 20%) with variable cp(T) and k(T)
     q_new = 0.2 * q_rod
     dt = 0.5
     f1 = solve_bundle_fuel_rods_transient(
@@ -80,13 +80,13 @@ def test_transient_rod_energy_conservation_variable_k_cp() -> None:
     q_wall_tot = float(np.sum(f1.wall_linear_power * geom.dz[:, None]))
     err = abs(((u1 - u0) / dt) + q_wall_tot - q_gen_tot) / max(q_gen_tot, abs(q_wall_tot), 1.0)
     assert err < 1e-11
-    # Apos queda de potencia, q_wall > q_gen porque a vareta libera energia armazenada
+    # After power drop, q_wall > q_gen because the rod releases stored energy
     assert q_wall_tot > q_gen_tot
 
 
 def test_heater_tube_lumped_capacitance_analytic_and_variable_wall() -> None:
     geom, fluid, state, q_rod = _make_2x2_steady(12000.0, n_z=8)
-    # Tubo Inconel-600 uniforme com alta condutividade (Bi << 1) -> resfriamento exponencial exato
+    # Uniform Inconel-600 tube with high conductivity (Bi << 1) -> exact exponential cooling
     r_ci, r_co = 4.10e-3, 4.75e-3
     rho_c, cp_c = 8470.0, 444.0
     spec_lumped = FuelRodSpec(
@@ -110,7 +110,7 @@ def test_heater_tube_lumped_capacitance_analytic_and_variable_wall() -> None:
     area_wall = math.pi * (r_co * r_co - r_ci * r_ci)
     tau = (rho_c * cp_c * area_wall) / (2.0 * math.pi * r_co * h_val)
 
-    # Desliga potencia (q=0) com dt pequeno (Backward Euler converge ao exponencial)
+    # Shut off power (q=0) with small dt (Backward Euler converges to the exponential)
     q_zero = np.zeros_like(q_rod)
     dt = 0.05
     f_curr = f0
@@ -122,7 +122,7 @@ def test_heater_tube_lumped_capacitance_analytic_and_variable_wall() -> None:
     t_exact = t_bulk + (t_init - t_bulk) * math.exp(-(40 * dt) / tau)
     assert abs(t_num - t_exact) / (t_init - t_bulk) < 0.03
 
-    # Verifica tubo aquecedor com espessura axialmente variavel (perfil cossenoidal PSBT)
+    # Verify heater tube with axially varying thickness (PSBT cosine profile)
     r_ci_z = tuple(np.linspace(3.80e-3, 4.30e-3, geom.n_z))
     spec_var = FuelRodSpec(
         rod_type="heater_tube",

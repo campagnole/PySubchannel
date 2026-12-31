@@ -1,0 +1,307 @@
+# PySubchannel — Benchmark Test Case 2B: VERA Problem 6 (Westinghouse 17×17 HFP PWR Assembly)
+#
+# References:
+#   - Godfrey, A. T. (2014), CASL-U-2012-0131-004 (VERA Progression Problem Specifications)
+#   - Kelly, D. J. et al. (2017), NET 49(6), 1326-1338 (MC21/CTF & VERA)
+#   - Yuan, X. et al. (2026), Nuclear Techniques 49(6), 060603 (OpenMC/COBRA-EN)
+#
+# Physical modeling notes:
+#   1. Exact Westinghouse 17×17 radial geometry: pitch 12.60 mm, rod OD 9.50 mm,
+#      guide tube OD 12.04 mm (R_GT_OUT = 0.602 cm), outer wall distance 6.70 mm
+#      ((215.0 - 16*12.6)/2 mm), reflective boundary (`symmetry`).
+#   2. Axial mesh: `n_z: 45` with the 7 active VERA Problem 6 spacer grids yields
+#      EXACTLY 49 axial levels aligned to the grid faces (error < 1e-8 m vs. OpenMC mesh rounded to 6 decimal places in cm).
+#   3. Active flow rate: 85.98 kg/s in the 324 active subchannels (matching MC21/CTF and OpenMC/COBRA-EN;
+#      water inside the 24 GT + 1 IT held at 565 K in OpenMC). For NECP-X/SUBSC sensitivity
+#      with 9% bypass, use `--bypass-fraction 0.09` in the coupled script.
+#   4. Spacer grids: Grid 1 Inconel-718 (K=0.907) + Grids 2-7 Zircaloy-4 (K=0.9065),
+#      without excessive artificial swirl; `beta_mixing = 0.005` reproduces the MC21/CTF
+#      9×9 outlet map within +0.37 to +0.72 °C (RMS = 0.57 °C < ±1.0 °C).
+#   5. Fuel rod: UO2 93.59% TD (10.257 g/cm³ via `fuel_porosity: 0.06414`),
+#      r_fuel = 4.096 mm, r_clad_in = 4.180 mm, r_clad_out = 4.750 mm,
+#      h_gap = 5678.3 W/(m²·K) (1000 BTU/(hr·ft²·°F) from VERA/CTF).
+#   6. Initial radial map: full 17×17 MC21/CTF distribution (0.0 in GT/IT) used in
+#      standalone verification (Gate 3); during coupling it is replaced by the 3D OpenMC tally.
+
+case:
+  is_example: true
+  name: test_case_2b_vera_p6_openmc
+  description: "Benchmark Test Case 2B — VERA Problem 6 (Westinghouse 17×17 HFP PWR Assembly) for 3D OpenMC coupling"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 17
+  pitch: 12.60 mm
+  rod_diameter: 9.50 mm
+  guide_tube_diameter: 12.04 mm
+  wall_distance: 6.70 mm
+  height: 3.6576 m
+  n_z: 45
+  boundary_condition: symmetry
+  guide_tube_arrangement: vera_17x17
+
+spacer_grids:
+  decay_superposition: max
+  items:
+    - z_center: 0.01933 m
+      strap_height: 38.66 mm
+      grid_type: nmv
+      loss_model: direct
+      k_loss: 0.907
+      blockage_ratio: 0.21
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.019
+    - z_center: 0.63249 m
+      strap_height: 38.10 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.9065
+      blockage_ratio: 0.26
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.038
+    - z_center: 1.15449 m
+      strap_height: 38.10 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.9065
+      blockage_ratio: 0.26
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.038
+    - z_center: 1.67649 m
+      strap_height: 38.10 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.9065
+      blockage_ratio: 0.26
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.038
+    - z_center: 2.19849 m
+      strap_height: 38.10 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.9065
+      blockage_ratio: 0.26
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.038
+    - z_center: 2.72049 m
+      strap_height: 38.10 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.9065
+      blockage_ratio: 0.26
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.038
+    - z_center: 3.24249 m
+      strap_height: 38.10 mm
+      grid_type: mv
+      loss_model: direct
+      k_loss: 0.9065
+      blockage_ratio: 0.26
+      vane_pattern: none
+      vane_angle_deg: 0 deg
+      delta_beta_mv: 0.0
+      tdc: 0.038
+
+operating:
+  pressure_out: 15.51 MPa
+  t_inlet: 565.0 K
+  total_mass_flow: 85.98 kg/s
+  total_power: 17.67 MW
+  axial_profile: sine
+  radial_profile: custom
+  normalize_custom: true
+  radial_power_map:
+    - [0.9479, 0.9423, 0.9463, 0.9555, 0.9650, 0.9741, 0.9719, 0.9725, 0.9768, 0.9725, 0.9719, 0.9741, 0.9650, 0.9555, 0.9463, 0.9423, 0.9479]
+    - [0.9421, 0.9383, 0.9479, 0.9645, 0.9832, 1.0116, 0.9882, 0.9880, 1.0120, 0.9880, 0.9882, 1.0116, 0.9832, 0.9645, 0.9479, 0.9383, 0.9421]
+    - [0.9462, 0.9479, 0.9732, 1.0174, 1.0361, 0.0000, 1.0275, 1.0262, 0.0000, 1.0262, 1.0275, 0.0000, 1.0361, 1.0174, 0.9732, 0.9479, 0.9462]
+    - [0.9553, 0.9647, 1.0173, 0.0000, 1.0511, 1.0451, 1.0085, 1.0056, 1.0324, 1.0056, 1.0085, 1.0451, 1.0511, 0.0000, 1.0173, 0.9647, 0.9553]
+    - [0.9649, 0.9832, 1.0362, 1.0512, 1.0318, 1.0450, 1.0112, 1.0085, 1.0354, 1.0085, 1.0112, 1.0450, 1.0318, 1.0512, 1.0362, 0.9832, 0.9649]
+    - [0.9740, 1.0114, 0.0000, 1.0450, 1.0448, 0.0000, 1.0388, 1.0373, 0.0000, 1.0373, 1.0388, 0.0000, 1.0448, 1.0450, 0.0000, 1.0114, 0.9740]
+    - [0.9718, 0.9880, 1.0275, 1.0086, 1.0112, 1.0387, 1.0106, 1.0100, 1.0372, 1.0100, 1.0106, 1.0387, 1.0112, 1.0086, 1.0275, 0.9880, 0.9718]
+    - [0.9725, 0.9880, 1.0259, 1.0056, 1.0085, 1.0372, 1.0099, 1.0098, 1.0373, 1.0098, 1.0099, 1.0372, 1.0085, 1.0056, 1.0259, 0.9880, 0.9725]
+    - [0.9768, 1.0122, 0.0000, 1.0323, 1.0354, 0.0000, 1.0372, 1.0373, 0.0000, 1.0373, 1.0372, 0.0000, 1.0354, 1.0323, 0.0000, 1.0122, 0.9768]
+    - [0.9725, 0.9880, 1.0259, 1.0056, 1.0085, 1.0372, 1.0099, 1.0098, 1.0373, 1.0098, 1.0099, 1.0372, 1.0085, 1.0056, 1.0259, 0.9880, 0.9725]
+    - [0.9718, 0.9880, 1.0275, 1.0086, 1.0112, 1.0387, 1.0106, 1.0100, 1.0372, 1.0100, 1.0106, 1.0387, 1.0112, 1.0086, 1.0275, 0.9880, 0.9718]
+    - [0.9740, 1.0114, 0.0000, 1.0450, 1.0448, 0.0000, 1.0388, 1.0373, 0.0000, 1.0373, 1.0388, 0.0000, 1.0448, 1.0450, 0.0000, 1.0114, 0.9740]
+    - [0.9649, 0.9832, 1.0362, 1.0512, 1.0318, 1.0450, 1.0112, 1.0085, 1.0354, 1.0085, 1.0112, 1.0450, 1.0318, 1.0512, 1.0362, 0.9832, 0.9649]
+    - [0.9553, 0.9647, 1.0173, 0.0000, 1.0511, 1.0451, 1.0085, 1.0056, 1.0324, 1.0056, 1.0085, 1.0451, 1.0511, 0.0000, 1.0173, 0.9647, 0.9553]
+    - [0.9462, 0.9479, 0.9732, 1.0174, 1.0361, 0.0000, 1.0275, 1.0262, 0.0000, 1.0262, 1.0275, 0.0000, 1.0361, 1.0174, 0.9732, 0.9479, 0.9462]
+    - [0.9421, 0.9383, 0.9479, 0.9645, 0.9832, 1.0116, 0.9882, 0.9880, 1.0120, 0.9880, 0.9882, 1.0116, 0.9832, 0.9645, 0.9479, 0.9383, 0.9421]
+    - [0.9479, 0.9423, 0.9463, 0.9555, 0.9650, 0.9741, 0.9719, 0.9725, 0.9768, 0.9725, 0.9719, 0.9741, 0.9650, 0.9555, 0.9463, 0.9423, 0.9479]
+
+fluid:
+  source: auto
+  p_min: 13.0 MPa
+  p_max: 17.5 MPa
+  h_min: 1.10 MJ/kg
+  h_max: 2.70 MJ/kg
+
+fuel:
+  enabled: true
+  fuel_material: uo2_95td
+  fuel_porosity: 0.06414
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 5678.3 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.005
+  k_lateral: 0.5
+  f_turb_momentum: 0.5
+  gravity: 9.80665
+  inlet_bc_mode: uniform_pressure
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: true
+  vtk_binary: true
+  vtk_fuel_rods: false  # Optional: 264 rods × 13 rings × 49 levels generates ~2M cells (~850 MB)
+  print_summary: true
+
+neutronics:
+  cross_sections: null
+  batches: 250
+  inactive: 50
+  particles: 100000
+  symmetry: quarter
+  axial_mesh: match_th
+  temperature_method: interpolation
+  temperature_range: [500.0, 2200.0]
+  temperature_tolerance: 1000.0
+  entropy_mesh_enabled: true
+  entropy_mesh_dimension: [9, 9, 25]
+  boundary_conditions:
+    x_min: reflective
+    x_max: reflective
+    y_min: reflective
+    y_max: reflective
+    z_min: vacuum
+    z_max: vacuum
+  materials:
+    fuel:
+      enrichment_wt: 3.1
+      density: 10.257 g/cm^3
+      u234_to_u235: 0.0089
+      u236_to_u235: 0.0046
+    coolant:
+      boron_ppm: 1300.0
+      s_alpha_beta: c_H_in_H2O
+    cladding: zircaloy_4
+    gap: helium
+    gap_density: 0.001598 g/cm^3
+    guide_tube: zircaloy_4
+    instrument_tube: zircaloy_4
+    spacer_grid_default: zircaloy_4
+    spacer_grid_end: inconel_718
+    nozzle: ss304
+    core_plate: ss304
+    t_fuel_init: 600.0 K
+    t_cool_init: 565.0 K
+    t_clad_init: 565.0 K
+    t_gap_init: 565.0 K
+    rho_cool_init: 0.7430 g/cm^3
+  axial_structures:
+    bottom_reflector: 30 cm
+    lower_core_plate_height: 5 cm
+    lower_nozzle_height: 6.053 cm
+    lower_nozzle_mass: 6.25 kg
+    lower_gap_height: 4.228 cm
+    lower_end_plug_height: 1.67 cm
+    gas_plenum_height: 16 cm
+    upper_end_plug_height: 1.67 cm
+    upper_gap_height: 2.129 cm
+    upper_nozzle_height: 8.827 cm
+    upper_nozzle_mass: 6.25 kg
+    upper_core_plate_height: 7.6 cm
+    top_reflector: 30 cm
+    guide_tube_inner_diameter: 11.22 mm
+    instrument_tube_position: [8, 8]
+    instrument_tube_inner_diameter: 11.18 mm
+    instrument_tube_outer_diameter: 12.10 mm
+    include_spacer_grids: true
+    spacer_grid_specs:
+      - {index: 0, material: inconel_718, mass: 1.017 kg, density: 8.19}
+      - {index: 1, material: zircaloy_4, mass: 0.875 kg, density: 6.56}
+      - {index: 2, material: zircaloy_4, mass: 0.875 kg, density: 6.56}
+      - {index: 3, material: zircaloy_4, mass: 0.875 kg, density: 6.56}
+      - {index: 4, material: zircaloy_4, mass: 0.875 kg, density: 6.56}
+      - {index: 5, material: zircaloy_4, mass: 0.875 kg, density: 6.56}
+      - {index: 6, material: zircaloy_4, mass: 0.875 kg, density: 6.56}
+      - {out_of_core: true, z_center: 3.76249, height: 0.03866, material: inconel_718, mass: 1.017 kg, density: 8.19}
+  tallies:
+    power_score: kappa-fission
+    fuel_flux_2g: true
+    energy_cutoff_ev: 0.625 eV
+  depletion:
+    enabled: false
+    chain_file: null
+    timesteps: []
+    timestep_units: MWd/kg
+    integrator: predictor
+    th_coupling: per_step
+    burnup_k_degradation: true
+
+coupling:
+  mode: openmc
+  relaxation:
+    scheme: picard
+    omega: 0.5
+    omega_min: 0.1
+    omega_max: 1.0
+  mapping:
+    mode: conservative_mesh
+    power_tol: 1.0e-12
+  openmc:
+    backend: auto
+    driver: subprocess
+    run_immediately: false
+    run_mode: coupled
+    docker_image: openmc/openmc:latest
+    doppler_formula: arnold_dannels
+    convergence_mode: hierarchical
+    tol_rms_t_cool_k: 0.1
+    plateau_enabled: true
+    plateau_window: 3
+    max_iterations: 12
+    tol_power: 5.0e-3
+    tol_t_fuel_k: 2.0
+    tol_rho_kg_m3: 0.5
+    tol_keff_pcm: 5.0
+    use_mc_sigma: true
+    working_dir: ./openmc_test_case_2b_run

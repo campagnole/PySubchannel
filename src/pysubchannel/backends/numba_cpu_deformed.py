@@ -1,16 +1,16 @@
-"""Backend Numba dedicado para geometria axialmente deformada 2D (Onda 5, v0.5.0).
+"""Dedicated Numba backend for 2D axially deformed geometry (Wave 5, v0.5.0).
 
-Mantém os kernels 1D em `backends/numba_cpu.py` 100% intocados (garantindo regressão
-zero absoluta frente à v0.4.0). Quando `geom.has_axial_deformation` é `True`,
-`NumbaCPUBackend` despacha para `solve_steady_state_deformed` e
-`solve_transient_step_deformed`, onde `area_2d(n_z, n_ch)`, `dh_2d(n_z, n_ch)`,
-`wetted_perim_2d(n_z, n_ch)`, `heated_perim_2d(n_z, n_ch)` e
-`gap_width_2d(n_z, n_gap)` variam axialmente por volume de controle.
+Keeps the 1D kernels in `backends/numba_cpu.py` 100% untouched (guaranteeing strict zero
+regression relative to v0.4.0). When `geom.has_axial_deformation` is `True`,
+`NumbaCPUBackend` dispatches to `solve_steady_state_deformed` and
+`solve_transient_step_deformed`, where `area_2d(n_z, n_ch)`, `dh_2d(n_z, n_ch)`,
+`wetted_perim_2d(n_z, n_ch)`, `heated_perim_2d(n_z, n_ch)`, and
+`gap_width_2d(n_z, n_gap)` vary axially per control volume.
 
-Formulações SI (Seção 12.2 de `docs/PHYSICS_SPEC.md`):
-  - Fluxo de momento de entrada usa `A_in = A_{n-1,i}` (telescópico).
-  - Força de pressão usa `A_bar = 0.5 * (A_in + A_{n,i})` (Bernoulli de 2ª ordem).
-  - Volume de acumulação transiente usa `V_{n,i} = A_{n,i} * dz_n`.
+SI formulations (Section 12.2 of `docs/PHYSICS_SPEC.md`):
+  - Inlet momentum flux uses `A_in = A_{n-1,i}` (telescopic).
+  - Pressure force uses `A_bar = 0.5 * (A_in + A_{n,i})` (2nd-order Bernoulli).
+  - Transient accumulation volume uses `V_{n,i} = A_{n,i} * dz_n`.
 """
 
 from __future__ import annotations
@@ -24,7 +24,12 @@ from typing import Any
 import numpy as np
 from numba import njit
 
-from pysubchannel.backends.base import SimulationCancelledError, SolverConfig
+from pysubchannel.backends.base import (
+    SimulationCancelledError,
+    SolverConfig,
+    resolve_dynamic_grid_kernels,
+    resolve_solver_closures,
+)
 from pysubchannel.backends.linear_solvers import (
     build_coarse_topology,
     solve_pressure_correction_2level,
@@ -33,22 +38,15 @@ from pysubchannel.backends.linear_solvers import (
     solve_pressure_correction_pcg_ssor_transient_kernel,
     solve_pressure_correction_pyamg,
 )
-from pysubchannel.closures.spacer_grids import (
-    chun_oh_grid_k_excess,
-    rehme_grid_k,
-    w3_spacer_factor_tong,
-)
-from pysubchannel.closures.two_phase import (
-    beus_two_phase_mixing_multiplier,
-    bowring_levy_quality,
-    chf_epri_si,
-    chf_westinghouse_w3_si,
-    lahey_moody_emvd_enthalpy_offset,
-    phi2_muller_steinhagen_heck,
-    saha_zuber_levy_quality,
-    void_fraction_chexal_lellouche,
-    void_fraction_drift_flux,
-    void_fraction_hem,
+from pysubchannel.closures.chf._base import CHFKernel
+from pysubchannel.closures.chf.w3 import w3_spacer_factor_tong
+from pysubchannel.closures.friction._base import FrictionKernel
+from pysubchannel.closures.mixing._base import TwoPhaseMixingKernel, VoidDriftKernel
+from pysubchannel.closures.spacer_grids._base import SpacerGridLossKernel
+from pysubchannel.closures.two_phase._base import (
+    SubcooledBoilingKernel,
+    TwoPhaseFrictionKernel,
+    VoidFractionKernel,
 )
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.properties import interp_1d
@@ -57,10 +55,43 @@ from pysubchannel.core.state import FluidTable2D, SubchannelState
 
 
 @njit(cache=True)
-def _darcy_friction_2d(re: float) -> float:
-    if re < 2300.0:
-        return 64.0 / max(re, 1.0)
-    return 0.184 * (re ** -0.2)
+def _accumulate_dynamic_grid_k_2d_kernel(
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    mass_flow: np.ndarray,
+    viscosity: np.ndarray,
+    friction_fn: FrictionKernel,
+    grid_params: np.ndarray,
+    grid_kernel: SpacerGridLossKernel,
+    k_grid_eff: np.ndarray,
+) -> None:
+    """Add Re-dependent spacer-grid excess loss Delta K(Re) into `k_grid_eff` for 2D deformed meshes."""
+    n_z, n_ch = k_grid_eff.shape
+    for n in range(n_z):
+        for i in range(n_ch):
+            cell_frac = grid_params[n, i, 0]
+            if cell_frac <= 0.0:
+                continue
+            m_mid = 0.5 * (mass_flow[n, i] + mass_flow[n + 1, i])
+            mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
+            dhi = dh_2d[n, i]
+            re = abs(m_mid) * dhi / max(area_2d[n, i] * mu_mid, 1e-12)
+            f_darcy = friction_fn(re)
+            k_grid_eff[n, i] += grid_kernel(
+                re,
+                f_darcy,
+                dhi,
+                cell_frac,
+                grid_params[n, i, 1],
+                grid_params[n, i, 2],
+                grid_params[n, i, 3],
+                grid_params[n, i, 4],
+                grid_params[n, i, 5],
+                grid_params[n, i, 6],
+                grid_params[n, i, 7],
+                grid_params[n, i, 8],
+                grid_params[n, i, 9],
+            )
 
 
 @njit(cache=True)
@@ -124,8 +155,9 @@ def _update_two_phase_properties_2d_kernel(
     h_min: float,
     dh_tab: float,
     gravity: float,
-    void_mode: int,
-    subcool_mode: int,
+    void_fn: VoidFractionKernel,
+    subcool_fn: SubcooledBoilingKernel,
+    phi2_fn: TwoPhaseFrictionKernel,
 ) -> None:
     n_planes, n_ch = pressure.shape
     n_z = n_planes - 1
@@ -161,27 +193,15 @@ def _update_two_phase_properties_2d_kernel(
             dh_i = dh_2d[cell_idx, i]
             g_flux = abs(mass_flow[n, i]) / a_i
 
-            if subcool_mode == 2:
-                x_true = bowring_levy_quality(
-                    x_eq, q_flux, g_flux, p, dh_i, rho_f, cp_l, mu_f, k_l, h_fg
-                )
-            elif subcool_mode == 1:
-                x_true = saha_zuber_levy_quality(
-                    x_eq, q_flux, g_flux, dh_i, cp_l, k_l, h_fg
-                )
-            else:
-                x_true = min(1.0, max(0.0, x_eq))
+            x_true = subcool_fn(
+                x_eq, q_flux, g_flux, p, dh_i, rho_f, cp_l, mu_f, k_l, h_fg
+            )
             quality_flow[n, i] = x_true
 
             if x_true > 0.0:
-                if void_mode == 2:
-                    alpha = void_fraction_chexal_lellouche(
-                        x_true, g_flux, p, dh_i, rho_f, rho_g, mu_f, mu_g, sigma, gravity
-                    )
-                elif void_mode == 1:
-                    alpha = void_fraction_drift_flux(x_true, g_flux, rho_f, rho_g, sigma, gravity)
-                else:
-                    alpha = void_fraction_hem(x_true, rho_f, rho_g)
+                alpha = void_fn(
+                    x_true, g_flux, p, dh_i, rho_f, rho_g, mu_f, mu_g, sigma, gravity
+                )
 
                 rho_liq_eff = rho_f if x_eq >= 0.0 else rho_l
                 density[n, i] = (1.0 - alpha) * rho_liq_eff + alpha * rho_g
@@ -215,7 +235,7 @@ def _update_two_phase_properties_2d_kernel(
                 mu_f = interp_1d(mu_f_tab, p_mid, p_min, dp)
                 mu_g = interp_1d(mu_g_tab, p_mid, p_min, dp)
 
-                phi2_wall[n, i] = phi2_muller_steinhagen_heck(
+                phi2_wall[n, i] = phi2_fn(
                     x_mid, g_mid, dh_2d[n, i], rho_f, rho_g, mu_f, mu_g
                 )
                 phi2_grid[n, i] = 1.0 + x_mid * (rho_f / rho_g - 1.0)
@@ -240,6 +260,7 @@ def _update_two_phase_mixing_2d_kernel(
     dp: float,
     gravity: float,
     theta_m: float,
+    tp_mix_fn: TwoPhaseMixingKernel,
     theta_mix_gap: np.ndarray,
 ) -> None:
     n_z = theta_mix_gap.shape[0]
@@ -271,7 +292,7 @@ def _update_two_phase_mixing_2d_kernel(
                 rho_f = interp_1d(rho_f_tab, p_gap, p_min, dp)
                 rho_g = interp_1d(rho_g_tab, p_gap, p_min, dp)
                 mu_f = interp_1d(mu_f_tab, p_gap, p_min, dp)
-                theta_mix_gap[n, g] = beus_two_phase_mixing_multiplier(
+                theta_mix_gap[n, g] = tp_mix_fn(
                     x_gap, g_gap, dh_gap, rho_f, rho_g, mu_f, gravity, theta_m
                 )
 
@@ -293,6 +314,7 @@ def _update_void_drift_2d_kernel(
     dp: float,
     k_m: float,
     relax: float,
+    vd_fn: VoidDriftKernel,
     dh_eq_vd_gap: np.ndarray,
 ) -> None:
     n_z = dh_eq_vd_gap.shape[0]
@@ -321,7 +343,7 @@ def _update_void_drift_2d_kernel(
                 rho_f = interp_1d(rho_f_tab, p_gap, p_min, dp)
                 rho_g = interp_1d(rho_g_tab, p_gap, p_min, dp)
                 h_fg = max(h_g - h_f, 1.0)
-                dh_new = lahey_moody_emvd_enthalpy_offset(
+                dh_new = vd_fn(
                     alpha_i, alpha_j, g_i, g_j, h_i, h_j, rho_f, rho_g, h_fg, k_m
                 )
             dh_eq_vd_gap[n, g] = (1.0 - relax) * dh_eq_vd_gap[n, g] + relax * dh_new
@@ -346,7 +368,7 @@ def _compute_dnbr_2d_kernel(
     h_g_tab: np.ndarray,
     p_min: float,
     dp: float,
-    use_epri: bool,
+    chf_fn: CHFKernel,
     epri_cold_wall: bool,
     epri_grid_factor: bool,
     chf_out: np.ndarray,
@@ -370,6 +392,8 @@ def _compute_dnbr_2d_kernel(
             g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area_2d[n, i]
             x_mid = 0.5 * (quality_eq[n, i] + quality_eq[n + 1, i])
             h_f = interp_1d(h_f_tab, p_mid, p_min, dp)
+            h_g = interp_1d(h_g_tab, p_mid, p_min, dp)
+            x_in = (h_in - h_f) / max(h_g - h_f, 1.0)
 
             if k_grid[n, i] > 0.0:
                 k_upstream = k_grid[n, i]
@@ -383,27 +407,23 @@ def _compute_dnbr_2d_kernel(
             else:
                 y_axial = 1.0
 
-            f_ovr = f_chf_grid_override[n, i]
-            if use_epri:
-                h_g = interp_1d(h_g_tab, p_mid, p_min, dp)
-                x_in = (h_in - h_f) / max(h_g - h_f, 1.0)
-                k_fg = k_upstream if epri_grid_factor else 1.0
-                q_chf_base = chf_epri_si(
-                    p_mid, g_mid, x_mid, x_in, q_flux, is_cw, y_axial, k_fg
-                )
-                if f_ovr > 0.0:
-                    f_s = f_ovr
-                    q_chf = q_chf_base * f_ovr
-                else:
-                    f_g = min(max(1.3 - 0.3 * k_fg, 0.55), 1.30)
-                    f_s = 1.0 / f_g if epri_grid_factor else 1.0
-                    q_chf = q_chf_base
-                f_chf_grid_out[n, i] = f_s
-            else:
-                f_s = f_ovr if f_ovr > 0.0 else w3_spacer_factor_tong(g_mid, grid_tdc_eff[n, i])
-                f_chf_grid_out[n, i] = f_s
-                q_chf = chf_westinghouse_w3_si(p_mid, g_mid, x_mid, dh_2d[n, i], h_f, h_in) * f_s
-
+            q_chf, f_s = chf_fn(
+                p_mid,
+                g_mid,
+                x_mid,
+                x_in,
+                dh_2d[n, i],
+                h_f,
+                h_in,
+                q_flux,
+                is_cw,
+                y_axial,
+                k_upstream,
+                epri_grid_factor,
+                grid_tdc_eff[n, i],
+                f_chf_grid_override[n, i],
+            )
+            f_chf_grid_out[n, i] = f_s
             chf_out[n, i] = q_chf
             dnbr_out[n, i] = q_chf / q_flux if q_flux > 1.0 else 1.0e9
 
@@ -432,9 +452,7 @@ def _compute_hydraulic_diagnostics_2d_kernel(
     dz: np.ndarray,
     area_2d: np.ndarray,
     dh_2d: np.ndarray,
-    k_grid: np.ndarray,
-    grid_rehme_eps2: np.ndarray,
-    grid_chun_oh_params: np.ndarray,
+    k_grid_eff_in: np.ndarray,
     inlet_k_loss: np.ndarray,
     inlet_blocked: np.ndarray,
     outlet_k_loss: np.ndarray,
@@ -446,6 +464,7 @@ def _compute_hydraulic_diagnostics_2d_kernel(
     phi2_wall: np.ndarray,
     phi2_grid: np.ndarray,
     phi2_out: np.ndarray,
+    friction_fn: FrictionKernel,
     axial_velocity_out: np.ndarray,
     dp_total_out: np.ndarray,
     dp_local_out: np.ndarray,
@@ -456,7 +475,6 @@ def _compute_hydraulic_diagnostics_2d_kernel(
 ) -> None:
     n_z = dz.shape[0]
     n_ch = area_2d.shape[1]
-    has_chun_oh = grid_chun_oh_params.shape[0] > 0
 
     for i in range(n_ch):
         ai0 = area_2d[0, i]
@@ -483,24 +501,8 @@ def _compute_hydraulic_diagnostics_2d_kernel(
             rho_mid = 0.5 * (density[n, i] + density[n + 1, i])
             mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
             re = abs(m_mid) * dhi / max(ai * mu_mid, 1e-12)
-            f_darcy = _darcy_friction_2d(re)
-            k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
-            if has_chun_oh and grid_chun_oh_params[n, i, 0] > 0.0:
-                k_eff += chun_oh_grid_k_excess(
-                    re,
-                    f_darcy,
-                    dhi,
-                    grid_chun_oh_params[n, i, 0],
-                    grid_chun_oh_params[n, i, 1],
-                    grid_chun_oh_params[n, i, 2],
-                    grid_chun_oh_params[n, i, 3],
-                    grid_chun_oh_params[n, i, 4],
-                    grid_chun_oh_params[n, i, 5],
-                    grid_chun_oh_params[n, i, 6],
-                    grid_chun_oh_params[n, i, 7],
-                    grid_chun_oh_params[n, i, 8],
-                    grid_chun_oh_params[n, i, 9],
-                )
+            f_darcy = friction_fn(re)
+            k_eff = k_grid_eff_in[n, i]
 
             k_wall_loc = phi2_wall[n, i] * f_darcy * dzn / dhi
             k_grid_loc = phi2_grid[n, i] * k_eff
@@ -695,9 +697,7 @@ def _momentum_predictor_2d_kernel(
     dz: np.ndarray,
     area_2d: np.ndarray,
     dh_2d: np.ndarray,
-    k_grid: np.ndarray,
-    grid_rehme_eps2: np.ndarray,
-    grid_chun_oh_params: np.ndarray,
+    k_grid_eff: np.ndarray,
     beta_grid_add: np.ndarray,
     vane_force_coeff: np.ndarray,
     vane_swirl_divfree: np.ndarray,
@@ -721,6 +721,7 @@ def _momentum_predictor_2d_kernel(
     phi2_grid: np.ndarray,
     phi2_out: np.ndarray,
     theta_mix_gap: np.ndarray,
+    friction_fn: FrictionKernel,
     beta_mixing: float,
     k_lateral: float,
     f_turb_mom: float,
@@ -738,7 +739,6 @@ def _momentum_predictor_2d_kernel(
     n_z = dz.shape[0]
     n_ch = area_2d.shape[1]
     n_gap = gap_from.shape[0]
-    has_chun_oh = grid_chun_oh_params.shape[0] > 0
 
     d_ax = np.empty((n_z, n_ch), dtype=np.float64)
     d_lat = np.empty((n_z, n_gap), dtype=np.float64)
@@ -867,24 +867,8 @@ def _momentum_predictor_2d_kernel(
 
             m_mid = 0.5 * (m_in + m_old)
             re = abs(m_mid) * dhi / max(ai * mu_mid, 1e-12)
-            f_darcy = _darcy_friction_2d(re)
-            k_eff = k_grid[n, i] + rehme_grid_k(re, grid_rehme_eps2[n, i])
-            if has_chun_oh and grid_chun_oh_params[n, i, 0] > 0.0:
-                k_eff += chun_oh_grid_k_excess(
-                    re,
-                    f_darcy,
-                    dhi,
-                    grid_chun_oh_params[n, i, 0],
-                    grid_chun_oh_params[n, i, 1],
-                    grid_chun_oh_params[n, i, 2],
-                    grid_chun_oh_params[n, i, 3],
-                    grid_chun_oh_params[n, i, 4],
-                    grid_chun_oh_params[n, i, 5],
-                    grid_chun_oh_params[n, i, 6],
-                    grid_chun_oh_params[n, i, 7],
-                    grid_chun_oh_params[n, i, 8],
-                    grid_chun_oh_params[n, i, 9],
-                )
+            f_darcy = friction_fn(re)
+            k_eff = k_grid_eff[n, i]
 
             k_fric = (
                 0.5 * phi2_wall[n, i] * f_darcy * dzn / dhi
@@ -1191,51 +1175,31 @@ def _validate_blockage_topology_2d(
     return True, True
 
 
-def _resolve_flags(config: SolverConfig) -> tuple[int, int, bool, bool, bool, bool, bool]:
-    void_key = config.void_model.strip().lower()
-    if void_key == "chexal_lellouche":
-        void_mode = 2
-    elif void_key == "drift_flux":
-        void_mode = 1
-    elif void_key == "hem":
-        void_mode = 0
-    else:
-        raise ValueError(f"void_model inválido: '{config.void_model}'.")
-    subcool_key = config.subcooled_boiling_model.strip().lower()
-    if subcool_key not in ("bowring", "saha_zuber"):
-        raise ValueError(f"subcooled_boiling_model inválido: '{config.subcooled_boiling_model}'.")
-    subcool_mode = 0 if not config.subcooled_boiling else (2 if subcool_key == "bowring" else 1)
-    tp_mix_key = config.two_phase_mixing_model.strip().lower()
-    if tp_mix_key not in ("beus", "none"):
-        raise ValueError(f"two_phase_mixing_model inválido: '{config.two_phase_mixing_model}'.")
-    use_beus = tp_mix_key == "beus" and config.beus_theta_m > 1.0
-    vd_key = config.void_drift_model.strip().lower()
-    if vd_key not in ("none", "lahey_moody"):
-        raise ValueError(f"void_drift_model inválido: '{config.void_drift_model}'.")
-    use_vd = vd_key == "lahey_moody" and config.void_drift_km > 0.0
-    chf_key = config.chf_model.strip().lower()
-    if chf_key not in ("epri", "w3"):
-        raise ValueError(f"chf_model inválido: '{config.chf_model}'.")
-    use_epri = chf_key == "epri"
-    vane_mode = config.vane_crossflow_mode.strip().lower()
-    if vane_mode not in ("momentum", "thermal"):
-        raise ValueError(f"vane_crossflow_mode inválido: '{config.vane_crossflow_mode}'.")
-    return (
-        void_mode,
-        subcool_mode,
-        use_beus,
-        use_vd,
-        use_epri,
-        vane_mode == "momentum",
-        vane_mode == "thermal",
-    )
+def _compute_k_grid_eff_2d(
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    geom_k_grid: np.ndarray,
+    mass_flow: np.ndarray,
+    viscosity: np.ndarray,
+    friction_fn: FrictionKernel,
+    dyn_grids: tuple[tuple[Callable[..., float], Any], ...],
+    k_grid_buf: np.ndarray,
+) -> np.ndarray:
+    if not dyn_grids:
+        return geom_k_grid
+    k_grid_buf[:, :] = geom_k_grid
+    for grid_kernel, grid_params in dyn_grids:
+        _accumulate_dynamic_grid_k_2d_kernel(
+            area_2d, dh_2d, mass_flow, viscosity, friction_fn, grid_params, grid_kernel, k_grid_buf
+        )
+    return k_grid_buf
 
 
 def _choose_linear_solver(geom: SubchannelGeometry, area_2d: np.ndarray, config: SolverConfig) -> str:
     n_unknowns = geom.n_z * geom.n_ch
     lin_mode = config.linear_solver.strip().lower()
     if lin_mode not in ("auto", "direct", "pcg_ssor", "pcg_2level", "pcg_pyamg"):
-        raise ValueError(f"linear_solver inválido: '{config.linear_solver}'.")
+        raise ValueError(f"Invalid linear_solver: '{config.linear_solver}'.")
     if lin_mode != "auto":
         return lin_mode
     area_ratio = float(np.max(area_2d) / max(float(np.min(area_2d)), 1e-18))
@@ -1255,7 +1219,7 @@ def solve_steady_state_deformed(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, float]:
-    """Resolve estado estacionário SIMPLE para geometria axialmente deformada 2D."""
+    """Solve steady-state SIMPLE for 2D axially deformed geometry."""
     t_solve_start = time.perf_counter()
     n_z = geom.n_z
     n_ch = geom.n_ch
@@ -1263,7 +1227,7 @@ def solve_steady_state_deformed(
 
     inlet_mode = config.inlet_bc_mode.strip().lower()
     if inlet_mode not in ("mass_flow", "uniform_pressure"):
-        raise ValueError(f"inlet_bc_mode inválido: '{config.inlet_bc_mode}'.")
+        raise ValueError(f"Invalid inlet_bc_mode: '{config.inlet_bc_mode}'.")
 
     area_2d = geom.effective_area_2d()
     wetted_2d = geom.effective_wetted_perim_2d()
@@ -1282,17 +1246,17 @@ def solve_steady_state_deformed(
             geom.outlet_blocked,
         )
         if not in_ok:
-            raise ValueError("Bloqueio total inválido: componente sem entrada aberta.")
+            raise ValueError("Invalid total blockage: connected component has no open inlet.")
         if not out_ok:
-            raise ValueError("Bloqueio total inválido: componente sem saída aberta.")
+            raise ValueError("Invalid total blockage: connected component has no open outlet.")
 
     m_tot_target = float(np.sum(state.mass_flow[0, :]))
     if m_tot_target <= 0.0:
-        raise ValueError("Vazão mássica total de entrada deve ser estritamente positiva.")
+        raise ValueError("Total inlet mass flow rate must be strictly positive.")
     open_inlet_mask = geom.inlet_blocked == 0
     n_open_inlet = int(np.sum(open_inlet_mask))
     if n_open_inlet == 0:
-        raise ValueError("Todos os subcanais estão bloqueados na entrada.")
+        raise ValueError("All subchannels are blocked at the inlet.")
     if np.any(geom.inlet_blocked != 0):
         state.mass_flow[0, ~open_inlet_mask] = 0.0
         open_sum = float(np.sum(state.mass_flow[0, open_inlet_mask]))
@@ -1317,15 +1281,12 @@ def solve_steady_state_deformed(
         if np.all(state.enthalpy[n, :] == 0.0):
             state.enthalpy[n, :] = state.enthalpy[0, :]
 
-    (
-        void_mode,
-        subcool_mode,
-        use_beus_mixing,
-        use_void_drift,
-        use_epri,
-        use_vane_momentum,
-        use_vane_thermal,
-    ) = _resolve_flags(config)
+    closures = resolve_solver_closures(config)
+    dyn_grids = resolve_dynamic_grid_kernels(geom)
+    use_tp_mixing = closures.use_tp_mixing
+    use_void_drift = closures.use_void_drift
+    use_vane_momentum = closures.use_vane_momentum
+    use_vane_thermal = closures.use_vane_thermal
     eff_solver = _choose_linear_solver(geom, area_2d, config)
     coarse_topo = (
         build_coarse_topology(
@@ -1337,6 +1298,7 @@ def solve_steady_state_deformed(
     amg_cache: dict[str, Any] = {}
 
     viscosity = np.empty((n_z + 1, n_ch), dtype=np.float64)
+    k_grid_eff_buf = np.empty((n_z, n_ch), dtype=np.float64)
     phi2_wall = np.ones((n_z, n_ch), dtype=np.float64)
     phi2_grid = np.ones((n_z, n_ch), dtype=np.float64)
     phi2_out = np.ones(n_ch, dtype=np.float64)
@@ -1366,7 +1328,7 @@ def solve_steady_state_deformed(
     for it in range(1, config.max_outer_iter + 1):
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError(
-                f"Simulação interrompida pelo usuário na iteração SIMPLE {it - 1}."
+                f"Simulation interrupted by the user at SIMPLE iteration {it - 1}."
             )
         n_iter = it
 
@@ -1381,14 +1343,15 @@ def solve_steady_state_deformed(
                 fluid.t_sat, fluid.h_f, fluid.h_g, fluid.rho_f, fluid.rho_g,
                 fluid.mu_f, fluid.mu_g, fluid.sigma,
                 fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
-                config.gravity, void_mode, subcool_mode,
+                config.gravity, closures.void_fn, closures.subcool_fn, closures.phi2_fn,
             )
-            if use_beus_mixing and geom.n_gap > 0:
+            if use_tp_mixing and geom.n_gap > 0:
                 _update_two_phase_mixing_2d_kernel(
                     area_2d, dh_2d, geom.gap_from, geom.gap_to,
                     state.pressure, state.mass_flow, state.quality_flow,
                     fluid.rho_f, fluid.rho_g, fluid.mu_f,
-                    fluid.p_min, fluid.dp, config.gravity, config.beus_theta_m, theta_mix_gap,
+                    fluid.p_min, fluid.dp, config.gravity, config.beus_theta_m,
+                    closures.tp_mix_fn, theta_mix_gap,
                 )
             if use_void_drift and geom.n_gap > 0:
                 _update_void_drift_2d_kernel(
@@ -1396,7 +1359,7 @@ def solve_steady_state_deformed(
                     state.pressure, state.enthalpy, state.mass_flow, state.void_fraction,
                     fluid.h_f, fluid.h_g, fluid.rho_f, fluid.rho_g,
                     fluid.p_min, fluid.dp, config.void_drift_km, 1.0 if it == 1 else 0.4,
-                    dh_eq_vd_gap,
+                    closures.vd_fn, dh_eq_vd_gap,
                 )
         else:
             _update_properties_2d_kernel(
@@ -1404,14 +1367,19 @@ def solve_steady_state_deformed(
                 fluid.rho, fluid.temp, fluid.mu, fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
             )
 
+        k_grid_eff = _compute_k_grid_eff_2d(
+            area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
+            closures.friction_fn, dyn_grids, k_grid_eff_buf,
+        )
         d_ax, d_lat, res_m = _momentum_predictor_2d_kernel(
-            geom.dz, area_2d, dh_2d, geom.k_grid, geom.grid_rehme_eps2, geom.grid_chun_oh_params,
+            geom.dz, area_2d, dh_2d, k_grid_eff,
             geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
             geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_length,
             geom.gap_k_mult, geom.gap_beta_mult, geom.outlet_k_loss, geom.outlet_blocked,
             geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
             state.pressure, state.mass_flow, state.cross_flow, state.density, viscosity,
             phi2_wall, phi2_grid, phi2_out, theta_mix_gap,
+            closures.friction_fn,
             config.beta_mixing, config.k_lateral, config.f_turb_momentum, config.gravity,
             config.relax_axial_flow, config.relax_crossflow,
             use_vane_momentum, has_divfree_swirl, g_bulk_ref,
@@ -1567,14 +1535,14 @@ def solve_steady_state_deformed(
             fluid.t_sat, fluid.h_f, fluid.h_g, fluid.rho_f, fluid.rho_g,
             fluid.mu_f, fluid.mu_g, fluid.sigma,
             fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
-            config.gravity, void_mode, subcool_mode,
+            config.gravity, closures.void_fn, closures.subcool_fn, closures.phi2_fn,
         )
         _compute_dnbr_2d_kernel(
             geom.dz, area_2d, dh_2d, wetted_2d, heated_2d, geom.k_grid,
             state.pressure, state.enthalpy, state.mass_flow, state.quality_eq, state.linear_power,
             geom.grid_tdc_eff, geom.f_chf_grid_override,
             fluid.h_f, fluid.h_g, fluid.p_min, fluid.dp,
-            use_epri, config.epri_cold_wall, config.epri_grid_factor,
+            closures.chf_fn, config.epri_cold_wall, config.epri_grid_factor,
             state.chf, state.dnbr, state.f_chf_grid,
         )
     else:
@@ -1586,11 +1554,15 @@ def solve_steady_state_deformed(
             area_2d, state.mass_flow, geom.grid_tdc_eff, geom.f_chf_grid_override, state.f_chf_grid
         )
 
+    k_grid_eff = _compute_k_grid_eff_2d(
+        area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
+        closures.friction_fn, dyn_grids, k_grid_eff_buf,
+    )
     _compute_hydraulic_diagnostics_2d_kernel(
-        geom.dz, area_2d, dh_2d, geom.k_grid, geom.grid_rehme_eps2, geom.grid_chun_oh_params,
+        geom.dz, area_2d, dh_2d, k_grid_eff,
         geom.inlet_k_loss, geom.inlet_blocked, geom.outlet_k_loss, geom.outlet_blocked,
         state.pressure, state.mass_flow, state.density, viscosity,
-        phi2_wall, phi2_grid, phi2_out,
+        phi2_wall, phi2_grid, phi2_out, closures.friction_fn,
         state.axial_velocity, state.pressure_drop_total, state.pressure_drop_local,
         state.pressure_drop_friction, state.loss_coeff_local, state.loss_coeff_cum, state.k_grid_eff,
     )
@@ -1634,9 +1606,9 @@ def solve_transient_step_deformed(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, float]:
-    """Resolve um passo transiente Backward Euler para geometria axialmente deformada 2D."""
+    """Solve one Backward Euler transient step for 2D axially deformed geometry."""
     if dt <= 0.0 or not np.isfinite(dt):
-        raise ValueError(f"dt deve ser finito e > 0 s, recebido {dt}.")
+        raise ValueError(f"dt must be finite and > 0 s, got {dt}.")
     t_solve_start = time.perf_counter()
     inv_dt = 1.0 / float(dt)
     n_z = geom.n_z
@@ -1645,7 +1617,7 @@ def solve_transient_step_deformed(
 
     inlet_mode = config.inlet_bc_mode.strip().lower()
     if inlet_mode not in ("mass_flow", "uniform_pressure"):
-        raise ValueError(f"inlet_bc_mode inválido: '{config.inlet_bc_mode}'.")
+        raise ValueError(f"Invalid inlet_bc_mode: '{config.inlet_bc_mode}'.")
 
     area_2d = geom.effective_area_2d()
     wetted_2d = geom.effective_wetted_perim_2d()
@@ -1656,11 +1628,11 @@ def solve_transient_step_deformed(
 
     m_tot_target = float(np.sum(state.mass_flow[0, :]))
     if m_tot_target <= 0.0:
-        raise ValueError("Vazão mássica total de entrada deve ser estritamente positiva.")
+        raise ValueError("Total inlet mass flow rate must be strictly positive.")
     open_inlet_mask = geom.inlet_blocked == 0
     n_open_inlet = int(np.sum(open_inlet_mask))
     if n_open_inlet == 0:
-        raise ValueError("Todos os subcanais estão bloqueados na entrada.")
+        raise ValueError("All subchannels are blocked at the inlet.")
     if np.any(geom.inlet_blocked != 0):
         state.mass_flow[0, ~open_inlet_mask] = 0.0
         open_sum = float(np.sum(state.mass_flow[0, open_inlet_mask]))
@@ -1677,15 +1649,12 @@ def solve_transient_step_deformed(
 
     p_out = state.pressure[-1, :].copy()
     p_scale = max(float(np.mean(p_out)), 1.0)
-    (
-        void_mode,
-        subcool_mode,
-        use_beus_mixing,
-        use_void_drift,
-        use_epri,
-        use_vane_momentum,
-        use_vane_thermal,
-    ) = _resolve_flags(config)
+    closures = resolve_solver_closures(config)
+    dyn_grids = resolve_dynamic_grid_kernels(geom)
+    use_tp_mixing = closures.use_tp_mixing
+    use_void_drift = closures.use_void_drift
+    use_vane_momentum = closures.use_vane_momentum
+    use_vane_thermal = closures.use_vane_thermal
     eff_solver = _choose_linear_solver(geom, area_2d, config)
     coarse_topo = (
         build_coarse_topology(
@@ -1697,6 +1666,7 @@ def solve_transient_step_deformed(
     amg_cache: dict[str, Any] = {}
 
     viscosity = np.empty((n_z + 1, n_ch), dtype=np.float64)
+    k_grid_eff_buf = np.empty((n_z, n_ch), dtype=np.float64)
     phi2_wall = np.ones((n_z, n_ch), dtype=np.float64)
     phi2_grid = np.ones((n_z, n_ch), dtype=np.float64)
     phi2_out = np.ones(n_ch, dtype=np.float64)
@@ -1745,7 +1715,7 @@ def solve_transient_step_deformed(
     for it in range(1, max_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError(
-                f"Simulação transiente interrompida na iteração {it - 1}."
+                f"Transient simulation interrupted at iteration {it - 1}."
             )
         n_iter = it
         rho_prev[:, :] = state.density
@@ -1761,16 +1731,17 @@ def solve_transient_step_deformed(
                 fluid.t_sat, fluid.h_f, fluid.h_g, fluid.rho_f, fluid.rho_g,
                 fluid.mu_f, fluid.mu_g, fluid.sigma,
                 fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
-                config.gravity, void_mode, subcool_mode,
+                config.gravity, closures.void_fn, closures.subcool_fn, closures.phi2_fn,
             )
             if rho_relax < 1.0:
                 state.density[:, :] = (1.0 - rho_relax) * rho_prev + rho_relax * state.density
-            if use_beus_mixing and geom.n_gap > 0:
+            if use_tp_mixing and geom.n_gap > 0:
                 _update_two_phase_mixing_2d_kernel(
                     area_2d, dh_2d, geom.gap_from, geom.gap_to,
                     state.pressure, state.mass_flow, state.quality_flow,
                     fluid.rho_f, fluid.rho_g, fluid.mu_f,
-                    fluid.p_min, fluid.dp, config.gravity, config.beus_theta_m, theta_mix_gap,
+                    fluid.p_min, fluid.dp, config.gravity, config.beus_theta_m,
+                    closures.tp_mix_fn, theta_mix_gap,
                 )
             if use_void_drift and geom.n_gap > 0:
                 _update_void_drift_2d_kernel(
@@ -1778,7 +1749,7 @@ def solve_transient_step_deformed(
                     state.pressure, state.enthalpy, state.mass_flow, state.void_fraction,
                     fluid.h_f, fluid.h_g, fluid.rho_f, fluid.rho_g,
                     fluid.p_min, fluid.dp, config.void_drift_km, 0.5 if it == 1 else 0.35,
-                    dh_eq_vd_gap,
+                    closures.vd_fn, dh_eq_vd_gap,
                 )
         else:
             _update_properties_2d_kernel(
@@ -1809,14 +1780,19 @@ def solve_transient_step_deformed(
         use_comp = bool(config.transient_compressibility_stab and not disable_comp)
         pcg_tol = 1.0e-12 if (in_polish_tol or disable_comp) else 1.0e-7
 
+        k_grid_eff = _compute_k_grid_eff_2d(
+            area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
+            closures.friction_fn, dyn_grids, k_grid_eff_buf,
+        )
         d_ax, d_lat, res_m = _momentum_predictor_2d_kernel(
-            geom.dz, area_2d, dh_2d, geom.k_grid, geom.grid_rehme_eps2, geom.grid_chun_oh_params,
+            geom.dz, area_2d, dh_2d, k_grid_eff,
             geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
             geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_length,
             geom.gap_k_mult, geom.gap_beta_mult, geom.outlet_k_loss, geom.outlet_blocked,
             geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
             state.pressure, state.mass_flow, state.cross_flow, state.density, viscosity,
             phi2_wall, phi2_grid, phi2_out, theta_mix_gap,
+            closures.friction_fn,
             config.beta_mixing, config.k_lateral, config.f_turb_momentum, config.gravity,
             config.relax_axial_flow, config.relax_crossflow,
             use_vane_momentum, has_divfree_swirl, g_bulk_ref,
@@ -2065,10 +2041,10 @@ def solve_transient_step_deformed(
     if converged and (has_rev or has_sup):
         if has_rev:
             raise ValueError(
-                f"Reversão de fluxo axial detectada (min m_dot = {min_m:.4e} kg/s)."
+                f"Axial flow reversal detected (min m_dot = {min_m:.4e} kg/s)."
             )
         raise ValueError(
-            f"Vapor superaquecido detectado (h - h_g máx = {max_dh_sup:.2f} J/kg)."
+            f"Superheated vapor detected (max h - h_g = {max_dh_sup:.2f} J/kg)."
         )
 
     if config.two_phase:
@@ -2077,7 +2053,7 @@ def solve_transient_step_deformed(
             state.pressure, state.enthalpy, state.mass_flow, state.quality_eq, state.linear_power,
             geom.grid_tdc_eff, geom.f_chf_grid_override,
             fluid.h_f, fluid.h_g, fluid.p_min, fluid.dp,
-            use_epri, config.epri_cold_wall, config.epri_grid_factor,
+            closures.chf_fn, config.epri_cold_wall, config.epri_grid_factor,
             state.chf, state.dnbr, state.f_chf_grid,
         )
     else:
@@ -2085,11 +2061,15 @@ def solve_transient_step_deformed(
             area_2d, state.mass_flow, geom.grid_tdc_eff, geom.f_chf_grid_override, state.f_chf_grid
         )
 
+    k_grid_eff = _compute_k_grid_eff_2d(
+        area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
+        closures.friction_fn, dyn_grids, k_grid_eff_buf,
+    )
     _compute_hydraulic_diagnostics_2d_kernel(
-        geom.dz, area_2d, dh_2d, geom.k_grid, geom.grid_rehme_eps2, geom.grid_chun_oh_params,
+        geom.dz, area_2d, dh_2d, k_grid_eff,
         geom.inlet_k_loss, geom.inlet_blocked, geom.outlet_k_loss, geom.outlet_blocked,
         state.pressure, state.mass_flow, state.density, viscosity,
-        phi2_wall, phi2_grid, phi2_out,
+        phi2_wall, phi2_grid, phi2_out, closures.friction_fn,
         state.axial_velocity, state.pressure_drop_total, state.pressure_drop_local,
         state.pressure_drop_friction, state.loss_coeff_local, state.loss_coeff_cum, state.k_grid_eff,
     )

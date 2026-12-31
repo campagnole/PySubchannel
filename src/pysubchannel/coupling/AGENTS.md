@@ -1,6 +1,7 @@
-# Diretrizes Locais — Acoplamento Multifísico (`src/pysubchannel/coupling/`)
+# Local Guidelines — Multiphysics Coupling (`src/pysubchannel/coupling/`)
 
-- **Contrato Único:** todos os adaptadores (OpenMC, preCICE/OpenFOAM/OFFBEAT, FMI/sistema) interagem exclusivamente através de `CouplableThermalHydraulics` (`coupling/base.py`) / `SubchannelSession` (`session.py`). Nunca modifique kernels em `backends/` ou `core/` para acomodar especificidades de um código externo.
-- **Isolamento de Licença MIT:** códigos GPL (OpenFOAM, OFFBEAT) só podem ser acoplados *out-of-process* via **preCICE** ou protocolo IPC explícito.
-- **Dependências Opcionais:** imports de `openmc`, `pyprecice`, `fmpy` etc. devem ser *lazy* ou protegidos com mensagem clara de instalação (`pip install -e ".[coupling]"`), permitindo que toda a suíte de testes rode na CI usando mocks determinísticos.
-- **Unidades e Conservação na Borda:** converta unidades externas (ex.: `eV`, `cm`, `bar`, `°C`) para SI exclusivamente na fronteira do adaptador. Todo mapeamento espacial de potência (`MeshMapper`) deve ser testado com erro de conservação `< 1e-12`.
+- **Modular Per-Code Layout:** keep code-agnostic utilities in `coupling/common/` (`mesh_mapper.py`, `relaxation.py`, `uncertainty.py`, `orchestrator.py`) and group each external code in its own subpackage (`openmc/`, `serpent/`, `precice/`, `fmi/`, or a new `<code_name>/` copied from `_template/`) registered via `@register_coupling_adapter(...)` in `coupling/registry.py`.
+- **Single Contract:** all adapters interact exclusively through `CouplableThermalHydraulics` (`coupling/base.py`) / `SubchannelSession` (`session.py`). Never modify kernels in `backends/` or `core/` to accommodate specifics of an external code.
+- **MIT License Isolation:** GPL codes (OpenFOAM, OFFBEAT) may only be coupled *out-of-process* via **preCICE** or an explicit IPC protocol.
+- **Optional Dependencies:** imports of `openmc`, `pyprecice`, `precice`, `fmpy`, `pythonfmu`, `h5py`, etc. must be *lazy* (inside functions/methods, verified recursively by `tests/test_architecture.py`) with a clear installation message (`pip install -e ".[coupling]"`), allowing the entire test suite to run in CI using deterministic mocks.
+- **Units and Conservation at the Boundary:** convert external units (e.g., `eV`, `cm`, `g/cm^3`, `bar`, `°C`) to SI exclusively at the adapter boundary. Every spatial power mapping (`common/mesh_mapper.py`) must guarantee a conservation error `< 1e-12`.

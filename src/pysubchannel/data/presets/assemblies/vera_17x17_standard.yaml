@@ -1,0 +1,98 @@
+preset_type: assembly
+name: vera_17x17_standard
+description: VERA 17x17 Westinghouse Standard PWR Fuel Assembly (264 fuel rods, 24 RCCA GT, 1 IT)
+n_rods: 17
+pitch_m: 0.0126
+rod_diameter_m: 0.0095
+active_height_m: 3.6576
+n_z: 24
+wall_distance_m: 0.0067
+assembly_width_m: 0.215
+boundary_condition: symmetry
+lower_nozzle:
+  k_loss: 1.8
+  blockage_ratio: 0.0
+  length_m: 0.125
+  geometry_type: westinghouse_lower_nozzle
+upper_nozzle:
+  k_loss: 1.4
+  blockage_ratio: 0.0
+  length_m: 0.125
+  geometry_type: westinghouse_upper_nozzle
+guide_tube_arrangement: custom
+guide_tube_diameter_m: 0.01204
+guide_tube_positions:
+  - [2, 5]
+  - [2, 8]
+  - [2, 11]
+  - [3, 3]
+  - [3, 13]
+  - [5, 2]
+  - [5, 5]
+  - [5, 8]
+  - [5, 11]
+  - [5, 14]
+  - [8, 2]
+  - [8, 5]
+  - [8, 8]
+  - [8, 11]
+  - [8, 14]
+  - [11, 2]
+  - [11, 5]
+  - [11, 8]
+  - [11, 11]
+  - [11, 14]
+  - [13, 3]
+  - [13, 13]
+  - [14, 5]
+  - [14, 8]
+  - [14, 11]
+control_rod_positions:
+  - [2, 5]
+  - [2, 8]
+  - [2, 11]
+  - [3, 3]
+  - [3, 13]
+  - [5, 2]
+  - [5, 5]
+  - [5, 8]
+  - [5, 11]
+  - [5, 14]
+  - [8, 2]
+  - [8, 5]
+  - [8, 11]
+  - [8, 14]
+  - [11, 2]
+  - [11, 5]
+  - [11, 8]
+  - [11, 11]
+  - [11, 14]
+  - [13, 3]
+  - [13, 13]
+  - [14, 5]
+  - [14, 8]
+  - [14, 11]
+spacer_grids:
+  preset: vera_17x17
+  loss_model: rehme
+  vane_pattern: checkerboard_swirl
+coolant:
+  coolant_type: light_water
+  source: auto
+  boron_ppm: 1300.0
+fuel_material: uo2_vera
+clad_material: zircaloy_4
+fuel:
+  enabled: true
+  preset: vera_17x17
+operating:
+  pressure_out: 15513200.0
+  t_inlet: 565.0
+  total_mass_flow: 86.0
+  total_power: 17670000.0
+  axial_profile: sine
+  radial_profile: uniform
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true

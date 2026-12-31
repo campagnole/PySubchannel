@@ -1,0 +1,56 @@
+preset_type: coupling
+name: openmc_pwr_pin_by_pin
+description: OpenMC 1:1 pin-by-pin PWR coupling with multi-material UO2 / UO2-Gd2O3 fuel zones
+engine: openmc
+cross_sections: null
+mapping_strategy: one_to_one
+fuel_materials:
+  - name: uo2_31
+    enrichment_wt: 3.1
+    density_g_cm3: 10.412
+    components:
+      - material: uo2_95td
+        fraction: 100.0
+        unit: wt_pct
+        enrichment_wt: 3.1
+  - name: uo2_gd_5wt
+    enrichment_wt: 2.6
+    density_g_cm3: 10.18
+    components:
+      - material: uo2_95td
+        fraction: 95.0
+        unit: wt_pct
+        enrichment_wt: 2.6
+      - material: gd2o3
+        fraction: 5.0
+        unit: wt_pct
+transport:
+  inactive_batches: 20
+  total_batches: 100
+  particles_per_batch: 10000
+  seed: 42
+  temperature_method: interpolation
+  temperature_range: [293.6, 2500.0]
+depletion:
+  enabled: false
+  chain_file: null
+  timesteps: [5.0, 5.0, 10.0]
+  timestep_units: MWd/kg
+  normalization_mode: fission-q
+  integrator: predictor
+  th_coupling: per_step
+  burnup_k_degradation: true
+relaxation_scheme: aitken
+relaxation_omega: 0.5
+max_iterations: 20
+tol_keff_pcm: 25.0
+tol_power: 0.005
+tol_t_fuel_k: 1.0
+tol_t_cool_k: 0.1
+openmc:
+  backend: auto
+  run_mode: coupled
+  docker_image: openmc/openmc:latest
+  run_immediately: false
+  doppler_formula: arnold_dannels
+  convergence_mode: hierarchical

@@ -1,1 +1,1 @@
-"""Benchmarks internacionais de verificação e validação (OECD/NEA PSBT)."""
+"""International verification and validation benchmarks (OECD/NEA PSBT)."""

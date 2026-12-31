@@ -1,14 +1,14 @@
 # ==============================================================================
-# PySubchannel v0.3.1 — Preset Oficial: Mini-Núcleo 3x3 Zooming (VERA Prob. 4)
-# Arquivo: src/pysubchannel/examples/core_minicore_3x3.yaml
+# PySubchannel v0.6.0 — Example: 3x3 Zooming Mini-Core (VERA Prob. 4)
+# File: examples/full_core/core_minicore_3x3_zooming.yaml
 # ==============================================================================
-# Mini-núcleo 3x3 elementos Westinghouse 17x17 com elemento central [1, 1]
-# resolvido pino-a-pino acoplado (2-way) aos 8 elementos vizinhos coarse.
+# 3x3 mini-core of Westinghouse 17x17 assemblies with central assembly [1, 1]
+# resolved pin-by-pin coupled (2-way) to the 8 coarse neighboring assemblies.
 
 case:
   is_example: true
   name: minicore_3x3_zooming
-  description: "Mini-núcleo 3x3 elementos 17x17 com elemento central [1,1] pino-a-pino"
+  description: "3x3 mini-core of 17x17 assemblies with central assembly [1,1] pin-by-pin"
   schema_version: 1
 
 geometry:
@@ -18,7 +18,7 @@ geometry:
     - "XXX"
     - "XXX"
     - "XXX"
-  assembly_pitch: 215.036 mm
+  assembly_pitch: 215.0 mm
   n_z: 12
   symmetry: full
   default_fidelity: lumped_1ch
@@ -26,7 +26,7 @@ geometry:
     - [1, 1]
   boundary_mode: shared
   assembly:
-    preset: westinghouse_17x17
+    preset: vera_17x17
     n_z: 12
   bypass:
     enabled: true
@@ -40,8 +40,8 @@ geometry:
       k_base: 1.4
 
 operating:
-  pressure_out: 15.5 MPa
-  t_inlet: 292.7 C
+  pressure_out: 15.513 MPa
+  t_inlet: 565.0 K
   total_power: 160 MW
   total_mass_flow: 810 kg/s
   is_full_core_power: true
@@ -55,12 +55,12 @@ fluid:
 
 fuel:
   enabled: true
-  fuel_material: uo2_95td
+  fuel_material: uo2_vera
   clad_material: zircaloy_4
-  r_fuel: 4.095 mm
+  r_fuel: 4.096 mm
   r_clad_inner: 4.180 mm
   r_clad_outer: 4.750 mm
-  h_gap: 10000 W/(m^2*K)
+  h_gap: 5678.3 W/(m^2*K)
   n_fuel_rings: 6
   n_clad_rings: 2
 

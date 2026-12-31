@@ -1,590 +1,859 @@
-# Especificação Física e Numérica — PySubchannel (Consolidada: Fase 1, Fase 2 Bifásico e Benchmark PSBT)
+# Physical and Numerical Specification — PySubchannel (Consolidated: Phase 1, Phase 2 Two-Phase, and PSBT Benchmark)
+> **Versão em Português:** [PHYSICS_SPEC_pt.md](PHYSICS_SPEC_pt.md)
 
-## 1. Convenções Gerais e Unidades
-- **Sistema de Unidades:** Estritamente SI em todos os módulos internos e interfaces de acoplamento (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`).
-- **Precisão Numérica:** Ponto flutuante `float64` para campos físicos; inteiros `int32`/`int8` para índices de malha e conectividade.
-- **Índices:**
-  - Subcanal: $i \in \{0, \dots, N_{ch}-1\}$
-  - Gap lateral: $g \in \{0, \dots, N_{gap}-1\}$, conectando $i = \text{from}[g]$ a $j = \text{to}[g]$, com convenção canônica $i < j$.
-  - Plano axial: $n \in \{0, \dots, N_z\}$ ($n=0$ entrada inferior, $n=N_z$ saída superior), definindo $N_z$ volumes axiais com altura $\Delta z_n = z_{n+1} - z_n$.
-  - Vareta combustível: $r \in \{0, \dots, N_{rod}-1\}$.
+## 1. General Conventions and Units
+- **Unit System:** Strictly SI in all internal modules and coupling interfaces (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`).
+- **Numerical Precision:** `float64` floating point for physical fields; `int32`/`int8` integers for mesh indices and connectivity.
+- **Indices:**
+  - Subchannel: $i \in \{0, \dots, N_{ch}-1\}$
+  - Lateral gap: $g \in \{0, \dots, N_{gap}-1\}$, connecting $i = \text{from}[g]$ to $j = \text{to}[g]$, with canonical convention $i < j$.
+  - Axial plane: $n \in \{0, \dots, N_z\}$ ($n=0$ bottom inlet, $n=N_z$ top outlet), defining $N_z$ axial volumes with height $\Delta z_n = z_{n+1} - z_n$.
+  - Fuel rod: $r \in \{0, \dots, N_{rod}-1\}$.
 
-## 2. Topologia e Convenção de Sinais nos Gaps
-Para cada gap $g$ entre $(i, j)$ com $i < j$:
-- O fluxo cruzado de diversão por unidade de comprimento axial, $w'_g$ [$\text{kg}/(\text{m}\cdot\text{s})$], é **positivo** quando o fluido escoa de $i \to j$.
-- O fator de incidência é:
-  $$S_{i,g} = \begin{cases} +1 & \text{se } i = \text{from}[g] \\ -1 & \text{se } i = \text{to}[g] \\ 0 & \text{caso contrário} \end{cases}$$
-- **Conservação topológica exata:** $\sum_{i=0}^{N_{ch}-1} S_{i,g} = 0$ para todo gap $g$.
-- **Elementos PWR Completos (16×16, 17×17) e Tubos Guias:** Cada posição $(r_y, r_x)$ da grade quadrada de passo $P$ pode abrigar uma vareta combustível de raio $r_{\text{rod}} = D_{\text{rod}}/2$ ou um tubo guia / instrumentação não aquecido de raio $r_{\text{gt}} = D_{\text{gt}}/2$. Para cada subcanal $i$ adjacente ao conjunto de pinos $\mathcal{P}(i)$:
-  $$A_i = \Delta x_i \Delta y_i - \sum_{p \in \mathcal{P}(i)} \frac{\pi}{4} r_p^2, \qquad P_{w,i} = P_{\text{wall},i} + \sum_{p \in \mathcal{P}(i)} \frac{\pi}{2} r_p, \qquad P_{h,i} = \sum_{\substack{p \in \mathcal{P}(i) \\ p \text{ combustível}}} \frac{\pi}{2} r_p$$
-  e a largura do gap $g$ entre dois pinos adjacentes $(p_1, p_2)$ é $s_g = P - r_{p_1} - r_{p_2}$ (ou $w_{\text{dist}} - r_p$ em gaps adjacentes à fronteira). Tubos guias possuem $q'_p = 0$.
-- **Condição de Contorno Lateral (`wall` vs. `symmetry`):**
-  - **Parede / Duto (`wall`):** representa seção de testes ou canal encaixotado; inclui o perímetro molhado da parede externa ($P_{\text{wall},i} > 0$) nos subcanais de borda e canto, reduzindo $D_{h,i}$ e a velocidade axial junto à fronteira.
-  - **Simetria (`symmetry`):** representa rede infinita ou fronteira reflexiva entre elementos de núcleo aberto (PWR *open-lattice*), com plano de simetria em $w_{\text{dist}} = P/2$ e tensão de cisalhamento nula na fronteira ($P_{\text{wall},i} = 0$). Para varetas idênticas e potência uniforme, $D_{h,\text{canto}} = D_{h,\text{borda}} = D_{h,\text{interno}}$ e a velocidade axial é idêntica em todos os subcanais ($u_{\text{borda}} = u_{\text{canto}} = u_{\text{interno}}$, $\max |w'_g| < 10^{-12}$).
-- **Distribuição Radial de Potência por Vareta (`uniform`, `cosine`, `custom`):** cada vareta $(r_y, r_x)$ recebe um fator radial $f_R^{\text{rod}}(r_y, r_x) \ge 0$ (zerado em tubos guias), podendo ser:
-  - `uniform`: constante igual a $1.0$ (com fator de pico opcional na vareta central);
-  - `cosine`: perfil cossenoidal 2D simétrico $f_R^{\text{rod}}(r_y, r_x) = C \cos(\gamma u_x)\cos(\gamma u_y)$ com $u_x = (r_x - c)/R_{\max}$, $u_y = (r_y - c)/R_{\max}$, $c = (N_{\text{rods}}-1)/2$, normalizado à média unitária nas varetas combustíveis com fator de pico radial configurável;
-  - `custom`: matriz explícita $(N_{\text{rods}}, N_{\text{rods}})$ definida por vareta.
+## 2. Topology and Gap Sign Convention
+For each gap $g$ between $(i, j)$ with $i < j$:
+- The diversion crossflow per unit axial length, $w'_g$ [$\text{kg}/(\text{m}\cdot\text{s})$], is **positive** when fluid flows from $i \to j$.
+- The incidence factor is:
+  $$S_{i,g} = \begin{cases} +1 & \text{if } i = \text{from}[g] \\ -1 & \text{if } i = \text{to}[g] \\ 0 & \text{otherwise} \end{cases}$$
+- **Exact topological conservation:** $\sum_{i=0}^{N_{ch}-1} S_{i,g} = 0$ for every gap $g$.
+- **Full PWR Assemblies (16×16, 17×17) and Guide Tubes:** Each position $(r_y, r_x)$ of the square lattice with pitch $P$ may house a fuel rod of radius $r_{\text{rod}} = D_{\text{rod}}/2$ or an unheated guide/instrumentation tube of radius $r_{\text{gt}} = D_{\text{gt}}/2$. For each subchannel $i$ adjacent to the set of pins $\mathcal{P}(i)$:
+  $$A_i = \Delta x_i \Delta y_i - \sum_{p \in \mathcal{P}(i)} \frac{\pi}{4} r_p^2, \qquad P_{w,i} = P_{\text{wall},i} + \sum_{p \in \mathcal{P}(i)} \frac{\pi}{2} r_p, \qquad P_{h,i} = \sum_{\substack{p \in \mathcal{P}(i) \\ p \text{ fuel}}} \frac{\pi}{2} r_p$$
+  and the width of gap $g$ between two adjacent pins $(p_1, p_2)$ is $s_g = P - r_{p_1} - r_{p_2}$ (or $w_{\text{dist}} - r_p$ in gaps adjacent to the boundary). Guide tubes have $q'_p = 0$.
+- **Lateral Boundary Condition (`wall` vs. `symmetry`):**
+  - **Wall / Shroud (`wall`):** represents a test section or shrouded bundle; includes the wetted perimeter of the outer wall ($P_{\text{wall},i} > 0$) in edge and corner subchannels, reducing $D_{h,i}$ and the axial velocity near the boundary.
+  - **Symmetry (`symmetry`):** represents an infinite lattice or reflective boundary between open-lattice PWR core assemblies, with a symmetry plane at $w_{\text{dist}} = P/2$ and zero shear stress at the boundary ($P_{\text{wall},i} = 0$). For identical rods and uniform power, $D_{h,\text{corner}} = D_{h,\text{edge}} = D_{h,\text{interior}}$ and the axial velocity is identical across all subchannels ($u_{\text{edge}} = u_{\text{corner}} = u_{\text{interior}}$, $\max |w'_g| < 10^{-12}$).
+- **Radial Rod Power Distribution (`uniform`, `cosine`, `custom`):** each rod $(r_y, r_x)$ receives a radial factor $f_R^{\text{rod}}(r_y, r_x) \ge 0$ (zero on guide tubes), which may be:
+  - `uniform`: constant equal to $1.0$ (with optional peaking factor on the central rod);
+  - `cosine`: symmetric 2D cosine profile $f_R^{\text{rod}}(r_y, r_x) = C \cos(\gamma u_x)\cos(\gamma u_y)$ with $u_x = (r_x - c)/R_{\max}$, $u_y = (r_y - c)/R_{\max}$, $c = (N_{\text{rods}}-1)/2$, normalized to unit mean over fuel rods with configurable radial peaking factor;
+  - `custom`: explicit $(N_{\text{rods}}, N_{\text{rods}})$ matrix defined per rod.
 
-## 3. Equações de Conservação (Regime Permanente, Esquema SIMPLE)
+## 3. Conservation Equations (Steady State, SIMPLE Scheme)
 
-### 3.1 Conservação de Massa
+### 3.1 Mass Conservation
 $$\dot{m}_{i, n+1} - \dot{m}_{i, n} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} = 0$$
 
-### 3.2 Conservação de Energia
+### 3.2 Energy Conservation
 $$\dot{m}_{i, n+1} h_{i, n+1} - \dot{m}_{i, n} h_{i, n} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} h^*_{g, n+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, q'^T_{g, n+1} = q'_{i, n} \Delta z_n$$
 
-onde $h^*_g$ é a entalpia *donor-cell* e a mistura turbulenta sem transferência líquida de massa é $q'^T_g = w'^T_g \big[(h_{\text{from}[g]} - h_{\text{to}[g]}) - \Delta h_{\text{eq},g}^{\text{VD}}\big]$, com $w'^T_g = \Theta_{\text{TP},g}\,(\gamma_{\beta,g}\beta_{\text{bare}} + \Delta\beta_{\text{grid},n,g})\,\bar{G}_g s_g$ ($\Theta_{\text{TP},g}$ via multiplicador de Beus na Seção 5.10, termo opcional de deriva de vazio EMVD $\Delta h_{\text{eq},g}^{\text{VD}}$ na Seção 5.11 e fator de escala multi-escala $\gamma_{\beta,g} = \text{gap\_beta\_mult}[g]$ da Seção 10.2, igual a $1.0$ no modo pino-a-pino).
+where $h^*_g$ is the *donor-cell* enthalpy and turbulent mixing with zero net mass transfer is $q'^T_g = w'^T_g \big[(h_{\text{from}[g]} - h_{\text{to}[g]}) - \Delta h_{\text{eq},g}^{\text{VD}}\big]$, with $w'^T_g = \Theta_{\text{TP},g}\,(\gamma_{\beta,g}\beta_{\text{bare}} + \Delta\beta_{\text{grid},n,g})\,\bar{G}_g s_g$ ($\Theta_{\text{TP},g}$ via the Beus multiplier in Section 5.10, optional EMVD void-drift term $\Delta h_{\text{eq},g}^{\text{VD}}$ in Section 5.11, and multi-scale scaling factor $\gamma_{\beta,g} = \text{gap\_beta\_mult}[g]$ from Section 10.2, equal to $1.0$ in pin-by-pin mode).
 
-### 3.3 Conservação de Momento Axial
+### 3.3 Axial Momentum Conservation
 $$(P_{i, n+1} - P_{i, n}) A_i + \left(\frac{\dot{m}_{i, n+1}^2}{\rho_{i, n+1} A_i} - \frac{\dot{m}_{i, n}^2}{\rho_{i, n} A_i}\right) + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, w'_{g, n+1} u^*_{g, n+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} \, f_T w'^T_{g, n+1} (u_{\text{from}[g]} - u_{\text{to}[g]}) = -\Delta z_n \left(\frac{\phi_{lo}^2 f_i}{2 D_{h,i}} + \frac{\phi_{grid}^2 K_{grid, i, n}}{2 \Delta z_n}\right) \frac{\dot{m}_i |\dot{m}_i|}{\rho_i A_i} - \rho_i g_0 A_i \Delta z_n$$
 
-No modo monofásico, $\phi_{lo}^2 = \phi_{grid}^2 = 1$.
+In single-phase mode, $\phi_{lo}^2 = \phi_{grid}^2 = 1$.
 
-### 3.4 Conservação de Momento Lateral (Gap $g$)
+### 3.4 Lateral Momentum Conservation (Gap $g$)
 $$\frac{(u^*_g w'_g)_{n+1} - (u^*_g w'_g)_n}{\Delta z_n} + \frac{K_{G,g}}{2 \rho^*_g s_g l_g} |w'_{g, n+1}| w'_{g, n+1} = \frac{s_g}{l_g} \left(P_{\text{from}[g], n+1} - P_{\text{to}[g], n+1}\right)$$
 
-onde $K_{G,g} = \gamma_{K,g}\,K_G$ ($\gamma_{K,g} = \text{gap\_k\_mult}[g]$, igual a $1.0$ em malhas pino-a-pino e escalado pelo número equivalente de fileiras de varetas em malhas *coarse*/multi-escala na Seção 10.2). O acoplamento pressão–velocidade é resolvido globalmente via esquema **SIMPLE** com matriz esparsa Simétrica Positiva Definida (SPD) de correção de pressão $P'$, assegurando conservação exata de massa a cada iteração. Nos planos de fronteira $z = 0$ e $z = H$, perdas localizadas de bocal inferior ($K_{\text{inlet},i}$), bocal superior / aranha ($K_{\text{outlet},i}$) e bloqueios locais parciais/totais seguem a Seção 10.3.
+where $K_{G,g} = \gamma_{K,g}\,K_G$ ($\gamma_{K,g} = \text{gap\_k\_mult}[g]$, equal to $1.0$ on pin-by-pin meshes and scaled by the equivalent number of rod rows on *coarse*/multi-scale meshes in Section 10.2). Pressure–velocity coupling is solved globally via the **SIMPLE** scheme with a Symmetric Positive Definite (SPD) sparse pressure-correction matrix $P'$, ensuring exact mass conservation at every iteration. At the boundary planes $z = 0$ and $z = H$, localized losses for the lower nozzle ($K_{\text{inlet},i}$), upper nozzle / spider ($K_{\text{outlet},i}$), and local partial/total blockages follow Section 10.3.
 
-## 4. Condução Radial 1D na Vareta Combustível e Banco de Dados de Materiais
+## 4. 1D Radial Conduction in the Fuel Rod and Material Database
 $$\frac{1}{r} \frac{d}{dr}\left(k(T) \, r \frac{dT}{dr}\right) + q'''(r, z_n) = 0$$
-Todas as propriedades termofísicas sólidas residem exclusivamente no banco de dados modular `src/pysubchannel/data/materials.yaml` (extensível por arquivos YAML do usuário), compilado no Anel 0A (`core/database.py`) em arrays SoA contíguos (`float64`/`int32`) para avaliação pura em `@njit(cache=True)` sem constantes fixas no código:
-- **Leis de condutividade térmica $k(T)$ suportadas pelo banco de dados:**
-  1. **Fink–Maxwell-Eucken (`fink_maxwell_eucken`):** para combustíveis óxidos ($\text{UO}_2$ 95% TD, 94% TD, 100% TD; MOX 95% TD), com $\tau = T_{\text{clip}} \times 10^{-3}$, porosidade $\phi$ e fator $\beta_\phi$:
+All solid thermophysical properties reside exclusively in the modular database `src/pysubchannel/data/materials.yaml` (extensible via user YAML files), compiled in Ring 0A (`core/database.py`) into contiguous SoA arrays (`float64`/`int32`) for pure `@njit(cache=True)` evaluation without hardcoded constants in source code:
+- **Thermal conductivity laws $k(T)$ supported by the database:**
+  1. **Fink–Maxwell-Eucken (`fink_maxwell_eucken`):** for oxide fuels ($\text{UO}_2$ 95% TD, 94% TD, 100% TD; MOX 95% TD), with $\tau = T_{\text{clip}} \times 10^{-3}$, porosity $\phi$, and factor $\beta_\phi$:
      $$k(T) = \left[\frac{c_0}{c_1 + c_2\tau + c_3\tau^2} + \frac{c_4}{\tau^{2.5}}\exp\!\left(-\frac{c_5}{\tau}\right)\right]\frac{1 - \phi}{1 + \beta_\phi\,\phi}$$
-     Para $\text{UO}_2$ 95% TD (Fink, 2000; *J. Nucl. Mater.* 279:1–18): $c_0 = 100$, $c_1 = 7.5408$, $c_2 = 17.692$, $c_3 = 3.6142$, $c_4 = 6400$, $c_5 = 16.35$, $\phi = 0.05$, $\beta_\phi = 0.5$, $T \in [300, 3100]\text{ K}$.
-  2. **Polinomial (`polynomial`):** $k(T) = \sum_{m=0}^{4} a_m T_{\text{clip}}^m$ para revestimentos e combustíveis metálicos/silicetos (Zircaloy-4 MATPRO/IAEA: $a_0 = 7.51$, $a_1 = 2.09\times 10^{-2}$, $a_2 = -1.45\times 10^{-5}$, $a_3 = 7.67\times 10^{-9}$, $T \in [300, 1800]\text{ K}$; além de ZIRLO, M5, FeCrAl, SS316, SS304, Inconel 718 e $\text{U}_3\text{Si}_2$).
-  3. **Tabulada (`tabulated`):** interpolação linear contínua sobre pares $(T_j, k_j)$ em SI definidos em YAML.
-  4. **Constante (`constant`):** valor escalar $k_0$ (verificação analítica).
-- **Pastilha:** Volumes Finitos harmônicos ($O(\Delta r^2)$) + TDMA/Picard.
-- **Gap de Hélio:** condutância equivalente $h_{gap}$ [$\text{W}/(\text{m}^2\cdot\text{K})$].
-- **Revestimento:** resistência cilíndrica logarítmica exata por anel com $k(T)$ do material selecionado no banco.
-- **Contorno Convectivo:** Dittus-Boelter em monofásico (multiplicado por `htc_grid_mult`), limitado por ebulição nucleada de **Thom (1965)** quando $T_{w,1\phi} > T_{sat} + \Delta T_{sat,Thom}$.
-- **Temperatura Doppler (Rowlands):** $T_{Doppler} = \frac{4}{9} T_{center} + \frac{5}{9} T_{surface}$.
-- **Dilatação Térmica Linear (Referência Experimental — Santos, 2012, Eq. 3.15, pp. 65–66):** $\ell_x = \ell_x^{T_0}[1 + \alpha(T - T_0)]$, com coeficientes $\alpha$ registrados em `materials.yaml` (Zircaloy $5.6\times 10^{-6}\text{ K}^{-1}$, aço inox $17\times 10^{-6}\text{ K}^{-1}$, aço estrutural $12\times 10^{-6}\text{ K}^{-1}$, acrílico $70\times 10^{-6}\text{ K}^{-1}$).
+     For $\text{UO}_2$ 95% TD (Fink, 2000; *J. Nucl. Mater.* 279:1–18): $c_0 = 100$, $c_1 = 7.5408$, $c_2 = 17.692$, $c_3 = 3.6142$, $c_4 = 6400$, $c_5 = 16.35$, $\phi = 0.05$, $\beta_\phi = 0.5$, $T \in [300, 3100]\text{ K}$.
+  2. **Polynomial (`polynomial`):** $k(T) = \sum_{m=0}^{4} a_m T_{\text{clip}}^m$ for claddings and metallic/silicide fuels (Zircaloy-4 MATPRO/IAEA: $a_0 = 7.51$, $a_1 = 2.09\times 10^{-2}$, $a_2 = -1.45\times 10^{-5}$, $a_3 = 7.67\times 10^{-9}$, $T \in [300, 1800]\text{ K}$; plus ZIRLO, M5, FeCrAl, SS316, SS304, Inconel 718, and $\text{U}_3\text{Si}_2$).
+  3. **Tabulated (`tabulated`):** continuous linear interpolation over $(T_j, k_j)$ pairs in SI defined in YAML.
+  4. **Constant (`constant`):** scalar value $k_0$ (analytical verification).
+- **Pellet:** Harmonic Finite Volumes ($O(\Delta r^2)$) + TDMA/Picard.
+- **Helium Gap:** equivalent conductance $h_{gap}$ [$\text{W}/(\text{m}^2\cdot\text{K})$].
+- **Cladding:** exact logarithmic cylindrical resistance per ring using $k(T)$ from the material selected in the database.
+- **Convective Boundary:** Dittus-Boelter in single-phase (multiplied by `htc_grid_mult`), capped by **Thom (1965)** nucleate boiling when $T_{w,1\phi} > T_{sat} + \Delta T_{sat,Thom}$.
+- **Doppler Temperature (Rowlands):** $T_{Doppler} = \frac{4}{9} T_{center} + \frac{5}{9} T_{surface}$.
+- **Linear Thermal Expansion:** $\ell_x = \ell_x^{T_0}[1 + \alpha(T - T_0)]$, with coefficients $\alpha$ recorded in `materials.yaml` (e.g., Zircaloy-4 $5.6\times 10^{-6}\text{ K}^{-1}$, stainless steel $17\times 10^{-6}\text{ K}^{-1}$).
 
-## 5. Modelo Bifásico (Fase 2)
+### 4.1 Burnup-Dependent $\text{UO}_2$ Thermal Conductivity $k(T, B)$
+Local fuel burnup $B$ is stored exclusively in strict SI $[\text{J/kgHM}]$. Defining the engineering burnup ratio $Bu = B / B_0$ with the exact SI conversion constant $B_0 = 8.64 \times 10^{10}\;\text{J/kgHM} \equiv 1\;\text{MWd/kgHM}$, the Fink–Maxwell–Eucken law is extended with the NFI / FRAPCON-4 (Luscher & Geelhood, 2015, PNNL-19418) phonon-scattering resistance term for dissolved fission products and thermally annealed radiation damage:
+$$k_{100}(T, B) = \frac{c_0}{c_1 + c_2 \tau + c_3 \tau^2 + \Delta R_{\text{bu}}(T, Bu)} + \frac{c_4}{\tau^{2.5}}\exp\!\left(-\frac{c_5}{\tau}\right), \qquad \tau = \frac{T_{\text{clip}}}{1000\;\text{K}}$$
+$$\Delta R_{\text{bu}}(T, Bu) = c_{\text{bu},1}\,Bu + \left(1 - \alpha_{\text{tr}}\,e^{-\lambda_{\text{tr}}\,Bu}\right)\,c_{\text{bu},2}\,Bu^{p_{\text{bu}}}\,\frac{1}{1 + c_h \exp(-Q_h / T_{\text{clip}})}$$
+$$k(T, B) = k_{100}(T, B)\,\frac{1 - \phi}{1 + \beta_\phi\,\phi}$$
+All burnup degradation coefficients reside exclusively in `src/pysubchannel/data/materials.yaml` (under each $\text{UO}_2$ entry's `burnup_degradation:` block) and are packed into contiguous SoA arrays (`burnup_params`) in `CompiledMaterialBank` for pure `@njit(cache=True)` evaluation. Canonical $\text{UO}_2$ values (scaled to match Fink's $c_0 = 100$ numerator): $c_{\text{bu},1} = 0.187$, $c_{\text{bu},2} = 3.80$, $p_{\text{bu}} = 0.28$, $c_h = 396.0$, $Q_h = 6380.0\;\text{K}$, $\alpha_{\text{tr}} = 0.9$, $\lambda_{\text{tr}} = 0.04$. At zero burnup ($B = 0$), $\Delta R_{\text{bu}} = 0$ identically, recovering $k(T, 0) \equiv k_{\text{Fink}}(T)$ to machine precision. For $B > 0$, $\partial k / \partial B < 0$ everywhere and high-$T$ annealing reduces the fractional degradation relative to lower temperatures.
 
-### 5.1 Ebulição Sub-resfriada (NVG — `subcooled_boiling_model`)
-O título real de escoamento $x \in [0, 1]$ a partir do título termodinâmico de equilíbrio $x_{eq} = (h - h_f)/h_{fg}$ utiliza o perfil exponencial de Levy (1967) a jusante do ponto de destacamento de bolhas $x_d = -c_{p,f}\Delta T_{\text{sub},d}/h_{fg}$:
-$$x = \begin{cases} 0 & \text{se } x_{eq} \le x_d \\ x_{eq} - x_d \exp\!\left(\dfrac{x_{eq}}{x_d} - 1\right) & \text{se } x_{eq} > x_d \end{cases}$$
-O critério de sub-resfriamento de destacamento $\Delta T_{\text{sub},d}$ é selecionável via `SolverConfig.subcooled_boiling_model`:
-1. **Bowring (1962, HPR-10) (`"bowring"`, padrão):** com $P_{\text{bar}} = P \times 10^{-5}$, velocidade líquida superficial $v_l = G / \rho_f$ e teto de início de ebulição nucleada (ONB) $\Delta T_{\text{ONB}} = q'' / h_{1\phi}$ (Dittus-Boelter),
+## 5. Two-Phase Model (Phase 2)
+
+### 5.1 Subcooled Boiling (NVG — `subcooled_boiling_model`)
+The actual flow quality $x \in [0, 1]$ from the thermodynamic equilibrium quality $x_{eq} = (h - h_f)/h_{fg}$ uses the Levy (1967) exponential profile downstream of the bubble departure point $x_d = -c_{p,f}\Delta T_{\text{sub},d}/h_{fg}$:
+$$x = \begin{cases} 0 & \text{if } x_{eq} \le x_d \\ x_{eq} - x_d \exp\!\left(\dfrac{x_{eq}}{x_d} - 1\right) & \text{if } x_{eq} > x_d \end{cases}$$
+The departure subcooling criterion $\Delta T_{\text{sub},d}$ is selectable via `SolverConfig.subcooled_boiling_model`:
+1. **Bowring (1962, HPR-10) (`"bowring"`, default):** with $P_{\text{bar}} = P \times 10^{-5}$, superficial liquid velocity $v_l = G / \rho_f$, and onset of nucleate boiling (ONB) cap $\Delta T_{\text{ONB}} = q'' / h_{1\phi}$ (Dittus-Boelter),
    $$\eta = (14.0 + 0.1\,P_{\text{bar}})\times 10^{-6}\;[\text{K}\cdot\text{m}^3/\text{W}], \qquad \Delta T_{\text{sub},d} = \min\!\left(\frac{\eta\,q''}{v_l},\;\frac{q''}{h_{1\phi}}\right)$$
-2. **Saha-Zuber (1974) (`"saha_zuber"`):** com $Pe = G D_h c_{p,f} / k_f$,
+2. **Saha-Zuber (1974) (`"saha_zuber"`):** with $Pe = G D_h c_{p,f} / k_f$,
    $$\Delta T_{\text{sub},d} = \begin{cases} 0.0022\,\dfrac{q'' D_h}{k_f} & Pe \le 70\,000 \\ 153.8\,\dfrac{q''}{G c_{p,f}} & Pe > 70\,000 \end{cases}$$
 
-### 5.2 Fração de Vazio ($\alpha$) — `void_model`
-Densidade da mistura: $\rho_m = (1-\alpha)\rho_{l,\text{eff}} + \alpha \rho_g$. O fechamento $\alpha(x)$ é selecionável via `SolverConfig.void_model`:
-1. **Chexal-Lellouche (1992, *Prog. Nucl. Energy* 27(4):255–295) (`"chexal_lellouche"`, padrão):** correlação *drift-flux* independente de regime em faixa completa para escoamento vertical ascendente água–vapor. Com velocidades superficiais $j_g = Gx/\rho_g$, $j_f = G(1-x)/\rho_f$, $j = j_g + j_f$, números de Reynolds $\text{Re}_g = GxD_h/\mu_g$, $\text{Re}_f = G(1-x)D_h/\mu_f$, $\text{Re} = \max(\text{Re}_g, \text{Re}_f)$ e $P_{\text{crit}} = 22.120\text{ MPa}$:
+### 5.2 Void Fraction ($\alpha$) — `void_model`
+Mixture density: $\rho_m = (1-\alpha)\rho_{l,\text{eff}} + \alpha \rho_g$. The closure $\alpha(x)$ is selectable via `SolverConfig.void_model`:
+1. **Chexal-Lellouche (1992, *Prog. Nucl. Energy* 27(4):255–295) (`"chexal_lellouche"`, default):** full-range regime-independent *drift-flux* correlation for vertical upward steam–water flow. With superficial velocities $j_g = Gx/\rho_g$, $j_f = G(1-x)/\rho_f$, $j = j_g + j_f$, Reynolds numbers $\text{Re}_g = GxD_h/\mu_g$, $\text{Re}_f = G(1-x)D_h/\mu_f$, $\text{Re} = \max(\text{Re}_g, \text{Re}_f)$, and $P_{\text{crit}} = 22.120\text{ MPa}$:
    $$A_1 = \frac{1}{1 + \exp(-\text{Re}/60\,000)}, \qquad B_1 = \min(0.8,\,A_1), \qquad K_0 = B_1 + (1-B_1)\left(\frac{\rho_g}{\rho_f}\right)^{0.25}, \qquad r = \frac{1 + 1.57\,(\rho_g/\rho_f)}{1 - B_1}$$
    $$C_1 = \frac{4 P_{\text{crit}}^2}{P(P_{\text{crit}} - P)}, \qquad L(\alpha) = \frac{1 - \exp(-C_1 \alpha)}{1 - \exp(-C_1)}, \qquad C_0(\alpha) = \frac{L(\alpha)}{K_0 + (1 - K_0)\alpha^r}$$
    $$v_{gj}(\alpha) = 1.41\left[\frac{(\rho_f - \rho_g) g_0 \sigma}{\rho_f^2}\right]^{0.25} C_2\,C_3\,C_4\,(1 - \alpha)^{B_1}$$
-   com $C_5 = \sqrt{150\,\rho_g/\rho_f}$, $C_2 = 1$ se $C_5 \ge 1$ senão $[1 - \exp(-C_5/(1-C_5))]^{-1}$; $C_3 = \max(0.50,\,2\exp(-|\text{Re}_f|/60\,000))$; $C_7 = (D_2/D_h)^{0.6}$ ($D_2 = 0.09144\text{ m}$), $C_8 = C_7/(1-C_7)$, $C_4 = 1$ se $C_7 \ge 1$ senão $[1 - \exp(-C_8)]^{-1}$. A raiz implícita de $f(\alpha) = \alpha[C_0(\alpha) j + v_{gj}(\alpha)] - j_g = 0$ em $(0, 1)$ (com $f(0) = -j_g < 0$ e $f(1) = j_f > 0$) é resolvida numericamente por bisseção garantida até $10^{-9}$.
+   with $C_5 = \sqrt{150\,\rho_g/\rho_f}$, $C_2 = 1$ if $C_5 \ge 1$ else $[1 - \exp(-C_5/(1-C_5))]^{-1}$; $C_3 = \max(0.50,\,2\exp(-|\text{Re}_f|/60\,000))$; $C_7 = (D_2/D_h)^{0.6}$ ($D_2 = 0.09144\text{ m}$), $C_8 = C_7/(1-C_7)$, $C_4 = 1$ if $C_7 \ge 1$ else $[1 - \exp(-C_8)]^{-1}$. The implicit root of $f(\alpha) = \alpha[C_0(\alpha) j + v_{gj}(\alpha)] - j_g = 0$ in $(0, 1)$ (with $f(0) = -j_g < 0$ and $f(1) = j_f > 0$) is solved numerically by guaranteed bisection to $10^{-9}$.
 2. **Zuber-Findlay (1965) (`"drift_flux"`):**
    $$\alpha = \frac{x}{\rho_g \left[ C_0 \left(\dfrac{x}{\rho_g} + \dfrac{1-x}{\rho_f}\right) + \dfrac{v_{gj}}{G} \right]}, \qquad C_0 = 1.0 + 0.13(1-x), \qquad v_{gj} = 1.41 \left[\frac{\sigma g_0 (\rho_f - \rho_g)}{\rho_f^2}\right]^{0.25} (1-x)^{0.5}$$
-3. **Modelo Homogêneo de Equilíbrio — HEM (`"hem"`):** caso limite com $C_0 = 1$, $v_{gj} = 0$.
+3. **Homogeneous Equilibrium Model — HEM (`"hem"`):** limiting case with $C_0 = 1$, $v_{gj} = 0$.
 
-### 5.3 Multiplicador de Atrito Bifásico — Müller-Steinhagen & Heck (1986)
+### 5.3 Two-Phase Friction Multiplier — Müller-Steinhagen & Heck (1986)
 $$\phi_{lo}^2 = \left[1 + 2\left(\frac{B}{A} - 1\right)x\right](1-x)^{1/3} + \frac{B}{A} x^3, \qquad \frac{B}{A} = \frac{f_{go}\,\rho_f}{f_{lo}\,\rho_g}$$
-Grades espaçadoras: multiplicador homogêneo $\phi_{grid}^2 = 1 + x(\rho_f/\rho_g - 1)$.
+Spacer grids: homogeneous multiplier $\phi_{grid}^2 = 1 + x(\rho_f/\rho_g - 1)$.
 
-### 5.4 Transferência de Calor em Ebulição Nucleada — Thom (1965)
+### 5.4 Nucleate Boiling Heat Transfer — Thom (1965)
 $$\Delta T_{sat,Thom} = 22.65\,(q'' \times 10^{-6})^{0.5}\exp\!\left(-\frac{P}{8.7\times 10^6}\right)$$
 
-### 5.5 Fluxo Crítico de Calor (CHF) e Margem DNBR (`chf_model`)
-Avaliado em cada volume axial aquecido ($P_{h,i} > 0$, $q''_{\text{local}} = q'_{i,n} / P_{h,i} > 0$) fornecendo $\text{DNBR} = q''_{\text{CHF,eff}} / q''_{\text{local}}$. O modelo é selecionável via `SolverConfig.chf_model`:
+### 5.5 Critical Heat Flux (CHF) and DNBR Margin (`chf_model`)
+Evaluated in every heated axial volume ($P_{h,i} > 0$, $q''_{\text{local}} = q'_{i,n} / P_{h,i} > 0$), giving $\text{DNBR} = q''_{\text{CHF,eff}} / q''_{\text{local}}$. The model is selectable via `SolverConfig.chf_model`:
 
-1. **EPRI-1 / Columbia — Reddy & Fighetti (1983, EPRI-NP-2609) (`chf_model="epri"`, padrão):** correlação generalizada de subcanal para feixes de varetas PWR/BWR válida em faixa ampla ($P \in [1.38,\,16.9]\text{ MPa}$, $G \in [271,\,5560]\text{ kg/(m}^2\cdot\text{s)}$, $x_e \in [-0.25,\,0.75]$). Com pressão reduzida $P_r = P / P_{\text{crit}}$ ($P_{\text{crit}} = 22.120\text{ MPa}$), fluxo mássico imperial $G_M = |G|\times 737.3381\times 10^{-6}\;[\text{Mlbm}/(\text{hr}\cdot\text{ft}^2)]$, fluxo térmico local $q''_M = q''_{\text{local}} / 3.15459075\times 10^6\;[\text{MBtu}/(\text{hr}\cdot\text{ft}^2)]$ e título de equilíbrio de entrada $x_{\text{in}} = (h_{0,i} - h_f)/h_{fg}$:
+1. **EPRI-1 / Columbia — Reddy & Fighetti (1983, EPRI-NP-2609) (`chf_model="epri"`, default):** generalized subchannel correlation for PWR/BWR rod bundles valid over a wide range ($P \in [1.38,\,16.9]\text{ MPa}$, $G \in [271,\,5560]\text{ kg/(m}^2\cdot\text{s)}$, $x_e \in [-0.25,\,0.75]$). With reduced pressure $P_r = P / P_{\text{crit}}$ ($P_{\text{crit}} = 22.120\text{ MPa}$), imperial mass flux $G_M = |G|\times 737.3381\times 10^{-6}\;[\text{Mlbm}/(\text{hr}\cdot\text{ft}^2)]$, local heat flux $q''_M = q''_{\text{local}} / 3.15459075\times 10^6\;[\text{MBtu}/(\text{hr}\cdot\text{ft}^2)]$, and inlet equilibrium quality $x_{\text{in}} = (h_{0,i} - h_f)/h_{fg}$:
    $$A = p_1\,P_r^{p_2}\,G_M^{p_5 + p_7 P_r}, \qquad C = p_3\,P_r^{p_4}\,G_M^{p_6 + p_8 P_r}$$
-   com constantes universais $p_1 = 0.5328$, $p_2 = 0.1212$, $p_3 = 1.6151$, $p_4 = 1.4066$, $p_5 = -0.3040$, $p_6 = 0.4843$, $p_7 = -0.3285$ e $p_8 = -2.0749$. Na forma de balanço térmico (com conversão final $q''_{\text{CHF,SI}} = 3.15459075\times 10^6\,q''_{\text{CHF},M}\;[\text{W/m}^2]$):
+   with universal constants $p_1 = 0.5328$, $p_2 = 0.1212$, $p_3 = 1.6151$, $p_4 = 1.4066$, $p_5 = -0.3040$, $p_6 = 0.4843$, $p_7 = -0.3285$, and $p_8 = -2.0749$. In heat-balance form (with final conversion $q''_{\text{CHF,SI}} = 3.15459075\times 10^6\,q''_{\text{CHF},M}\;[\text{W/m}^2]$):
    $$q''_{\text{CHF},M} = \frac{A\,F_A - x_{\text{in}}}{C\,F_C\,F_g\,C_{\text{nu}} + \dfrac{x_e - x_{\text{in}}}{q''_M}}$$
-   - **Fator de fluxo axial não-uniforme ($C_{\text{nu}}$):** com $Y(z) = \frac{1}{z_h}\int_0^{z_h} \frac{q''(z')}{q''(z)}\,dz'$ sobre o comprimento aquecido $z_h$,
+   - **Non-uniform axial flux factor ($C_{\text{nu}}$):** with $Y(z) = \frac{1}{z_h}\int_0^{z_h} \frac{q''(z')}{q''(z)}\,dz'$ over the heated length $z_h$,
      $$C_{\text{nu}} = \max\!\left(0.25,\; 1.0 + \frac{Y(z) - 1.0}{1.0 + G_M}\right)$$
-     reduzindo identicamente a $C_{\text{nu}} = 1.0$ para perfil axial uniforme ($Y = 1$).
-   - **Fatores opcionais de parede fria (`epri_cold_wall`, padrão `False` para PWR):** quando ativos em subcanais com $P_w > P_h$, $F_A = G_M^{0.1}$ e $F_C = 1.183\,G_M^{0.1}$; caso contrário, $F_A = F_C = 1.0$.
-   - **Fator opcional de grade espaçadora (`epri_grid_factor`, padrão `False`, pois grades típicas de feixes PWR já integram a base EPRI-1):** $F_g = \text{clip}(1.3 - 0.3\,C_g,\,0.55,\,1.30)$ em função do coeficiente de perda da grade $C_g$ (reduzindo a $F_g = 1.0$ para $C_g = 1.0$ ou quando desativado). Um `f_chf_override > 0` explícito em `SpacerGridSpec` multiplica diretamente $q''_{\text{CHF,eff}}$.
-   - No limite $q''_{\text{local}} \to 0$, a expressão reduz suavemente à forma local $\max(A F_A - x_e,\,0)/(C F_C F_g C_{\text{nu}})$, com piso físico de $10^4\text{ W/m}^2$.
+     reducing identically to $C_{\text{nu}} = 1.0$ for a uniform axial profile ($Y = 1$).
+   - **Optional cold-wall factors (`epri_cold_wall`, default `False` for PWR):** when enabled in subchannels with $P_w > P_h$, $F_A = G_M^{0.1}$ and $F_C = 1.183\,G_M^{0.1}$; otherwise, $F_A = F_C = 1.0$.
+   - **Optional spacer-grid factor (`epri_grid_factor`, default `False`, since typical PWR bundle grids are already embedded in the EPRI-1 database):** $F_g = \text{clip}(1.3 - 0.3\,C_g,\,0.55,\,1.30)$ as a function of the grid loss coefficient $C_g$ (reducing to $F_g = 1.0$ for $C_g = 1.0$ or when disabled). An explicit `f_chf_override > 0` in `SpacerGridSpec` directly multiplies $q''_{\text{CHF,eff}}$.
+   - In the limit $q''_{\text{local}} \to 0$, the expression reduces smoothly to the local form $\max(A F_A - x_e,\,0)/(C F_C F_g C_{\text{nu}})$, with a physical floor of $10^4\text{ W/m}^2$.
 
-2. **Westinghouse W-3 — Tong (1967) (`chf_model="w3"`):** correlação PWR clássica ($P \in [6.9,\,15.9]\text{ MPa}$, $x_e \in [-0.25,\,0.30]$) multiplicada pelo fator de espaçador de Tong $F_s$ (Seção 6.6).
+2. **Westinghouse W-3 — Tong (1967) (`chf_model="w3"`):** classic PWR correlation ($P \in [6.9,\,15.9]\text{ MPa}$, $x_e \in [-0.25,\,0.30]$) multiplied by the Tong spacer factor $F_s$ (Section 6.6).
 
-### 5.6 Fatores de Canal Quente dos Subcanais ($F_{\Delta H}$, $F_Q$ e $F_R$)
-Com a entalpia média ponderada pela vazão mássica no plano axial $n$, $\bar{h}_n = \frac{\sum_j \dot{m}_{j,n} h_{j,n}}{\sum_j \dot{m}_{j,n}}$, e o aumento médio de entalpia do feixe $\overline{\Delta h}_n = \bar{h}_n - \bar{h}_0$:
-- **Fator de Canal Quente de Elevação de Entalpia ($F_{\Delta H}$):**
+### 5.6 Subchannel Hot-Channel Factors ($F_{\Delta H}$, $F_Q$, and $F_R$)
+With the mass-flow-weighted mean enthalpy at axial plane $n$, $\bar{h}_n = \frac{\sum_j \dot{m}_{j,n} h_{j,n}}{\sum_j \dot{m}_{j,n}}$, and the bundle mean enthalpy rise $\overline{\Delta h}_n = \bar{h}_n - \bar{h}_0$:
+- **Enthalpy-Rise Hot-Channel Factor ($F_{\Delta H}$):**
   $$F_{\Delta H}(z_n, i) = \frac{h_{i, n} - h_{i, 0}}{\overline{\Delta h}_n} \quad (n \ge 1), \qquad F_{\Delta H}(0^+, i) = \frac{q'_{i, 0} / \dot{m}_{i, 0}}{\left(\sum_j q'_{j, 0}\right) / \dot{m}_{\text{tot}}}$$
-  No plano de saída ($n = N_z$), $F_{\Delta H, i} = F_{\Delta H}(z_{N_z}, i)$ e o fator do elemento é $F_{\Delta H} = \max_i F_{\Delta H, i}$. Para entalpia de entrada uniforme, satisfaz exatamente $\frac{\sum_i \dot{m}_{i, N_z} F_{\Delta H, i}}{\sum_i \dot{m}_{i, N_z}} = 1$.
-- **Fator de Pico de Fluxo de Calor Local ($F_Q$):** com fluxo médio $\overline{q''} = \frac{\sum_{n,j} q'_{j,n} \Delta z_n}{\sum_{n,j} P_{h,j} \Delta z_n}$,
-  $$F_{Q, n, i} = \begin{cases} \dfrac{q'_{i, n} / P_{h, i}}{\overline{q''}} & \text{se } P_{h,i} > 0 \\ 0 & \text{se } P_{h,i} = 0 \end{cases}, \qquad F_Q = \max_{n, i} F_{Q, n, i}$$
-- **Fator de Potência Radial do Subcanal ($F_{R, i}$):** razão entre o fluxo de calor médio axial do subcanal $i$ e $\overline{q''}$ (sem efeito de mistura lateral):
+  At the outlet plane ($n = N_z$), $F_{\Delta H, i} = F_{\Delta H}(z_{N_z}, i)$ and the assembly factor is $F_{\Delta H} = \max_i F_{\Delta H, i}$. For uniform inlet enthalpy, it satisfies exactly $\frac{\sum_i \dot{m}_{i, N_z} F_{\Delta H, i}}{\sum_i \dot{m}_{i, N_z}} = 1$.
+- **Local Heat-Flux Peaking Factor ($F_Q$):** with mean heat flux $\overline{q''} = \frac{\sum_{n,j} q'_{j,n} \Delta z_n}{\sum_{n,j} P_{h,j} \Delta z_n}$,
+  $$F_{Q, n, i} = \begin{cases} \dfrac{q'_{i, n} / P_{h, i}}{\overline{q''}} & \text{if } P_{h,i} > 0 \\ 0 & \text{if } P_{h,i} = 0 \end{cases}, \qquad F_Q = \max_{n, i} F_{Q, n, i}$$
+- **Subchannel Radial Power Factor ($F_{R, i}$):** ratio of the axially averaged heat flux of subchannel $i$ to $\overline{q''}$ (without lateral mixing effects):
   $$F_{R, i} = \frac{\left(\sum_n q'_{i,n} \Delta z_n\right) / (P_{h,i} H)}{\overline{q''}} \quad (P_{h,i} > 0)$$
 
-### 5.7 Diagnósticos Hidráulicos Axiais (Velocidade e Perda de Carga)
-Para avaliação axial pós-processada em todos os planos e volumes:
-- **Velocidade Axial ($u$):** $u_{n, i} = \dfrac{\dot{m}_{n, i}}{\rho_{n, i} A_i}\;[\text{m/s}]$ nos nós $n \in \{0, \dots, N_z\}$.
-- **Perda de Carga em Pressão ($\Delta P$):** queda de pressão total acumulada $\Delta P_{\text{cum}}(z_n, i) = P_{0, i} - P_{n, i}\;[\text{Pa}]$, queda local por volume $\Delta P_{n, i} = P_{n, i} - P_{n+1, i}\;[\text{Pa}]$ e parcela irreversível (atrito + grades) $\Delta P_{\text{irr}, n, i} = K_{\text{loss}, n, i}\,\dfrac{G_{\text{mid}, n, i} |G_{\text{mid}, n, i}|}{2 \rho_{\text{mid}, n, i}}$ acumulada em $\Delta P_{\text{irr,cum}}(z_n, i) = \sum_{m=0}^{n-1} \Delta P_{\text{irr}, m, i}$.
-- **Coeficiente de Perda de Carga ($K$):** perda irreversível adimensional local por volume e acumulada desde a entrada:
+### 5.7 Axial Hydraulic Diagnostics (Velocity and Pressure Drop)
+For post-processed axial evaluation across all planes and volumes:
+- **Axial Velocity ($u$):** $u_{n, i} = \dfrac{\dot{m}_{n, i}}{\rho_{n, i} A_i}\;[\text{m/s}]$ at nodes $n \in \{0, \dots, N_z\}$.
+- **Pressure Drop ($\Delta P$):** cumulative total pressure drop $\Delta P_{\text{cum}}(z_n, i) = P_{0, i} - P_{n, i}\;[\text{Pa}]$, local drop per volume $\Delta P_{n, i} = P_{n, i} - P_{n+1, i}\;[\text{Pa}]$, and irreversible component (friction + grids) $\Delta P_{\text{irr}, n, i} = K_{\text{loss}, n, i}\,\dfrac{G_{\text{mid}, n, i} |G_{\text{mid}, n, i}|}{2 \rho_{\text{mid}, n, i}}$ accumulated in $\Delta P_{\text{irr,cum}}(z_n, i) = \sum_{m=0}^{n-1} \Delta P_{\text{irr}, m, i}$.
+- **Loss Coefficient ($K$):** local dimensionless irreversible loss per volume and cumulative loss from the inlet:
   $$K_{\text{loss}, n, i} = \phi_{lo, n, i}^2\,f_{n, i}\,\frac{\Delta z_n}{D_{h, i}} + \phi_{\text{grid}, n, i}^2\,K_{\text{eff}, n, i}, \qquad K_{\text{cum}}(z_n, i) = \sum_{m=0}^{n-1} K_{\text{loss}, m, i}$$
-  com $K_{\text{eff}, n, i} = K_{\text{grid}, n, i} + C_v(\text{Re}_{n, i})\,\varepsilon_{\text{Rehme}, n, i}^2$.
+  with $K_{\text{eff}, n, i} = K_{\text{grid}, n, i} + C_v(\text{Re}_{n, i})\,\varepsilon_{\text{Rehme}, n, i}^2$.
 
-### 5.8 Métricas de Desempenho, Margens de Projeto e PEC (Onda 2)
-No módulo `performance/` (Anel 2), todos os indicadores escalares para avaliação de projeto e otimização (Dakota) seguem estritamente o SI:
-- **Potência de Bombeamento Hidráulico ($W_{\text{pump}}$):**
+### 5.8 Performance Metrics, Design Margins, and PEC (Wave 2)
+In the `performance/` module (Ring 2), all scalar indicators for design evaluation and optimization (Dakota) strictly follow SI:
+- **Hydraulic Pumping Power ($W_{\text{pump}}$):**
   $$W_{\text{pump}} = \sum_{i=0}^{N_{ch}-1} \frac{\dot{m}_{0, i}}{\rho_{0, i}}\,\Delta P_{\text{cum}}(H, i) \quad [\text{W}], \qquad \eta_{th/p} = \frac{Q_{\text{tot}}}{\max(W_{\text{pump}}, 10^{-12})}$$
-- **Índice Termohidráulico PEC (Webb, 1981):** compara ganho de transferência de calor à penalidade de perda de carga a potência de bombeamento constante em relação a um feixe liso de referência $(h_0, K_0)$:
+- **Thermal-Hydraulic Performance Evaluation Criterion — PEC (Webb, 1981):** compares heat-transfer enhancement against pressure-drop penalty at constant pumping power relative to a smooth reference bundle $(h_0, K_0)$:
   $$\text{PEC} = \frac{\overline{h}_{\text{conv}} / h_0}{\left(\overline{K}_{\text{tot}} / K_0\right)^{1/3}}$$
-  (Na ausência de referência explícita, adota a razão média $\overline{\text{htc\_grid\_mult}}$ no numerador e $\overline{K}_{\text{tot}} / \overline{K}_{\text{wall}}$ no denominador, reduzindo exatamente a $1.0$ para feixe liso sem grades.)
-- **Margens de Segurança Assinadas (`DesignLimits`):** positivas quando viáveis e negativas quando violadas ($M_{\text{DNBR}} = \text{DNBR}_{\min} - \text{DNBR}_{\text{lim}}$, $M_{T,\text{fuel}} = T_{\text{fuel,lim}} - T_{\text{center,max}}$, $M_{T,\text{clad}} = T_{\text{clad,lim}} - T_{\text{clad,max}}$, $M_{\Delta P} = \Delta P_{\text{lim}} - \Delta P_{\text{core}}$, $M_\alpha = \alpha_{\text{lim}} - \alpha_{\max}$, $M_u = u_{\text{lim}} - u_{\max}$).
+  (In the absence of an explicit reference, it uses the mean ratio $\overline{\text{htc\_grid\_mult}}$ in the numerator and $\overline{K}_{\text{tot}} / \overline{K}_{\text{wall}}$ in the denominator, reducing exactly to $1.0$ for a bare bundle without grids.)
+- **Signed Safety Margins (`DesignLimits`):** positive when feasible and negative when violated ($M_{\text{DNBR}} = \text{DNBR}_{\min} - \text{DNBR}_{\text{lim}}$, $M_{T,\text{fuel}} = T_{\text{fuel,lim}} - T_{\text{center,max}}$, $M_{T,\text{clad}} = T_{\text{clad,lim}} - T_{\text{clad,max}}$, $M_{\Delta P} = \Delta P_{\text{lim}} - \Delta P_{\text{core}}$, $M_\alpha = \alpha_{\text{lim}} - \alpha_{\max}$, $M_u = u_{\text{lim}} - u_{\max}$).
 
-### 5.9 Otimização Multi-Objetivo, Frente de Pareto e Indicação do Ótimo (Onda 2)
-No pacote `optimization/` (Anel 3), a otimização multi-objetivo suporta $M \ge 2$ objetivos conflitantes $f_1(\mathbf{x}), \dots, f_M(\mathbf{x})$ (cada qual com sentido `minimize` ou `maximize` e peso $w_k > 0$) sujeitos às restrições de `DesignLimits` e `ResponseSpec(kind="constraint")`:
-- **Forma Canônica de Minimização:**
-  $$\tilde{f}_k(\mathbf{x}) = \begin{cases} -f_k(\mathbf{x}) & \text{se } \text{sense}_k = \text{maximize} \\ +f_k(\mathbf{x}) & \text{se } \text{sense}_k = \text{minimize} \end{cases}$$
-- **Dominância de Pareto com Prioridade de Viabilidade (Deb, 2002):**
-  Entre soluções válidas (`status == "OK"`), a Frente de Pareto $\mathcal{P}$ é extraída preferencialmente do conjunto viável ($\mathcal{F}$, onde todas as margens de projeto e restrições explícitas são satisfeitas; recorrendo a todas as avaliações válidas somente se $\mathcal{F} = \emptyset$). Um ponto $\mathbf{a}$ domina $\mathbf{b}$ ($\mathbf{a} \prec \mathbf{b}$) se e somente se:
-  $$\forall k \in \{1, \dots, M\},\; \tilde{f}_k(\mathbf{a}) \le \tilde{f}_k(\mathbf{b}) + \epsilon \quad \text{e} \quad \exists k,\; \tilde{f}_k(\mathbf{a}) < \tilde{f}_k(\mathbf{b}) - \epsilon$$
-  com $\epsilon = 10^{-12}$. No algoritmo evolutivo nativo NSGA-II, soluções viáveis dominam sempre inviáveis; entre duas inviáveis, vence a de menor violação quadrática normalizada $V(\mathbf{x}) \ge 0$.
-- **Normalização Utopia–Nadir:** sobre a frente não-dominada $\mathcal{P}$, definem-se o ponto **Utopia (Ideal)** $u_k^* = \min_{p \in \mathcal{P}} \tilde{f}_k(p)$ e o ponto **Nadir** $n_k^* = \max_{p \in \mathcal{P}} \tilde{f}_k(p)$, obtendo coordenadas adimensionais invariantes a escala:
-  $$\hat{f}_k(p) = \begin{cases} \dfrac{\tilde{f}_k(p) - u_k^*}{n_k^* - u_k^*} & \text{se } n_k^* - u_k^* > 10^{-12} \\ 0 & \text{caso contrário} \end{cases}, \qquad \bar{w}_k = \frac{w_k}{\sum_{j=1}^{M} w_j}$$
-- **Critérios de Indicação do Ótimo de Compromisso ($p^* \in \mathcal{P}$):**
-  1. **`utopia` (padrão — Compromisso $L_2$ ao Ponto Utopia):** $p^* = \arg\min_{p \in \mathcal{P}} \sqrt{\sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)^2}$.
-  2. **`topsis` (Proximidade Relativa Utopia vs. Nadir):** maximiza $C(p) = D^-(p) / \big(D^+(p) + D^-(p)\big)$, com $D^+(p) = \sqrt{\sum_k \bar{w}_k \hat{f}_k(p)^2}$ e $D^-(p) = \sqrt{\sum_k \bar{w}_k (1 - \hat{f}_k(p))^2}$.
-  3. **`knee` (Joelho da Frente):** maximiza a distância perpendicular ao hiperplano (ou segmento em 2D) que une os pontos âncora extremos de $\mathcal{P}$ no espaço normalizado (reduzindo a `utopia` para $|\mathcal{P}| < 3$).
-  4. **`weighted_sum` (Soma Ponderada Normalizada):** $p^* = \arg\min_{p \in \mathcal{P}} \sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)$.
-- **Indicador de Hipervolume Normalizado ($\text{HV}_{\text{norm}} \in [0, 1]$):** volume dominado por $\mathcal{P}$ no cubo normalizado $[0, 1]^M$ em relação ao ponto de referência nadir $(1, \dots, 1)$ (calculado exatamente em 2D pela soma de retângulos disjuntos e por inclusão-exclusão/amostragem determinística em $M \ge 3$).
+### 5.9 Multi-Objective Optimization, Pareto Front, and Optimum Selection (Wave 2)
+In the `optimization/` package (Ring 3), multi-objective optimization supports $M \ge 2$ conflicting objectives $f_1(\mathbf{x}), \dots, f_M(\mathbf{x})$ (each with sense `minimize` or `maximize` and weight $w_k > 0$) subject to the constraints of `DesignLimits` and `ResponseSpec(kind="constraint")`:
+- **Canonical Minimization Form:**
+  $$\tilde{f}_k(\mathbf{x}) = \begin{cases} -f_k(\mathbf{x}) & \text{if } \text{sense}_k = \text{maximize} \\ +f_k(\mathbf{x}) & \text{if } \text{sense}_k = \text{minimize} \end{cases}$$
+- **Pareto Dominance with Feasibility Priority (Deb, 2002):**
+  Among valid solutions (`status == "OK"`), the Pareto Front $\mathcal{P}$ is preferentially extracted from the feasible set ($\mathcal{F}$, where all design margins and explicit constraints are satisfied; falling back to all valid evaluations only if $\mathcal{F} = \emptyset$). A point $\mathbf{a}$ dominates $\mathbf{b}$ ($\mathbf{a} \prec \mathbf{b}$) if and only if:
+  $$\forall k \in \{1, \dots, M\},\; \tilde{f}_k(\mathbf{a}) \le \tilde{f}_k(\mathbf{b}) + \epsilon \quad \text{and} \quad \exists k,\; \tilde{f}_k(\mathbf{a}) < \tilde{f}_k(\mathbf{b}) - \epsilon$$
+  with $\epsilon = 10^{-12}$. In the native evolutionary algorithm NSGA-II, feasible solutions always dominate infeasible ones; between two infeasible solutions, the one with smaller normalized quadratic violation $V(\mathbf{x}) \ge 0$ wins.
+- **Utopia–Nadir Normalization:** over the non-dominated front $\mathcal{P}$, the **Utopia (Ideal)** point $u_k^* = \min_{p \in \mathcal{P}} \tilde{f}_k(p)$ and **Nadir** point $n_k^* = \max_{p \in \mathcal{P}} \tilde{f}_k(p)$ are defined, yielding scale-invariant dimensionless coordinates:
+  $$\hat{f}_k(p) = \begin{cases} \dfrac{\tilde{f}_k(p) - u_k^*}{n_k^* - u_k^*} & \text{if } n_k^* - u_k^* > 10^{-12} \\ 0 & \text{otherwise} \end{cases}, \qquad \bar{w}_k = \frac{w_k}{\sum_{j=1}^{M} w_j}$$
+- **Compromise Optimum Selection Criteria ($p^* \in \mathcal{P}$):**
+  1. **`utopia` (default — $L_2$ Compromise to the Utopia Point):** $p^* = \arg\min_{p \in \mathcal{P}} \sqrt{\sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)^2}$.
+  2. **`topsis` (Relative Closeness Utopia vs. Nadir):** maximizes $C(p) = D^-(p) / \big(D^+(p) + D^-(p)\big)$, with $D^+(p) = \sqrt{\sum_k \bar{w}_k \hat{f}_k(p)^2}$ and $D^-(p) = \sqrt{\sum_k \bar{w}_k (1 - \hat{f}_k(p))^2}$.
+  3. **`knee` (Front Knee):** maximizes the perpendicular distance to the hyperplane (or line segment in 2D) joining the extreme anchor points of $\mathcal{P}$ in normalized space (reducing to `utopia` for $|\mathcal{P}| < 3$).
+  4. **`weighted_sum` (Normalized Weighted Sum):** $p^* = \arg\min_{p \in \mathcal{P}} \sum_{k=1}^{M} \bar{w}_k\,\hat{f}_k(p)$.
+- **Normalized Hypervolume Indicator ($\text{HV}_{\text{norm}} \in [0, 1]$):** volume dominated by $\mathcal{P}$ in the normalized cube $[0, 1]^M$ relative to the nadir reference point $(1, \dots, 1)$ (computed exactly in 2D by summing disjoint rectangles and by inclusion-exclusion/deterministic sampling for $M \ge 3$).
 
-### 5.10 Multiplicador de Mistura Turbulenta Bifásica — Beus (1970) (`two_phase_mixing_model`)
-Em regime bifásico, a turbulência induzida pelas bolhas e golfadas intensifica a troca turbulenta lateral sem transferência líquida de massa entre subcanais adjacentes $(i, j)$ através do gap $g$:
+### 5.10 Two-Phase Turbulent Mixing Multiplier — Beus (1970) (`two_phase_mixing_model`)
+In two-phase flow, bubble- and slug-induced turbulence intensifies lateral turbulent exchange with zero net mass transfer between adjacent subchannels $(i, j)$ across gap $g$:
 $$w'^T_{g, n} = \Theta_{\text{TP}}(n, g)\,\left(\beta_{\text{bare}} + \Delta\beta_{\text{grid}}(n, g)\right)\,\bar{G}_{g, n+1}\,s_g$$
-O fechamento de $\Theta_{\text{TP}} \ge 1$ é selecionável via `SolverConfig.two_phase_mixing_model`:
-1. **Beus (1970, WAPD-T-2438 / CTF / SUBCHANFLOW) (`"beus"`, padrão):** a partir do título real médio no gap $x_g = \frac{1}{4}(x_{n,i} + x_{n+1,i} + x_{n,j} + x_{n+1,j})$, pressão média $P_g$, fluxo mássico médio $\bar{G}_g$, diâmetro hidráulico médio $D_{h,g} = \frac{1}{2}(D_{h,i} + D_{h,j})$ e número de Reynolds líquido $\text{Re}_g = |\bar{G}_g| D_{h,g} / \mu_f(P_g)$, define-se o título de transição *slug*–anular de Wallis ($j_g^* = 0.4 + 0.6\,j_f^*$):
+The closure for $\Theta_{\text{TP}} \ge 1$ is selectable via `SolverConfig.two_phase_mixing_model`:
+1. **Beus (1970, WAPD-T-2438 / CTF / SUBCHANFLOW) (`"beus"`, default):** from the mean actual gap quality $x_g = \frac{1}{4}(x_{n,i} + x_{n+1,i} + x_{n,j} + x_{n+1,j})$, mean pressure $P_g$, mean mass flux $\bar{G}_g$, mean hydraulic diameter $D_{h,g} = \frac{1}{2}(D_{h,i} + D_{h,j})$, and liquid Reynolds number $\text{Re}_g = |\bar{G}_g| D_{h,g} / \mu_f(P_g)$, the Wallis *slug*-to-annular transition quality ($j_g^* = 0.4 + 0.6\,j_f^*$) is defined as:
    $$x_M = \frac{\dfrac{0.4\sqrt{\rho_f(\rho_f - \rho_g)\,g_0\,D_{h,g}}}{|\bar{G}_g|} + 0.6}{\sqrt{\dfrac{\rho_f}{\rho_g}} + 0.6}, \qquad x_0 = x_M\,\min\!\left(0.57\,\text{Re}_g^{0.0417},\;0.95\right)$$
-   e o multiplicador contínuo por partes (com pico $\Theta_M = \text{beus\_theta\_m} \ge 1$, padrão $5.0$):
-   $$\Theta_{\text{TP}}(x_g) = \begin{cases} 1.0 & \text{se } x_g \le 0 \\ 1.0 + (\Theta_M - 1.0)\,\dfrac{x_g}{x_M} & \text{se } 0 < x_g \le x_M \\ 1.0 + (\Theta_M - 1.0)\,\dfrac{x_M - x_0}{x_g - x_0} & \text{se } x_g > x_M \end{cases}$$
-   Por simetria exata em $(i, j)$, $\Theta_{\text{TP}}(n, g)$ preserva identicamente a conservação global de energia ($< 10^{-11}$), a transferência líquida nula de massa ($< 10^{-12}$), a simetria 2×2 e reduz-se exatamente a $\Theta_{\text{TP}} \equiv 1.0$ em regime monofásico ($x_g = 0$).
-2. **Constante (`"none"`):** mantém $\Theta_{\text{TP}} \equiv 1.0$ (mistura monofásica).
+   and the piecewise-continuous multiplier (with peak $\Theta_M = \text{beus\_theta\_m} \ge 1$, default $5.0$):
+   $$\Theta_{\text{TP}}(x_g) = \begin{cases} 1.0 & \text{if } x_g \le 0 \\ 1.0 + (\Theta_M - 1.0)\,\dfrac{x_g}{x_M} & \text{if } 0 < x_g \le x_M \\ 1.0 + (\Theta_M - 1.0)\,\dfrac{x_M - x_0}{x_g - x_0} & \text{if } x_g > x_M \end{cases}$$
+   By exact symmetry in $(i, j)$, $\Theta_{\text{TP}}(n, g)$ identically preserves global energy conservation ($< 10^{-11}$), zero net mass transfer ($< 10^{-12}$), 2×2 symmetry, and reduces exactly to $\Theta_{\text{TP}} \equiv 1.0$ in single-phase flow ($x_g = 0$).
+2. **Constant (`"none"`):** keeps $\Theta_{\text{TP}} \equiv 1.0$ (single-phase mixing).
 
-### 5.11 Deriva de Vazio em Troca de Massa Igual — EMVD (Lahey & Moody, 1977) (`void_drift_model`)
-O PySubchannel adota troca turbulenta de massa igual (**EM**, sem transferência líquida de massa turbulenta, $\Delta\dot{m}_{\text{turb}} = 0$), permitindo ativar opcionalmente o modelo de **deriva de vazio (*Void Drift*) de Lahey & Moody (1977)** (**EMVD**) via `SolverConfig.void_drift_model`:
-1. **EM puro (`"none"`, padrão):** $\Delta h_{\text{eq},g}^{\text{VD}} \equiv 0$ (alinhado ao SUBCHANFLOW 2.1 na validação OECD/NEA PSBT, Tabela 7).
-2. **EMVD — Lahey & Moody (1977) (`"lahey_moody"`):** em escoamento bifásico com subcanais adjacentes $(i, j)$ de fluxos mássicos distintos ($G_i \ne G_j$), a fase vapor tende a migrar para o subcanal de maior fluxo mássico até a distribuição de equilíbrio de vazio (com atenuação linear $f_{\text{ann}}(\bar{\alpha}_g) = \text{clip}((1 - \bar{\alpha}_g)/0.25,\,0,\,1)$ na transição para escoamento anular/névoa $\bar{\alpha}_g > 0.75$):
+### 5.11 Equal-Mass Void Drift — EMVD (Lahey & Moody, 1977) (`void_drift_model`)
+PySubchannel adopts equal-mass turbulent exchange (**EM**, zero net turbulent mass transfer, $\Delta\dot{m}_{\text{turb}} = 0$), with the option to enable the **Lahey & Moody (1977) *Void Drift* model** (**EMVD**) via `SolverConfig.void_drift_model`:
+1. **Pure EM (`"none"`, default):** $\Delta h_{\text{eq},g}^{\text{VD}} \equiv 0$ (aligned with SUBCHANFLOW 2.1 in the OECD/NEA PSBT validation, Table 7).
+2. **EMVD — Lahey & Moody (1977) (`"lahey_moody"`):** in two-phase flow between adjacent subchannels $(i, j)$ with distinct mass fluxes ($G_i \ne G_j$), the vapor phase tends to migrate toward the higher-mass-flux subchannel up to the equilibrium void distribution (with linear attenuation $f_{\text{ann}}(\bar{\alpha}_g) = \text{clip}((1 - \bar{\alpha}_g)/0.25,\,0,\,1)$ across the annular/mist transition $\bar{\alpha}_g > 0.75$):
    $$(\alpha_i - \alpha_j)_{\text{eq}} = f_{\text{ann}}(\bar{\alpha}_g)\,K_M\,\bar{\alpha}_g\,\frac{G_i - G_j}{\bar{G}_g}, \qquad \bar{\alpha}_g = \frac{\alpha_i + \alpha_j}{2}, \qquad \bar{G}_g = \frac{|G_i| + |G_j|}{2}$$
-   com constante empírica configurável $K_M = \text{void\_drift\_km} \ge 0$ (padrão canônico $K_M = 1.4$). Mapeando os estados de equilíbrio limitados $\alpha_{\text{eq},i/j} = \text{clip}\!\left(\bar{\alpha}_g \pm \frac{1}{2}(\alpha_i - \alpha_j)_{\text{eq}},\,0,\,1\right)$ via título saturado exato $x(\alpha) = \frac{\alpha\rho_g}{\alpha\rho_g + (1-\alpha)\rho_f}$, obtém-se a diferença de entalpia de equilíbrio equivalente sob troca de massa igual ($\Delta\dot{m}_{\text{turb}} = 0$, concordando em $O(\Delta\alpha^3)$ com $\frac{\rho_f\rho_g}{\bar{\rho}_m^2}h_{fg}\Delta\alpha_{\text{eq}}$ e estritamente limitada a $[-h_{fg}, +h_{fg}]$):
+   with configurable empirical constant $K_M = \text{void\_drift\_km} \ge 0$ (canonical default $K_M = 1.4$). Mapping the clipped equilibrium states $\alpha_{\text{eq},i/j} = \text{clip}\!\left(\bar{\alpha}_g \pm \frac{1}{2}(\alpha_i - \alpha_j)_{\text{eq}},\,0,\,1\right)$ via the exact saturated quality $x(\alpha) = \frac{\alpha\rho_g}{\alpha\rho_g + (1-\alpha)\rho_f}$ yields the equivalent equilibrium enthalpy difference under equal-mass exchange ($\Delta\dot{m}_{\text{turb}} = 0$, agreeing to $O(\Delta\alpha^3)$ with $\frac{\rho_f\rho_g}{\bar{\rho}_m^2}h_{fg}\Delta\alpha_{\text{eq}}$ and strictly bounded to $[-h_{fg}, +h_{fg}]$):
    $$\Delta h_{\text{eq},g}^{\text{VD}} = h_{fg}\,\left[x(\alpha_{\text{eq},i}) - x(\alpha_{\text{eq},j})\right], \qquad q'^T_{g,\text{EMVD}} = w'^T_g\,\left[(h_i - h_j) - \Delta h_{\text{eq},g}^{\text{VD}}\right]$$
-   Quando o canal doador da deriva é monofásico sub-resfriado ($\alpha_{\text{doador}} = 0$), $\Delta h_{\text{eq},g}^{\text{VD}}$ é limitado à magnitude da difusão externa $(h_i - h_j)$ no mesmo sentido para impedir resfriamento não-físico de líquido sub-resfriado. Por antissimetria exata em $(i, j)$, o termo entra de forma estritamente conservativa no lado direito da equação de energia implícita (com sub-relaxação de ponto fixo nas iterações externas SIMPLE), mantendo a matriz diagonalmente dominante (M-matriz), conservação exata de massa ($< 10^{-12}$) e energia ($< 10^{-11}$), simetria 2×2 e redução idêntica ao regime monofásico quando $\bar{\alpha}_g = 0$.
+   When the drift donor channel is single-phase subcooled ($\alpha_{\text{donor}} = 0$), $\Delta h_{\text{eq},g}^{\text{VD}}$ is capped at the magnitude of the outer diffusion $(h_i - h_j)$ in the same direction to prevent unphysical cooling of subcooled liquid. By exact antisymmetry in $(i, j)$, the term enters strictly conservatively on the right-hand side of the implicit energy equation (with fixed-point under-relaxation in the outer SIMPLE iterations), preserving the diagonally dominant M-matrix, exact mass ($< 10^{-12}$) and energy ($< 10^{-11}$) conservation, 2×2 symmetry, and identical reduction to single-phase flow when $\bar{\alpha}_g = 0$.
 
-## 6. Modelagem de Grades Espaçadoras (Onda 1)
+## 6. Spacer Grid Modeling (Wave 1)
 
-### 6.1 Malha Axial Alinhada às Grades
-Quando um conjunto não vazio de grades espaçadoras $\{k = 0, \dots, M-1\}$ é especificado, cada grade de altura de tira $L_{s,k} > 0$ e elevação central $z_{c,k}$ ocupa o intervalo exato $[z_{\text{bot},k}, z_{\text{top},k}] = [\max(0, z_{c,k} - L_{s,k}/2), \min(H, z_{c,k} + L_{s,k}/2)]$ (com ajuste de borda nos extremos $0$ e $H$ para evitar volumes degenerados $< 5\text{ mm}$ e rejeição explícita de sobreposição $z_{\text{top},k} > z_{\text{bot},k+1}$). Cada grade forma exatamente 1 volume axial na malha, e os vãos livres entre grades são subdivididos proporcionalmente ao espaçamento-alvo $\Delta z_{\text{target}} = H / N_z$. Sem grades, a malha permanece uniforme com $N_z$ volumes.
+### 6.1 Count-First Axial Distribution, End Distances, and Grid-Aligned Axial Mesh
+Spacer-grid configuration follows a strict count-first specification ($N = n_{\text{grids}} \ge 0$):
+- When $N = 0$ (bare bundle), **no** spacer grids are inserted, $K_{\text{grid}, n, i} = 0$, and the axial mesh remains uniform with $N_z$ volumes.
+- When $N \ge 1$, axial center elevations $\{z_{c,k}\}_{k=0}^{N-1} \subset [0, H]$ are determined by `spacing_mode`:
+  1. **Equal spacing (`spacing_mode = "uniform"`, default)** with end-to-bundle-end distances $d_{\text{bot}} \ge 0$ (`bottom_end_distance`, from $z = 0$ to Grid 1 center) and $d_{\text{top}} \ge 0$ (`top_end_distance`, from Grid $N$ center to $z = H$):
+     - Default end distances (when omitted): $d_{\text{bot}} = d_{\text{top}} = H / (N + 1)$.
+     - For $N = 1$: $z_{c,0} = d_{\text{bot}}$ if only $d_{\text{bot}}$ is given, $H - d_{\text{top}}$ if only $d_{\text{top}}$ is given, or $\frac{1}{2}[d_{\text{bot}} + (H - d_{\text{top}})]$ when both are given ($d_{\text{bot}} + d_{\text{top}} \le H$).
+     - For $N \ge 2$ (requiring $d_{\text{bot}} + d_{\text{top}} < H$):
+       $$\Delta z_{\text{span}} = \frac{(H - d_{\text{top}}) - d_{\text{bot}}}{N - 1}, \qquad z_{c,k} = d_{\text{bot}} + k\,\Delta z_{\text{span}} \quad (k = 0, \dots, N-1)$$
+       which satisfies $z_{c,0} = d_{\text{bot}}$, $H - z_{c,N-1} = d_{\text{top}}$, and reduces identically to $z_{c,k} = (k+1)H/(N+1)$ when $d_{\text{bot}} = d_{\text{top}} = H/(N+1)$.
+  2. **Individual positions (`spacing_mode = "individual"`):** each grid $k$ specifies its own elevation $z_{c,k}$ (or bottom face $z_{\text{bot},k}$), with implied end distances $d_{\text{bot}} = z_{c,0}$ and $d_{\text{top}} = H - z_{c,N-1}$ and arbitrary inter-grid pitches $\Delta z_k = z_{c,k} - z_{c,k-1}$.
+- Each grid of strap height $L_{s,k} > 0$ and center elevation $z_{c,k}$ occupies the exact interval $[z_{\text{bot},k}, z_{\text{top},k}] = [\max(0, z_{c,k} - L_{s,k}/2), \min(H, z_{c,k} + L_{s,k}/2)]$ (with edge snapping at $0$ and $H$ to avoid degenerate volumes $< 5\text{ mm}$ and explicit rejection of overlaps $z_{\text{top},k} > z_{\text{bot},k+1}$). Each grid forms exactly 1 axial volume in the mesh, and the bare spans between grids are subdivided proportionally to the target spacing $\Delta z_{\text{target}} = H / N_z$.
+- **Uniform vs. individual grid definitions (`definition_mode`):**
+  - `definition_mode = "uniform"` (default): all $N$ grids share the same constructive type, pressure-loss model, dimensions, and mixing parameters.
+  - `definition_mode = "individual"`: each grid $k \in \{0, \dots, N-1\}$ independently defines its own constructive type (`nmv`/`simple`/`support` without vanes, `ifm` mixing-only, or `mv` structural with mixing vanes), pressure-loss model (heterogeneous loss models across axial stations are natively compiled per cell into SoA), geometry, and mixing parameters.
 
-### 6.2 Perda de Carga Localizada ($K_{\text{grid}, n, i}$) e Banco de Dados de Grades (`spacer_grids.yaml`)
-Todas as características geométricas padrão de grades espaçadoras (espessuras e alturas de tiras, dimensões de aletas, coeficientes de arrasto por elemento e forma da Tabela A.1, constantes de correlação e bancos Westinghouse 17×17, KWU 16×16, PSBT B5, Karoutas 1995 AS e Santos 2012 CDTN ASC) residem no banco de dados modular `src/pysubchannel/data/spacer_grids.yaml`. No volume axial $n$ ocupado pela grade $k$, o coeficiente efetivo de perda localizada $K_{\text{eff}, n, i}$ suporta quatro formulações selecionáveis por grade:
-1. **Direta (`direct`):** $K_{\text{eff}, n, i} = K_{\text{loss}, k, i}$ (escalar uniforme ou diferenciado por subcanal).
-2. **Rehme (1973) (`rehme`):** a partir da razão de bloqueio projetada $\varepsilon_{k,i} = A_{\text{proj},k,i} / A_i \in [0, 0.9)$ e do número de Reynolds local $\text{Re}_{n,i} = |\dot{m}_{\text{mid}}| D_{h,i} / (A_i \mu_{\text{mid}})$,
+### 6.2 Localized Pressure Loss ($K_{\text{grid}, n, i}$) and File-Backed YAML Grid Presets
+All standard geometric characteristics of spacer grids (strap thicknesses and heights, vane dimensions, element and form drag coefficients according to Chun & Oh 1998 and In et al. 2002, correlation constants, and individual grid templates) reside in the modular database `src/pysubchannel/data/spacer_grids.yaml`, complemented by the peer-reviewed experimental/CFD benchmark dataset `src/pysubchannel/data/spacer_grid_dataset.csv` and literature catalog `src/pysubchannel/data/pwr_spacer_grid_literature_catalog.csv`. Axial spacer-grid distribution presets are **never hardcoded** in source code: built-in presets are loaded dynamically from individual YAML files in `src/pysubchannel/data/spacer_grid_presets/` (`uniform_mv.yaml`, `vera_17x17.yaml`, `beavrs_17x17.yaml`, `psbt_b5.yaml`), and custom user-saved distributions are stored and discovered dynamically as YAML files in the dedicated user presets directory (`~/.pysubchannel/spacer_grid_presets/` or `PYSUBCHANNEL_USER_GRID_PRESETS_DIR`).
+
+#### Direct Loss Contract (`loss_model = "direct"`)
+The legacy single mid-plane shortcut (`legacy_mid` / `k_grid_mid`) is removed. Whenever `loss_model = "direct"` is chosen for a grid (uniformly or individually) without inheriting `k_loss` from a preset or template, an explicit non-negative `k_loss` value is **mandatory**; when any mechanistic or empirical loss model (`rehme`, `detailed_geometric`, `chun_oh_in`, `in_2002_vane`, `idelchik`, `cigarini_donne`, `ctf_paik`) is selected, `k_loss` is unused and $K_{\text{eff}, n, i}$ is evaluated strictly from the grid geometry and flow state.
+
+#### Geometric Blockage & Vane-Presence Invariant
+A spacer grid is classified as **vaned** (`has_vanes = True`) if and only if its vane angle $\theta_v > 0$, its vane drag type is not `"none"`, and it has positive projected vane area ($\varepsilon_{\text{vane}} > 0$ or $N_v A_{\text{blade}} > 0$). When a grid has **no vanes** (`has_vanes = False`, including `vane_pattern = "none"` selected at bank/preset level or $\theta_v = 0$):
+- Projected vane blockage is strictly $\varepsilon_{\text{vane}, i} = 0$;
+- Vane form drag is strictly $K_{\text{form}}^{\text{mix}} = 0$;
+- Directed swirl coefficient is strictly $C_{\text{vane}, 0} = 0$;
+- The YHL vane enhancement factor is strictly $1.0$;
+- Post-grid mixing enhancement does not apply a mixing-vane $\Delta\beta_{\text{mv}}$ or vane swirl decay length, reducing to zero (or structural wake baseline when `angle_dependent` is selected).
+
+When actual strap thickness $t_s > 0$ is provided on a square bundle of pitch $P$ and wall distance $w_{\text{dist}}$, the per-subchannel strap projected blockage $\varepsilon_{\text{strap}, i} = A_{s,\text{strap}, i} / A_{0, i}$ and wetted area ratio $A_{f, i} / A_{0, i}$ are computed from the exact geometry and respected across **all** geometric pressure-loss models (`rehme`, `detailed_geometric`, `chun_oh_in`, `idelchik`, `cigarini_donne`, `ctf_paik`, `in_2002_vane`):
+- Interior: $A_{s,\text{strap}} = 2 P t_s - t_s^2$, $A_f = 4(P - t_s)L$;
+- Edge (with outer strap): $A_{s,\text{strap}} = (P + w_{\text{dist}})t_s - t_s^2$, $A_f = (2 w_{\text{dist}} + P - 2 t_s)L$;
+- Corner: $A_{s,\text{strap}} = 2 w_{\text{dist}} t_s - t_s^2$, $A_f = 2(w_{\text{dist}} - t_s)L$.
+
+In axial volume $n$ occupied by grid $k$, the effective localized loss coefficient $K_{\text{eff}, n, i}$ supports eight selectable formulations per grid:
+1. **Direct (`direct`):** $K_{\text{eff}, n, i} = K_{\text{loss}, k, i}$ (uniform scalar or differentiated per subchannel).
+2. **Rehme (1973) (`rehme`):** from the effective projected blockage ratio $\varepsilon_{k,i} \in [0, 0.9)$ (computed from exact strap/component/vane dimensions when `strap_thickness` is provided, or `blockage_ratio` otherwise) and local Reynolds number $\text{Re}_{n,i} = |\dot{m}_{\text{mid}}| D_{h,i} / (A_i \mu_{\text{mid}})$,
    $$C_v(\text{Re}) = \min\!\left(20.0,\; 3.5 + 73.14\,\text{Re}^{-0.264} + 2.79 \times 10^{10}\,\text{Re}^{-2.79}\right), \qquad K_{\text{Rehme}, n, i} = C_v(\text{Re}_{n,i})\,\varepsilon_{k,i}^2$$
-   com $\text{Re} \ge 10^3$ na avaliação de $C_v$.
-3. **Decomposição Geométrica Simplificada (`detailed_geometric`):** compatibilidade legada com soma estática $(C_{d,\text{strap}}\varepsilon_{\text{strap}} + C_{d,\text{spring}}\varepsilon_{\text{spring}} + C_{d,\text{vane}}\varepsilon_{\text{vane}})/(1-\varepsilon_{\text{tot}})^2 + f_{\text{strap}}(L/D_h)\varepsilon_{\text{strap}}/(1-\varepsilon_{\text{tot}})^2$.
-4. **Modelo Mecanístico Completo — Chun & Oh (1998), In et al. (2002) e Santos (2012, Anexo A, pp. 178–180) (`chun_oh_in`):** baseado no balanço de forças hidráulicas com áreas projetadas e molhadas exatas de cada elemento construtivo da grade (tiras de espessura $t_s$ e altura $L$, molas, apoios/*dimples*, soldas e aletas misturadoras) e dependência dinâmica do número de Reynolds local $\text{Re} = U_0 D_h / \nu$ e do número de Reynolds na altura da tira $\text{Re}_L = U_0 L / \nu$:
-   $$\Delta p = K\,\frac{\rho U_0^2}{2}, \qquad K = K_{\text{forma}}^{\text{grade}} + K_{\text{atrito}}^{\text{grade}} + K_{\text{atrito}}^{\text{feixe}} + K_{\text{forma}}^{\text{mistura}}$$
-   - **Perda de forma estrutural ($K_{\text{forma}}^{\text{grade}}$, Eq. A.2–A.3 & Tabela A.1):** com razão de área bloqueada por elemento $\varepsilon_m = A_{s,m}/A_0$ e bloqueio estrutural total $\varepsilon = \min(0.85, \sum_m \varepsilon_m)$:
-     - Modo por componentes (`chun_oh_form_mode="components"`, padrão):
-       $$K_{\text{forma}}^{\text{grade}} = \sum_{m} \frac{C_{d,m}\,\varepsilon_m}{(1 - \varepsilon_m)^2}$$
-       com $C_{d,m}$ lidos de `spacer_grids.yaml` (Tabela A.1 de Santos, 2012, p. 179): tira reta $0.90$, tira arredondada $0.45$, mola horizontal $0.45$, mola vertical $1.20$, apoio horizontal $0.45$, apoio oval $0.76$, solda a montante $1.17$, solda a jusante $0.42$.
-     - Modo semiempírico In et al. (2002) (`chun_oh_form_mode="in_2002"`, $3\times 10^4 < \text{Re} < 10^5$):
-       $$C_{d,g}(\text{Re}) = 2.75 - 0.27\log_{10}(\text{Re}), \qquad K_{\text{forma}}^{\text{grade}} = \frac{C_{d,g}(\text{Re})\,\varepsilon}{(1 - \varepsilon)^2}$$
-   - **Projeção geométrica exata de tiras e área molhada:** quando `strap_thickness` $t_s > 0$ é informado em um feixe quadrado de passo $P$ e distância de parede $w_{\text{dist}}$, o compilador calcula exatamente para cada subcanal:
-     - Interno: $A_{s,\text{tira}} = 2 P t_s - t_s^2$, $A_f = 4(P - t_s)L$;
-     - Borda (com tira periférica): $A_{s,\text{tira}} = (P + w_{\text{dist}})t_s - t_s^2$, $A_f = (2 w_{\text{dist}} + P - 2 t_s)L$;
-     - Canto: $A_{s,\text{tira}} = 2 w_{\text{dist}} t_s - t_s^2$, $A_f = 2(w_{\text{dist}} - t_s)L$.
-     Para aletas misturadoras de área de pá $A_{\text{pá}}$, ângulo $\theta_v$ e multiplicidade $N_v$ por subcanal, $A_v = N_v A_{\text{pá}}\sin\theta_v$ e $\varepsilon_v = A_v / A_0$.
-   - **Atrito de camada limite sobre as tiras ($K_{\text{atrito}}^{\text{grade}}$, Eq. A.4–A.6):** placa plana com transição laminar $\to$ turbulenta em $\text{Re}_{L,\text{crit}} = 30\,000$ ($L_t = L\min(1, \text{Re}_{L,\text{crit}}/\text{Re}_L)$, $\text{Re}_{L_t} = \min(\text{Re}_L, \text{Re}_{L,\text{crit}})$):
-     $$C_{f,\text{lam}} = \frac{1.328}{\sqrt{\text{Re}_{L_t}}}, \qquad C_{f,\text{tur}} = \frac{0.455}{\left(\log_{10}\text{Re}_L\right)^{2.58}}, \qquad K_{\text{atrito}}^{\text{grade}} = \left(C_{f,\text{lam}}\frac{L_t}{L} + \frac{\max[C_{f,\text{tur}}(L - L_t), 0]}{L}\right)\frac{A_f / A_0}{(1 - \varepsilon)^2}$$
-   - **Atrito acelerado no feixe de varetas dentro da grade ($K_{\text{atrito}}^{\text{feixe}}$, Eq. A.7–A.9):** com $\lambda(\text{Re}) = 0.184\,\text{Re}^{-0.2}$ para $\text{Re} > 3\times 10^4$, $0.316\,\text{Re}^{-0.25}$ para $2300 \le \text{Re} \le 3\times 10^4$ e $64/\text{Re}$ para $\text{Re} < 2300$:
-     $$K_{\text{atrito}}^{\text{feixe}} = \frac{\lambda(\text{Re})\,(L / D_h)}{(1 - \varepsilon)^2}$$
-     No solver de subcanal (onde o atrito nu $\lambda_{\text{solver}}(\text{Re})\,L/D_h$ já integra a equação de momento axial da célula), soma-se apenas o **excesso por contração** $\Delta K_{\text{atrito}}^{\text{feixe}} = K_{\text{atrito}}^{\text{feixe}} - \lambda_{\text{solver}}(\text{Re})\,(L/D_h)$ (sem dupla contagem), de modo que a perda total da célula reproduza exatamente Eq. (A.2).
-   - **Perda de forma do dispositivo misturador ($K_{\text{forma}}^{\text{mistura}}$, Eq. A.10 & Tabela A.1):**
-     $$K_{\text{forma}}^{\text{mistura}} = C_{dm}\,\frac{A_v}{A_0}$$
-     com $C_{dm} = 1.17$ (Chun & Oh, 1998 — aletas *split* AS) ou $C_{dm} = 0.72$ (In et al., 2002 — aletas 22° / ASC), lidos de `spacer_grids.yaml`.
+   with $\text{Re} \ge 10^3$ when evaluating $C_v$.
+3. **Simplified Geometric Decomposition (`detailed_geometric`):** static sum $(C_{d,\text{strap}}\varepsilon_{\text{strap},i} + C_{d,\text{spring}}\varepsilon_{\text{spring}} + C_{d,\text{vane}}\varepsilon_{\text{vane},i})/(1-\varepsilon_{\text{tot},i})^2 + f_{\text{strap}}(L/D_{h,i})\varepsilon_{\text{strap},i}/(1-\varepsilon_{\text{tot},i})^2$, respecting `strap_thickness` and zeroing $\varepsilon_{\text{vane},i}$ for no-vane grids.
+4. **Full Mechanistic Model — Chun & Oh (1998) and In et al. (2002) (`chun_oh_in`):** based on the hydraulic force balance using the exact projected and wetted areas of each structural element of the grid (straps of thickness $t_s$ and height $L$, springs, *dimples*, welds, and mixing vanes) and dynamic dependence on the local Reynolds number $\text{Re} = U_0 D_h / \nu$ and strap-height Reynolds number $\text{Re}_L = U_0 L / \nu$:
+   $$\Delta p = K\,\frac{\rho U_0^2}{2}, \qquad K = K_{\text{form}}^{\text{grid}} + K_{\text{fric}}^{\text{grid}} + K_{\text{fric}}^{\text{bundle}} + K_{\text{form}}^{\text{mix}}$$
+   - **Structural form loss ($K_{\text{form}}^{\text{grid}}$):** with element blockage ratio $\varepsilon_m = A_{s,m}/A_0$ and total structural blockage $\varepsilon = \min(0.85, \sum_m \varepsilon_m)$:
+     - Component-sum mode (`chun_oh_form_mode="component_sum"`, default):
+       $$K_{\text{form}}^{\text{grid}} = \sum_{m} \frac{C_{d,m}\,\varepsilon_m}{(1 - \varepsilon_m)^2}$$
+       with $C_{d,m}$ read from `spacer_grids.yaml` (Chun & Oh, 1998; In et al., 2002): straight strap $0.90$, rounded strap $0.45$, horizontal spring $0.45$, vertical spring $1.20$, horizontal dimple $0.45$, oval dimple $0.76$, upstream weld $1.17$, downstream weld $0.42$.
+     - Semi-empirical In et al. (2002) mode (`chun_oh_form_mode="in_reynolds"`, $3\times 10^4 < \text{Re} < 10^5$):
+       $$C_{d,g}(\text{Re}) = 2.75 - 0.27\log_{10}(\text{Re}), \qquad K_{\text{form}}^{\text{grid}} = \frac{C_{d,g}(\text{Re})\,\varepsilon}{(1 - \varepsilon)^2}$$
+   - For mixing vanes of blade area $A_{\text{blade}}$, angle $\theta_v$, and multiplicity $N_v$ per subchannel, $A_v = N_v A_{\text{blade}}\sin\theta_v$ and $\varepsilon_v = A_v / A_0$.
+   - **Boundary-layer friction on the straps ($K_{\text{fric}}^{\text{grid}}$, Eq. A.4–A.6):** flat plate with laminar $\to$ turbulent transition at $\text{Re}_{L,\text{crit}} = 30\,000$ ($L_t = L\min(1, \text{Re}_{L,\text{crit}}/\text{Re}_L)$, $\text{Re}_{L_t} = \min(\text{Re}_L, \text{Re}_{L,\text{crit}})$):
+     $$C_{f,\text{lam}} = \frac{1.328}{\sqrt{\text{Re}_{L_t}}}, \qquad C_{f,\text{tur}} = \frac{0.455}{\left(\log_{10}\text{Re}_L\right)^{2.58}}, \qquad K_{\text{fric}}^{\text{grid}} = \left(C_{f,\text{lam}}\frac{L_t}{L} + \frac{\max[C_{f,\text{tur}}(L - L_t), 0]}{L}\right)\frac{A_f / A_0}{(1 - \varepsilon)^2}$$
+   - **Accelerated rod-bundle friction inside the grid ($K_{\text{fric}}^{\text{bundle}}$, Eq. A.7–A.9):** with $\lambda(\text{Re}) = 0.184\,\text{Re}^{-0.2}$ for $\text{Re} > 3\times 10^4$, $0.316\,\text{Re}^{-0.25}$ for $2300 \le \text{Re} \le 3\times 10^4$, and $64/\text{Re}$ for $\text{Re} < 2300$:
+     $$K_{\text{fric}}^{\text{bundle}} = \frac{\lambda(\text{Re})\,(L / D_h)}{(1 - \varepsilon)^2}$$
+     In the subchannel solver (where bare friction $\lambda_{\text{solver}}(\text{Re})\,L/D_h$ is already included in the cell axial momentum equation), only the **contraction excess** $\Delta K_{\text{fric}}^{\text{bundle}} = K_{\text{fric}}^{\text{bundle}} - \lambda_{\text{solver}}(\text{Re})\,(L/D_h)$ is added (avoiding double counting), so that the total cell loss reproduces Eq. (A.2) exactly.
+   - **Mixing-device form loss ($K_{\text{form}}^{\text{mix}}$, Eq. A.10 & Table A.1):**
+     $$K_{\text{form}}^{\text{mix}} = C_{dm}\,\frac{A_v}{A_0}$$
+     with $C_{dm} = 1.17$ (Chun & Oh, 1998 — *split* vanes AS) or $C_{dm} = 0.72$ (In et al., 2002 — 22° vanes / ASC), read from `spacer_grids.yaml` ($0$ when `has_vanes = False`).
+5. **Idel'chik (1986) (`idelchik`):** geometric orifice contraction-expansion loss $K = \left[\left(\sqrt{0.5\,\varepsilon_{k,i}} + \varepsilon_{k,i}\right)/(1 - \varepsilon_{k,i})\right]^2$.
+6. **Cigarini–Donne (1988) (`cigarini_donne`):** bounded Rehme correlation $K = \min\!\left(C_v(\text{Re})\,\varepsilon_{k,i}^2,\; 2.0\right)$.
+7. **CTF / Paik (`ctf_paik`):** $K = \min\!\left(20.0,\; 196.0\,\text{Re}^{-0.333}\right)\,\varepsilon_{k,i}^2$.
+8. **In et al. (2002) Vaned (`in_2002_vane`):** compact empirical-mechanistic formulation using structural blockage $\varepsilon$, vane area ratio $\varepsilon_v$, vane angle $\theta_v$, strap height $L$, and local $\text{Re}$:
+   $$K = \frac{1.32\,\varepsilon + 1.15\,\varepsilon_v (\tan\theta_v)^{1.15} + \left(2.2\,C_{f,\text{tur}}(\text{Re}_L) + 0.184\,\text{Re}^{-0.20}\right)(L/D_h)}{(1 - \varepsilon)^2}$$
+   (with bare rod friction $\lambda_{\text{solver}}\,L/D_h$ subtracted in the solver to avoid double counting, and vane term identically $0$ when $\theta_v = 0$ or `has_vanes = False`).
 
-No kernel de momento axial, soma-se $K_{\text{eff}, n, i} = K_{\text{grid}, n, i} + C_v(\text{Re}_{n,i})\,\varepsilon_{\text{Rehme}, n, i}^2 + K_{\text{Chun-Oh,excess}, n, i}(\text{Re}_{n,i}, \text{Re}_{L,n,i})$, multiplicado por $\phi_{\text{grid}}^2$ em regime bifásico.
+In the axial momentum kernel, $K_{\text{eff}, n, i} = K_{\text{grid}, n, i} + C_v(\text{Re}_{n,i})\,\varepsilon_{\text{Rehme}, n, i}^2 + K_{\text{dynamic}, n, i}(\text{Re}_{n,i}, \text{Re}_{L,n,i})$ is added, multiplied by $\phi_{\text{grid}}^2$ in two-phase flow.
 
-### 6.3 Intensificação de Mistura Turbulenta e Decaimento Axial ($\beta_{\text{eff}}$)
-A jusante de cada grade $k$ ($z_{\text{mid}, n} \ge z_{\text{top},k}$, $\Delta z_k = z_{\text{mid},n} - z_{\text{top},k}$), com $D_{h,g} = \frac{1}{2}(D_{h,\text{from}[g]} + D_{h,\text{to}[g]})$, suportam-se dois modelos selecionáveis via `mixing_decay_model`:
-1. **Exponencial clássico (`exponential`, padrão):**
+### 6.3 Turbulent Mixing Enhancement and Axial Decay ($\beta_{\text{eff}}$)
+Downstream of each grid $k$ ($z_{\text{mid}, n} \ge z_{\text{top},k}$, $\Delta z_k = z_{\text{mid},n} - z_{\text{top},k}$), with $D_{h,g} = \frac{1}{2}(D_{h,\text{from}[g]} + D_{h,\text{to}[g]})$, three models selectable via `mixing_decay_model` are supported:
+1. **Classic Exponential (`exponential`, default):**
    $$\Delta\beta_{k}(n, g) = \Delta\beta_{0,k} \exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{mix},k}\,D_{h,g}}\right)$$
-2. **Yang & Chung (1996b) — Correlação de turbulência pós-grade (Santos, 2012, Eq. 2.22, p. 42 & Fig. 4.4/4.5/4.16) (`yang_chung_1996`):**
+   When `has_vanes = False` and `delta_beta_mv` is not explicitly forced for a no-vane structural grid, $\Delta\beta_{0,k} = 0$.
+2. **Yang & Chung (1996b) — Post-grid turbulence correlation (`yang_chung_1996`):**
    $$\Delta\beta_{k}(n, g) = \Delta\beta_{0,k} \exp\!\left(-c_{\text{YC}}\left(\frac{\Delta z_k}{D_{h,g}} + z_{0,\text{YC}}\right)\right)$$
-   com $c_{\text{YC}} = 0.387$ e $z_{0,\text{YC}} = 0.57$ (e amplitude nominal $A_{\text{YC}} = 3.97558\,\beta_{\text{bare}}$ quando `delta_beta_mv` não é sobrescrito), capturando o rápido decaimento da turbulência nos primeiros $10\text{–}15\,D_h$ verificado por LDV em Yang & Chung (1996b) e Santos (2012).
+   with $c_{\text{YC}} = 0.387$ and $z_{0,\text{YC}} = 0.57$ (read from `spacer_grids.yaml`), capturing the rapid turbulence decay over the first $10\text{–}15\,D_h$ verified by LDV in Yang & Chung (1996b).
+3. **Geometry- and Angle-Dependent Mixing & Swirl Decay (`angle_dependent`, Tas-Koehler 2020 / Navarro & Santos 2009 / Busco-Xiong 2020):**
+   Derives both the initial intensity and axial decay rate directly from the grid's actual vane angle $\theta_v$, projected vane area $\varepsilon_v$, and structural blockage $\varepsilon$:
+   - **No-vane structural grid (`has_vanes = False` or $\theta_v \le 0.1^\circ$):**
+     $$k_{\text{dec}} = 0.29\;D_h^{-1}\;(\lambda \approx 3.45\,D_h), \qquad \Delta\beta_{0,\text{nmv}} = 0.045\,\varepsilon^2, \qquad C_{\text{vane},0} = 0$$
+   - **Mixing-vane grid (`has_vanes = True`, $\theta_v > 0.1^\circ$):**
+     $$SFI_0(\theta_v) = \text{clip}\!\left(0.12 + 0.48\sin\theta_v - 0.08\max\!\left(0, \frac{\theta_v^\circ - 33}{7}\right)^2,\; 0.14,\; 0.44\right)$$
+     $$k_{\text{dec}}(\theta_v) = \max\!\left(0.03,\; 0.092 + 0.0030\,(\theta_v^\circ - 15)\right)\;D_h^{-1}$$
+     $$\Delta\beta_k(n, g) = \Delta\beta_{0,k}\,\exp\!\left(-k_{\text{dec}}(\theta_v)\,\frac{\Delta z_k}{D_{h,g}}\right)$$
+     with $\Delta\beta_{0,k} = \Delta\beta_{\text{mv}}$ if explicitly set $> 0$, or geometrically scaled $\Delta\beta_{0,k} = 0.08\,SFI_0(\theta_v)\,(\varepsilon_v / 0.14)$ otherwise.
 
-A combinação entre múltiplas grades usa $\beta_{\text{eff}}(n, g) = \beta_{\text{bare}} + \mathcal{S}_k\big[\Delta\beta_k(n, g)\big]$, onde $\mathcal{S}_k \in \{\text{max}, \text{nearest}, \text{sum}\}$.
+Combination across multiple grids uses $\beta_{\text{eff}}(n, g) = \beta_{\text{bare}} + \mathcal{S}_k\big[\Delta\beta_k(n, g)\big]$, where $\mathcal{S}_k \in \{\text{max}, \text{nearest}, \text{sum}\}$.
 
-### 6.4 Fluxo Cruzado Direcionado por Aletas Misturadoras (Split-Vane) e Decaimento do Movimento Secundário ($SF$)
-Cada grade com aletas misturadoras define um padrão de orientação por gap $s_{\text{vane}, k, g} \in [-1, +1]$ (`none`, `checkerboard_swirl`, `uniform_x`, `uniform_y` ou vetor customizado $(N_{\text{gap}},)$). No padrão canônico `checkerboard_swirl` (Westinghouse/PSBT) sobre gaps internos, $s_x(i_x, i_y) = (-1)^{i_x + i_y}$ e $s_y(i_x, i_y) = -(-1)^{i_x + i_y}$, garantindo divergência líquida nula em todos os subcanais internos. O coeficiente direcionado com decaimento axial exponencial simples ou em duas escalas (campo próximo de *crossflow* rápido $\lambda_{\text{near}}$ + campo distante de vórtice/*swirl* $\lambda_{\text{vane}}$, calibrado nos dados LDV de Santos, 2012) é:
+### 6.4 Mixing-Vane Directed Crossflow (Split-Vane) and Secondary-Flow Decay ($SF$)
+Each grid with mixing vanes defines a per-gap orientation pattern $s_{\text{vane}, k, g} \in [-1, +1]$ (`none`, `checkerboard_swirl`, `uniform_x`, `uniform_y`, or custom vector $(N_{\text{gap}},)$). In the canonical `checkerboard_swirl` pattern over interior gaps, $s_x(i_x, i_y) = (-1)^{i_x + i_y}$ and $s_y(i_x, i_y) = -(-1)^{i_x + i_y}$, guaranteeing zero net divergence in every interior subchannel. The directed coefficient with single-exponential or two-scale axial decay (rapid near-field *crossflow* $\lambda_{\text{near}}$ + far-field vortex/*swirl* $\lambda_{\text{vane}}$) is:
 $$f_{\text{decay},k}(\Delta z_k, D_{h,g}) = w_{\text{near},k}\exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{near},k}\,D_{h,g}}\right) + (1 - w_{\text{near},k})\exp\!\left(-\frac{\Delta z_k}{\lambda_{\text{vane},k}\,D_{h,g}}\right)$$
 $$C_{\text{vane}}(n, g) = \mathcal{S}_k\!\left[s_{\text{vane},k,g}\,C_{\text{vane},0,k}\,f_{\text{decay},k}(\Delta z_k, D_{h,g})\right]$$
-com redução exata ao decaimento exponencial único quando $w_{\text{near},k} = 0$. Os valores referenciais extraídos de Santos (2012) e armazenados em `spacer_grids.yaml` distinguem claramente o regime de mistura:
-- **Grade AS *swirl*-dominante (Karoutas et al., 1995; Santos, 2012, Fig. 4.7):** $SF_0 = 0.218$, $\lambda_{\text{vane}} = 15.09\,D_h$ ($R^2 = 0.996$);
-- **Grade ASC *crossflow*-dominante com corte (CDTN; Santos, 2012, Fig. 4.18 & Fig. 4.21):** decaimento mais acelerado no campo próximo ($SF_0 = 0.151$, $\lambda_{\text{vane}} = 10.08\,D_h$ em 1 escala, $R^2 = 0.952$; ou 2 escalas com $R^2 = 0.998$).
+reducing exactly to single-exponential decay when $w_{\text{near},k} = 0$. The reference secondary-flow value stored in `spacer_grids.yaml` refers to the *split-vane* AS grid:
+- **Swirl-dominated AS grid (Karoutas et al., 1995, NURETH-7):** $SF_0 = 0.2182$, $\lambda_{\text{vane}} = 15.09\,D_h$.
 
-Para validação quantitativa contra medidas LDV/PIV (Santos, 2012, Eq. 3.34 e 3.60, pp. 83 e 104), define-se o **Índice de Movimento Secundário Médio por plano axial ($SF$):**
+For quantitative validation against LDV/PIV measurements, the **Plane-Averaged Secondary Flow Index ($SF$)** is defined as:
 $$SF_{\text{sub}}(z_n) = \frac{\sum_{g \in \mathcal{G}_{\text{eval}}} s_g \left|v_{\text{lat}, n, g}\right|}{\sum_{g \in \mathcal{G}_{\text{eval}}} s_g \bar{u}_{\text{ax}, n, g}}, \qquad v_{\text{lat}, n, g} = \frac{w'_{n+1, g}}{\bar{\rho}_{n+1, g}\,s_g}$$
-Dois modos de acoplamento são selecionáveis via `SolverConfig.vane_crossflow_mode`:
-1. **`momentum` (padrão, conservativo via SIMPLE):** define $C_{\text{vane}}(n, g)$ como a razão adimensional de deflexão lateral alvo ($v_{\text{vane}} / u_{\text{ax}}$, com $C_{\text{vane},0} = 2\,\varepsilon_{\text{vane}}\sin\theta_v\cos\theta_v$ por padrão) e $w'_{\text{vane}, n, g} = C_{\text{vane}}(n, g)\,\bar{G}_{g, n+1}\,s_g$, adicionando no RHS da equação discreta de momento lateral do gap $g$ (Seção 3.4) o termo consistente de impulso convectivo + equilíbrio de arrasto das aletas:
+Two coupling modes are selectable via `SolverConfig.vane_crossflow_mode`:
+1. **`momentum` (default, conservative via SIMPLE):** defines $C_{\text{vane}}(n, g)$ as the dimensionless target lateral deflection ratio ($v_{\text{vane}} / u_{\text{ax}}$, with $C_{\text{vane},0} = 2\,\varepsilon_{\text{vane}}\sin\theta_v\cos\theta_v$ by default) and $w'_{\text{vane}, n, g} = C_{\text{vane}}(n, g)\,\bar{G}_{g, n+1}\,s_g$, adding to the RHS of the discrete lateral momentum equation of gap $g$ (Section 3.4) the consistent convective-impulse + vane-drag-equilibrium term:
    $$F_{\text{vane}, g, n} = \left(a_{\text{inert}, g, n} + a_{\text{fric}, g, n}\right) w'_{\text{vane}, n, g} - \frac{u_{\text{prev}, g, n}}{\Delta z_n}\,w'_{\text{vane}, n-1, g}$$
-   No limite de gradiente transversal nulo ($\Delta P = 0$), a decomposição $\tilde{w}' = w' - w'_{\text{vane}}$ elimina o atraso inercial artificial da malha axial e reproduz exatamente $w'_g(z) = C_{\text{vane}}(z)\,\bar{G}_g\,s_g$ desde a face superior da grade ($z = z_{\text{top}}$), enquanto o desvio induzido por pressão $\tilde{w}'$ obedece integralmente à equação SIMPLE e impõe continuidade exata em todos os volumes ($< 10^{-12}$).
-2. **`thermal` (didático, troca térmica direcionada sem alterar $P'$):** decompõe $C_{\text{vane}}$ na camada de pré-processamento em sua projeção de divergência nula $C_{\text{swirl}}$ ($\sum_{g \in \mathcal{G}(i)} S_{i,g}\,C_{\text{swirl}, g} = 0$) e componente residual $C_{\text{disp}} = C_{\text{vane}} - C_{\text{swirl}}$, aplicando advecção direcional de vórtice $w'_{\text{swirl}, g} = C_{\text{swirl}}(n, g)\,\bar{G}_g s_g$ e dispersão simétrica $\frac{1}{2}|C_{\text{disp}}|\,\bar{G}_g s_g$ na equação de energia implícita, preservando estritamente dominância diagonal, entalpia uniforme e balanço global de energia ($< 10^{-11}$).
+   In the limit of zero transverse gradient ($\Delta P = 0$), the decomposition $\tilde{w}' = w' - w'_{\text{vane}}$ eliminates the artificial inertial lag of the axial mesh and reproduces exactly $w'_g(z) = C_{\text{vane}}(z)\,\bar{G}_g\,s_g$ starting at the top face of the grid ($z = z_{\text{top}}$), while the pressure-induced deviation $\tilde{w}'$ fully obeys the SIMPLE equation and enforces exact continuity in every volume ($< 10^{-12}$).
+2. **`thermal` (didactic, directed thermal exchange without modifying $P'$):** decomposes $C_{\text{vane}}$ in the preprocessing layer into its divergence-free projection $C_{\text{swirl}}$ ($\sum_{g \in \mathcal{G}(i)} S_{i,g}\,C_{\text{swirl}, g} = 0$) and residual component $C_{\text{disp}} = C_{\text{vane}} - C_{\text{swirl}}$, applying directional swirl advection $w'_{\text{swirl}, g} = C_{\text{swirl}}(n, g)\,\bar{G}_g s_g$ and symmetric dispersion $\frac{1}{2}|C_{\text{disp}}|\,\bar{G}_g s_g$ in the implicit energy equation, strictly preserving diagonal dominance, uniform enthalpy, and global energy balance ($< 10^{-11}$).
 
-### 6.5 Intensificação Convectiva de HTC — Yao, Hochreiter & Leech (1982)
-A jusante de cada grade $k$, o coeficiente convectivo monofásico de Dittus-Boelter na vareta é multiplicado pelo fator pré-compilado `htc_grid_mult(n_z, n_ch)` antes da aplicação do teto de ebulição nucleada de Thom (1965):
+### 6.5 Convective HTC Enhancement — Yao, Hochreiter & Leech (1982)
+Downstream of each grid $k$, the single-phase Dittus-Boelter convective coefficient on the rod is multiplied by the precompiled factor `htc_grid_mult(n_z, n_ch)` before applying the Thom (1965) nucleate-boiling cap:
 $$\frac{\text{Nu}_k(n, i)}{\text{Nu}_0} = \left[1 + 5.55\,\varepsilon_{k,i}^2 \exp\!\left(-0.13\,\frac{\Delta z_k}{D_{h,i}}\right)\right] \left[1 + \varepsilon_{\text{vane}, k, i}^2 \tan^2(\theta_{v,k}) \exp\!\left(-0.34\,\frac{\Delta z_k}{D_{h,i}}\right)\right]^{0.4}$$
-combinado entre grades pelo mesmo operador $\mathcal{S}_k$ (reduzindo exatamente a $1.0$ sem grades).
+combined across grids by the same operator $\mathcal{S}_k$ (reducing exactly to $1.0$ without grids).
 
-### 6.6 Fator de Espaçador no CHF (W-3) — Tong (1972)
-O fluxo crítico de calor efetivo em cada volume aquecido é $q''_{\text{CHF,eff}} = F_s\,q''_{\text{CHF,W3}}$, onde o fator de espaçador de Tong ($F_s \ge 1$) em função do fluxo mássico $G_M = |G| \times 737.3381 \times 10^{-6}\;[\text{Mlbm}/(\text{hr}\cdot\text{ft}^2)]$ e do coeficiente efetivo de difusão térmica $\text{TDC}_{\text{eff}}$ da grade a montante (ajustado pelo espaçamento local entre grades $g_{sp}$ em relação a $0.6604\text{ m} = 26\text{ in}$) é:
-$$F_s = \begin{cases} 1.0 + 0.03\,G_M \left(\dfrac{\text{TDC}_{\text{eff}}}{0.019}\right)^{0.35} & \text{se } \text{TDC}_{\text{eff}} > 0 \\ 1.0 & \text{caso contrário} \end{cases}$$
-Um multiplicador explícito opcional `f_chf_override > 0` na `SpacerGridSpec` sobrepõe $F_s$ diretamente para estudos paramétricos e otimização.
+### 6.6 Spacer Factor in CHF (W-3) — Tong (1972)
+The effective critical heat flux in each heated volume is $q''_{\text{CHF,eff}} = F_s\,q''_{\text{CHF,W3}}$, where the Tong spacer factor ($F_s \ge 1$) as a function of mass flux $G_M = |G| \times 737.3381 \times 10^{-6}\;[\text{Mlbm}/(\text{hr}\cdot\text{ft}^2)]$ and the effective thermal diffusion coefficient $\text{TDC}_{\text{eff}}$ of the upstream grid (adjusted by the local grid spacing $g_{sp}$ relative to $0.6604\text{ m} = 26\text{ in}$) is:
+$$F_s = \begin{cases} 1.0 + 0.03\,G_M \left(\dfrac{\text{TDC}_{\text{eff}}}{0.019}\right)^{0.35} & \text{if } \text{TDC}_{\text{eff}} > 0 \\ 1.0 & \text{otherwise} \end{cases}$$
+An optional explicit multiplier `f_chf_override > 0` in `SpacerGridSpec` directly overrides $F_s$ for parametric and optimization studies.
 
-## 7. Propriedades Termofísicas (IAPWS-IF97)
-Tabela 2D $(P, h)$ para propriedades de líquido ($\rho, T, \mu, k, c_p$) e curvas 1D de saturação em função de $P$ ($T_{sat}, h_f, h_g, \rho_f, \rho_g, \mu_f, \mu_g, \sigma$), consultadas em tempo $O(1)$ dentro dos kernels `@njit`, com cache binário `.npz` (`save_npz`/`load_npz`) para carregamento rápido.
+## 7. Thermophysical Properties (IAPWS-IF97)
+2D table $(P, h)$ for liquid properties ($\rho, T, \mu, k, c_p$) and 1D saturation curves as a function of $P$ ($T_{sat}, h_f, h_g, \rho_f, \rho_g, \mu_f, \mu_g, \sigma$), queried in $O(1)$ time inside `@njit` kernels, with binary `.npz` caching (`save_npz`/`load_npz`) for fast loading.
 
-## 8. Benchmark de Validação OECD/NEA PSBT (Fase I)
-- **Exercício 1 (Subcanais Individuais S1–S4 — Volume I, Tabela 13):** $L = 1.555\text{ m}$, medição em $z = 1.400\text{ m}$ (para S1, casos de referência 1.2211, 1.2223 e 1.2237). No aparato experimental de subcanal único, as folgas junto ao duto isolante aumentam a área de escoamento e o perímetro molhado em relação à célula interna nominal de um feixe ($p^2 - \pi D^2/4 = 87.878\text{ mm}^2$), devendo-se utilizar os valores exatos da Tabela 13 (unidades SI, $D_h = 4A/P_w$):
-  - **S1 (Central típico, 4×1/4 aquecido):** $A = 107.098 \times 10^{-6}\text{ m}^2$, $P_h = 29.845 \times 10^{-3}\text{ m}$, $P_w = 54.645 \times 10^{-3}\text{ m}$ ($D_h = 7.8395 \times 10^{-3}\text{ m}$).
-  - **S2 (Central com tubo guia, 3×1/4 aquecido):** $A = 107.098 \times 10^{-6}\text{ m}^2$, $P_h = 22.384 \times 10^{-3}\text{ m}$, $P_w = 54.645 \times 10^{-3}\text{ m}$.
-  - **S3 (Lateral, 2×1/4 aquecido):** $A = 68.464 \times 10^{-6}\text{ m}^2$, $P_h = 14.923 \times 10^{-3}\text{ m}$, $P_w = 44.923 \times 10^{-3}\text{ m}$.
-  - **S4 (Canto, 1×1/4 aquecido):** $A = 42.592 \times 10^{-6}\text{ m}^2$, $P_h = 7.461 \times 10^{-3}\text{ m}$, $P_w = 33.161 \times 10^{-3}\text{ m}$.
-- **Exercício 2 (Feixe 5×5 B5):** 25 varetas, 36 subcanais, 60 gaps, duto de $64.9\text{ mm}$, $L = 3.658\text{ m}$, distribuição radial Tipo A (3×3 internas = 100%, 16 periféricas = 85%), 17 grades espaçadoras (7 MV, 2 NMV, 8 simples) modeladas via `SpacerGridSpec` e medição nos 4 subcanais centrais em $z = 3.177\text{ m}$ (Run 5.1121, $\alpha_{exp} = 0.1791$).
+## 8. Primary Reference Benchmarks
 
-### 8.2 Benchmarks de Perda de Carga e Movimento Secundário Pós-Grade — Santos (2012, UFMG/CDTN)
-Referência bibliográfica: A. A. C. dos Santos, *"Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR"*, Tese de Doutorado, UFMG/CDTN, Belo Horizonte, Nov. 2012. Todos os dados experimentais, dimensões e referências estão armazenados em `src/pysubchannel/data/benchmarks_santos2012.yaml` e validados por `src/pysubchannel/benchmarks/santos2012.py`:
-- **Propriedades da água a baixa pressão ($5^\circ\text{C} < T < 60^\circ\text{C}$, Eq. 3.16 e 3.18, p. 66, ajustadas da IAPWS-IF97):**
-  $$\rho(T_C) = -4.20822\times 10^{-3}\,T_C^2 - 3.731448\times 10^{-2}\,T_C + 1000.52806\;[\text{kg/m}^3]$$
-  $$\mu(T_C) = -4.88346\times 10^{-9}\,T_C^3 + 7.8748\times 10^{-7}\,T_C^2 - 5.10784\times 10^{-5}\,T_C + 1.748098\times 10^{-3}\;[\text{Pa}\cdot\text{s}]$$
-- **Grade Aletada 1 — Karoutas et al. (1995) AS (Split-Vane sem corte, $25^\circ$, Seção 3.2.1 & 4.1):** feixe central periódico $2\times 2$ ($P = 12.70\text{ mm}$, $D = 9.53\text{ mm}$, $A_0 = 359.84\text{ mm}^2$, $D_h = 12.02\text{ mm}$), tiras $L = 40.0\text{ mm} \times t_s = 0.48\text{ mm}$ sem molas/apoios, 8 aletas ($10 \times 4.5\text{ mm}$, $25^\circ$), água a $26.67^\circ\text{C}$, $4.83\text{ bar}$, $U_0 = 6.79\text{ m/s}$ ($\text{Re} \approx 9.5\times 10^4$). Validação de $\Delta P_{\text{grade}}$ (trecho O–A = $102.7\text{ mm}$, ref. $19.81\text{ kPa} \pm 15\%$), $\Delta P_{\text{varetas}}$ (trecho A–G = $465.8\text{ mm}$, ref. $16.56\text{ kPa}$) e decaimento LDV de $SF(z/p)$ em 7 estações ($z/p \in [1.0, 37.68]$, $\lambda_{\text{vane}} = 15.09\,D_h$).
-- **Grade Aletada 2 — Grade Protótipo Experimental CDTN ASC (Split-Vane com corte, Seção 3.1, 3.2.2 & 4.2):** feixe $5\times 5$ no Circuito Água-Ar (CAA/CDTN) em duto quadrado $H = 68.35\text{ mm}$ ($P = 12.32\text{ mm}$, $D = 9.20\text{ mm}$, $A_{\text{free}} = 3009.8\text{ mm}^2$, $D_h = 12.09\text{ mm}$, espaçamento entre grades $L_g = 523.0\text{ mm}$), água a $26.0^\circ\text{C}$, $3.72\text{ bar}$, $\dot{m} = 11.97\text{ kg/s}$, $U_0 = 3.96\text{ m/s}$ ($\text{Re} \approx 5.6\times 10^4$), com tiras, molas, apoios, soldas e aletas ASC com corte (grade protótipo independente da 16NGF). Validação de $\Delta P$ ao longo das tomadas 2–9 ($523\text{ mm}$, ref. Chun–Oh/In $148.92\text{ mbar}$, acordo experimental de $13.6\%$ dentro dos $15\%$ da correlação) e decaimento LDV de $SF(z/p)$ em 5 estações ($z = 15, 30, 90, 230, 450\text{ mm} \Rightarrow z/p \in [1.22, 36.53]$).
+### 8.1 OECD/NRC NUPEC PSBT (Rubin et al., 2010; NEA/NSC/DOC(2012)1)
+Primary references: **Rubin et al. (2010, Vol. I, NEA/NSC/DOC(2012)1)**, **Rubin (2011)**, and **Avramova, Rubin & Utsuno (2013)**.
+- **Exercise 1 (Single Subchannels S1–S4 — Volume I, Table 13):** $L = 1.555\text{ m}$, measured at $z = 1.400\text{ m}$ (for S1, reference cases 1.2211, 1.2223, and 1.2237). In the single-subchannel experimental apparatus, gaps along the insulating shroud increase the flow area and wetted perimeter relative to the nominal interior cell of a bundle ($p^2 - \pi D^2/4 = 87.878\text{ mm}^2$):
+  - **S1 (Typical central, 4×1/4 heated):** $A = 107.098 \times 10^{-6}\text{ m}^2$, $P_h = 29.845 \times 10^{-3}\text{ m}$, $P_w = 54.645 \times 10^{-3}\text{ m}$ ($D_h = 7.8395 \times 10^{-3}\text{ m}$).
+  - **S2 (Central with guide tube, 3×1/4 heated):** $A = 107.098 \times 10^{-6}\text{ m}^2$, $P_h = 22.384 \times 10^{-3}\text{ m}$, $P_w = 54.645 \times 10^{-3}\text{ m}$.
+  - **S3 (Side, 2×1/4 heated):** $A = 68.464 \times 10^{-6}\text{ m}^2$, $P_h = 14.923 \times 10^{-3}\text{ m}$, $P_w = 44.923 \times 10^{-3}\text{ m}$.
+  - **S4 (Corner, 1×1/4 heated):** $A = 42.592 \times 10^{-6}\text{ m}^2$, $P_h = 7.461 \times 10^{-3}\text{ m}$, $P_w = 33.161 \times 10^{-3}\text{ m}$.
+  > **Audit note (S3/S4 $P_w$):** `src/pysubchannel/benchmarks/psbt.py` and the frozen `v0.4.0` baseline use $P_w = 44.923\text{ mm}$ (S3) and $33.161\text{ mm}$ (S4) to maintain zero regression. The compiled summary `nupec_psbt_benchmark_reference_data.md` reports $43.323\text{ mm}$ (S3, $D_h = 6.321\text{ mm}$) and $32.261\text{ mm}$ (S4, $D_h = 5.281\text{ mm}$) for direct cross-checking against the original Table 13 of Volume I.
+- **Exercise 2 (5×5 Bundle B5, B6, B7):** 25 positions ($5\times 5$, 36 subchannels, 60 gaps), square shroud $64.9\text{ mm}$ (`wall_distance = 7.25 mm`), $P = 12.60\text{ mm}$, $D = 9.50\text{ mm}$ (B7 with central tube $D_{\text{gt}} = 12.24\text{ mm}$), $L = 3.658\text{ m}$, Type A radial distribution (B5/B6: 3×3 inner = 1.00, 16 peripheral = 0.85) or Type B (B7), 17 spacer grids (7 MV $K=1.0$, 2 NMV $K=0.7$, 8 simple $K=0.4$) modeled via `SpacerGridSpec`, and measurement in the 4 central subchannels at $z = 2.216, 2.669, 3.177\text{ m}$ (Run 5.1121, $\alpha_{\text{exp}} = 0.1791$).
 
-### 8.3 Dados de Referência de Elementos Combustíveis PWR Brasileiros (Angra 1 e Angra 2)
-As dimensões nominais e materiais dos elementos combustíveis de **Angra 1** (**16STD** original e **16NGF** avançado, projeto conjunto INB/KNFC/Westinghouse implementado em Angra 1, Kori 2 e Krško — 121 elementos no núcleo) e de **Angra 2** (**KWU 16×16-20**) armazenados em `src/pysubchannel/data/assemblies.yaml`, `src/pysubchannel/data/materials.yaml` e nos presets `westinghouse_16x16.yaml`, `westinghouse_16x16_ngf.yaml` e `kwu_16x16.yaml` seguem estritamente **Boone et al. (2004)** e **Faria & Sadde (2011, INAC 2011, Tabela 1 e Tabela 8)**:
+### 8.2 PWR 17×17 Benchmarks and Reference Vaned Grid
 
-| Parâmetro (SI / Nominal) | **Angra 1 — 16STD (`A1STD`)** | **Angra 1 — 16NGF (`A1NGF`)** | **Angra 2 — KWU (`A2`)** |
-|---|---|---|---|
-| Arranjo / Varetas + Tubos Guias | 16×16 (235 + 21) | 16×16 (235 + 21) | 16×16 (236 + 20) |
-| Passo entre varetas $P$ | $12.32\text{ mm}$ ($0.485\text{ in} = 12.319\text{ mm}$) | $12.32\text{ mm}$ ($0.485\text{ in} = 12.319\text{ mm}$) | $14.30\text{ mm}$ |
-| Diâmetro externo da vareta $D_{\text{rod}}$ | $9.500\text{ mm}$ ($0.374\text{ in}$) | $9.144\text{ mm}$ ($0.360\text{ in}$) | $10.750\text{ mm}$ |
-| Raio da pastilha $\text{UO}_2$ ($r_{\text{fuel}}$) | $4.096\text{ mm}$ | $3.922\text{ mm}$ | $4.555\text{ mm}$ |
-| Altura da pastilha $\text{UO}_2$ | $9.8\text{ mm}$ | $9.4\text{ mm}$ | $11.0\text{ mm}$ |
-| Raio interno do revestimento ($r_{ci}$) | $4.178\text{ mm}$ | $4.001\text{ mm}$ | $4.650\text{ mm}$ |
-| Raio externo do revestimento ($r_{co}$) | $4.750\text{ mm}$ | $4.572\text{ mm}$ | $5.375\text{ mm}$ |
-| Comprimento ativo ($H$) | $3.6576\text{ m}$ ($365.76\text{ cm}$) | $3.6576\text{ m}$ ($365.76\text{ cm}$) | $3.900\text{ m}$ |
-| Densidade nominal $\text{UO}_2$ (`uo2_inb`) | $10\,550\text{ kg/m}^3$ ($10.55\text{ g/cm}^3$) | $10\,550\text{ kg/m}^3$ ($10.55\text{ g/cm}^3$) | $10\,550\text{ kg/m}^3$ ($10.55\text{ g/cm}^3$) |
-| Liga de revestimento / tubos guias | Zircaloy-4 (`zircaloy_4`) | ZIRLO™ (`zirlo`, *tube-in-tube*) | Zircaloy-4 (`zircaloy_4`) |
-| Grades estruturais / IFM | Inconel (Mid), sem IFM | ZIRLO™ (Mid + IFMs, ganho DNB $>20\%$), Inconel (Top/Bottom/P-Grid) | Zircaloy-4 / Inconel |
-| Elementos no núcleo | 121 (Angra 1) | 121 (Angra 1) | 193 (Angra 2) |
+#### 8.2.1 VERA 17×17 — Westinghouse Standard (Godfrey, 2014, CASL-U-2012-0131-004)
+Preset `vera_17x17` in `assemblies.yaml`, `materials.yaml`, `spacer_grids.yaml`, and `examples/bundles/vera_17x17.yaml` (based on VERA Progression Problems #3 and #6 — Watts Bar Unit 1):
 
-> **Nota de dissociação (CDTN vs. 16NGF):** A seção de testes experimental $5\times 5$ de **Santos (2012, Seção 8.2)** (`santos_2012_cdtn_5x5` / `santos_2012_cdtn_asc`) utiliza uma **grade protótipo** aletada com corte (ASC) e varetas de $D = 9.20\text{ mm}$, sendo totalmente independente do elemento combustível comercial **Angra 1 16NGF** ($D = 9.144\text{ mm}$, $r_{co} = 4.572\text{ mm}$, $r_{ci} = 4.001\text{ mm}$, $r_{\text{fuel}} = 3.922\text{ mm}$, Boone et al., 2004; Faria & Sadde, 2011).
+| Parameter (SI / Nominal) | **VERA 17×17 (Standard)** |
+|---|---|
+| Lattice / Rods + GT + IT | $17\times 17$ (264 + 24 + 1 at `[8, 8]`) |
+| Assembly pitch $P_{\text{assy}}$ / `wall_distance` | $215.00\text{ mm}$ / $6.70\text{ mm}$ |
+| Rod pitch $P$ | $12.60\text{ mm}$ |
+| Outer rod diameter $D_{\text{rod}}$ / GT $D_{\text{gt}}$ | $9.50\text{ mm}$ / $12.04\text{ mm}$ (IT: $12.10\text{ mm}$) |
+| $\text{UO}_2$ pellet ($r_{\text{fuel}}$) / Cladding ($r_{ci}$, $r_{co}$) | $4.096\text{ mm}$ / $4.180\text{ mm}$, $4.750\text{ mm}$ |
+| Active length ($H$) | $3.6576\text{ m}$ ($365.76\text{ cm}$) |
+| $\text{UO}_2$ density (`uo2_vera`) / Cladding | $10\,257\text{ kg/m}^3$ ($p=0.06414$) / Zircaloy-4 |
+| Gap conductance ($h_{\text{gap}}$) | $5678.3\text{ W/(m}^2\cdot\text{K)}$ |
+| Active spacer grids in heated length | 7 (1 Inconel-718 $38.66\text{ mm}$ + 6 Zry-4 MV $38.10\text{ mm}$; Grid 8 in upper plenum) |
+| HFP conditions (Problem #6) | $17.67\text{ MW}_{\text{th}}$, $85.968\text{ kg/s}$, $15.513\text{ MPa}$, $565.0\text{ K}$ |
 
-## 9. Critérios Obrigatórios de Verificação
-1. **Conservação Global:** $|\sum_i \dot{m}_{i, N_z} - \sum_i \dot{m}_{i, 0}| / \dot{m}_{tot} < 10^{-12}$ e erro de balanço entálpico $< 10^{-11}$ (monofásico, bifásico, com grades/aletas nos modos `momentum` e `thermal`, e em núcleos multi-escala com bocais, bloqueios parciais/totais e modo `uniform_pressure`).
-2. **Simetria Perfeita:** Em arranjo 2×2 ou núcleo simétrico com potência uniforme e sem aletas assimétricas, $\max |w'_g| < 10^{-12}$.
-3. **Redução Monofásica, Sem Grades e Sem Bocais Exata:** Abaixo do ponto NVG, o solver bifásico reproduz o monofásico à precisão de máquina; com lista vazia de grades e $K_{\text{inlet}} = K_{\text{outlet}} = 0$, todos os multiplicadores reduzem identicamente a $0$ / $1$.
+#### 8.2.2 BEAVRS 17×17 — Westinghouse OFA (Horelik et al., 2016, Rev. 2.0)
+Preset `beavrs_17x17` in `assemblies.yaml`, `materials.yaml`, `spacer_grids.yaml`, `examples/bundles/beavrs_17x17.yaml`, and `examples/full_core/core_beavrs_*.yaml` (4-loop commercial core, 193 OFA assemblies):
 
-## 10. Núcleo Completo Multi-Escala, Bocais, Bloqueios e Aranha — RCCA (Onda 3)
+| Parameter (SI / Nominal) | **BEAVRS 17×17 (OFA)** |
+|---|---|
+| Lattice / Rods + GT + IT | $17\times 17$ (264 + 24 + 1 at `[8, 8]`) |
+| Assembly pitch $P_{\text{assy}}$ / `wall_distance` | $215.0364\text{ mm}$ ($8.466\text{ in}$) / $6.7310\text{ mm}$ |
+| Rod pitch $P$ | $12.5984\text{ mm}$ ($0.496\text{ in}$) |
+| Outer rod diameter $D_{\text{rod}}$ / GT $D_{\text{gt}}$ | $9.144\text{ mm}$ / $12.0396\text{ mm}$ (IT: $12.0904\text{ mm}$) |
+| $\text{UO}_2$ pellet ($r_{\text{fuel}}$) / Cladding ($r_{ci}$, $r_{co}$) | $3.9218\text{ mm}$ / $4.0005\text{ mm}$, $4.5720\text{ mm}$ |
+| Active length ($H$) | $3.6576\text{ m}$ ($144.0\text{ in}$) |
+| $\text{UO}_2$ density (`uo2_beavrs`) / Cladding | $10\,297\text{ kg/m}^3$ ($p=0.06049$) / Zircaloy-4 |
+| Active spacer grids in heated length | 7 (1 Inconel-718 $33.5788\text{ mm}$ + 6 Zry-4 MV $57.15\text{ mm}$; Grid 8 $38.6588\text{ mm}$ in upper plenum) |
+| HFP Cycle 1 conditions (193 assemblies) | $3411\text{ MW}_{\text{th}}$ ($17.6736\text{ MW}$/assy), $17\,185.6\text{ kg/s}$ ($89.045\text{ kg/s}$/assy), $15.513\text{ MPa}$, $566.48\text{ K}$ |
 
-### 10.1 Topologia Multi-Escala e Simetria de Núcleo (`360°` e `1/4`)
-Um núcleo PWR aberto (*open-lattice*) é definido por uma grade bidimensional de posições de elementos $(a_y, a_x)$ com passo de elemento $P_{\text{assy}} \ge N_{\text{rods}} P_{\text{pin}}$ e folga inter-elementos $g_{\text{inter}} = P_{\text{assy}} - N_{\text{rods}} P_{\text{pin}}$. Sobre o mesmo contrato `SubchannelGeometry`, cada elemento ativo recebe um nível de fidelidade selecionável:
-1. **`lumped_1ch` (1 canal/elemento):**
+#### 8.2.3 Split-Vane AS Grid — Karoutas et al. (1995, NURETH-7)
+Template `karoutas_1995_as` and geometry `karoutas_1995_5x5` maintained exclusively for verification of the mechanistic `chun_oh_in` model (Chun & Oh, 1998; In et al., 2002) and post-grid secondary-flow decay: $5\times 5$ bundle ($P = 12.70\text{ mm}$, $D = 9.53\text{ mm}$, `wall_distance = 8.395 mm`, straps $L = 40.0\text{ mm} \times t_s = 0.48\text{ mm}$, *split-vane* $25^\circ$, $A_{\text{blade}} = 32.4\times 10^{-6}\text{ m}^2$, $C_{dm} = 1.17$, $SF_0 = 0.2182$, $\lambda_{\text{vane}} = 15.09\,D_h$).
+
+### 8.3 Planned Future Benchmark (Plate-Type Fuel) — COPHP (NPIC, Li et al., 2026)
+The **COPHP** benchmark (*High-Parameter Plate-Type PWR*, Nuclear Power Institute of China — **Li et al., 2026, *Ann. Nucl. Energy* 226, 111895**) is recorded here as a future target for full-core multiphysics validation with **high quality and high local void fraction ($\alpha_{\text{out}} > 0.50$)**:
+- **Scope:** two SMPWR core configurations (**COPHP-A**: 14 steady-state cases; **COPHP-B**: 18 steady-state cases), 6 distinct **parallel $\text{UO}_2$ plate** fuel assembly types ($\approx 7.7 \times 7.7\text{ cm}$), $T_{\text{in}} = 560.0\text{ K}$ ($286.85^\circ\text{C}$), $\bar{T}_{\text{cool}} = 309.15^\circ\text{C}$, $T_{\text{out}} = 326.54^\circ\text{C}$, **NEACRP-L-335** solid properties (**Finnemann et al., 1993**), and **IAPWS-IF97** water.
+- **Physical relevance:** demonstrates the necessity of a multichannel solver with $\Delta P$-driven flow redistribution, a *drift-flux* model (vs. single-phase/single-channel HEM that errs by $> 1000\text{ pcm}$ and $> 5\%$ in PWE), and asymmetric conduction across both faces of the fuel plate.
+- **Current status:** **no rod-bundle preset is created for COPHP**. Implementation requires (i) exact plate dimensions, isotopic densities, and loading maps from Part I (**Li et al., 2025**), and (ii) geometric/1D planar conduction extensions for rectangular channels and asymmetric fuel plates.
+
+## 9. Mandatory Verification Criteria
+1. **Global Conservation:** $|\sum_i \dot{m}_{i, N_z} - \sum_i \dot{m}_{i, 0}| / \dot{m}_{tot} < 10^{-12}$ and enthalpy balance error $< 10^{-11}$ (single-phase, two-phase, with grids/vanes in `momentum` and `thermal` modes, and in multi-scale cores with nozzles, partial/total blockages, and `uniform_pressure` mode).
+2. **Perfect Symmetry:** In a 2×2 array or symmetric core with uniform power and without asymmetric vanes, $\max |w'_g| < 10^{-12}$.
+3. **Exact Single-Phase, No-Grid, and No-Nozzle Reduction:** Below the NVG point, the two-phase solver reproduces the single-phase solution to machine precision; with an empty grid list and $K_{\text{inlet}} = K_{\text{outlet}} = 0$, all multipliers reduce identically to $0$ / $1$.
+
+## 10. Multi-Scale Full Core, Nozzles, Blockages, and Spider — RCCA (Wave 3)
+
+### 10.1 Multi-Scale Topology and Core Symmetry (`360°` and `1/4`)
+An open-lattice PWR core is defined by a 2D grid of assembly positions $(a_y, a_x)$ with assembly pitch $P_{\text{assy}} \ge N_{\text{rods}} P_{\text{pin}}$ and inter-assembly gap $g_{\text{inter}} = P_{\text{assy}} - N_{\text{rods}} P_{\text{pin}}$. On the same `SubchannelGeometry` contract, each active assembly receives a selectable fidelity level:
+1. **`lumped_1ch` (1 channel/assembly):**
    $$A_{\text{assy}} = P_{\text{assy}}^2 - N_{\text{fuel}} \frac{\pi}{4} D_{\text{rod}}^2 - N_{\text{gt}} \frac{\pi}{4} D_{\text{gt}}^2, \qquad P_{h,\text{assy}} = N_{\text{fuel}} \pi D_{\text{rod}}, \qquad P_{w,\text{assy}} = P_{h,\text{assy}} + N_{\text{gt}} \pi D_{\text{gt}} + P_{\text{baffle}}$$
-2. **`lumped_4ch` (4 quadrantes $2 \times 2$/elemento):** particiona exatamente área, perímetros, varetas combustíveis e tubos guias nos quatro quadrantes, preservando $\sum_{q=1}^4 A_q = A_{\text{assy}}$ e $\sum_{q=1}^4 P_{h,q} = P_{h,\text{assy}}$.
-3. **`pin_by_pin` (pino-a-pino):** malha detalhada com todas as varetas e tubos guias do elemento, com duas opções configuráveis de interface entre elementos pino-a-pino adjacentes:
-   - **`shared` (padrão CTF/SUBCHANFLOW):** os meios-canais de borda adjacentes e a folga $g_{\text{inter}}$ fundem-se em um único subcanal inter-elemento de largura $w_{\text{shared}} = 2 w_{\text{edge}} + g_{\text{inter}}$ (evitando gaps curtos mal-condicionados);
-   - **`split` (verificação):** cada elemento preserva seus $(N_{\text{rods}} + 1)^2$ subcanais, conectados por gaps inter-elementos explícitos de largura $s_g$ igual ao comprimento da face compartilhada e distância $l_g = 2 w_{\text{edge}} + g_{\text{inter}}$.
+2. **`lumped_4ch` (4 quadrants $2 \times 2$/assembly):** partitions area, perimeters, fuel rods, and guide tubes exactly across the four quadrants, preserving $\sum_{q=1}^4 A_q = A_{\text{assy}}$ and $\sum_{q=1}^4 P_{h,q} = P_{h,\text{assy}}$.
+3. **`pin_by_pin` (pin-by-pin):** detailed mesh with all fuel rods and guide tubes in the assembly, with two configurable interface options between adjacent pin-by-pin assemblies:
+   - **`shared` (CTF/SUBCHANFLOW default):** adjacent edge half-channels and the gap $g_{\text{inter}}$ merge into a single inter-assembly subchannel of width $w_{\text{shared}} = 2 w_{\text{edge}} + g_{\text{inter}}$ (avoiding ill-conditioned short gaps);
+   - **`split` (verification):** each assembly retains its $(N_{\text{rods}} + 1)^2$ subchannels, connected by explicit inter-assembly gaps of width $s_g$ equal to the shared face length and distance $l_g = 2 w_{\text{edge}} + g_{\text{inter}}$.
 
-No setor de simetria **`quarter` (`1/4` de núcleo)**, o domínio retém o quadrante superior direito em torno dos eixos centrais de simetria reflexiva ($P_{\text{wall}} = 0$, sem gaps cruzando os planos de simetria):
-- Para elementos com $N_{\text{rods}}$ **ímpar** (ex.: Westinghouse $17 \times 17$, com $N_{\text{rods}} + 1 = 18$ par), os planos de simetria coincidem exatamente com faces entre subcanais (cortando a fila/coluna central de varetas ao meio, sem gerar meios-subcanais).
-- Para elementos com $N_{\text{rods}}$ **par** (ex.: $16 \times 16$), a faixa central de subcanais sobre o eixo é recortada pela metade ($A \to A/2$, $P_w \to P_w/2$, $P_h \to P_h/2$, $q' \to q'/2$), preservando exatamente $D_h = 4A/P_w$.
+In the **`quarter` (`1/4` core)** symmetry sector, the domain retains the upper-right quadrant around the central reflective symmetry axes ($P_{\text{wall}} = 0$, no gaps crossing the symmetry planes):
+- For assemblies with **odd** $N_{\text{rods}}$ (e.g., Westinghouse $17 \times 17$, with even $N_{\text{rods}} + 1 = 18$), the symmetry planes coincide exactly with faces between subchannels (cutting the central row/column of rods in half, without generating half-subchannels).
+- For assemblies with **even** $N_{\text{rods}}$ (e.g., $16 \times 16$), the central strip of subchannels along the axis is cut in half ($A \to A/2$, $P_w \to P_w/2$, $P_h \to P_h/2$, $q' \to q'/2$), preserving $D_h = 4A/P_w$ exactly.
 
-### 10.2 Equivalência Hidráulica nos Gaps *Coarse* e na Interface *Zooming* (2-way)
-Nos modos *lumped* e *zooming* monolítico 2-way (onde canais *coarse* conectam-se diretamente a canais *coarse* ou via interface 1-para-$N$ aos subcanais finos de borda do elemento quente), a física lateral mantém consistência dimensional entre escalas através dos multiplicadores SoA `gap_k_mult` ($\gamma_{K,g}$) e `gap_beta_mult` ($\gamma_{\beta,g}$):
-- **Gap *fine–fine*:** $\gamma_{K,g} = 1.0$, $\gamma_{\beta,g} = 1.0$.
-- **Gap *coarse–coarse*:** $s_g$ igual à soma das larguras livres de passagem na face compartilhada, $l_g$ igual à distância centroide-a-centroide, $\gamma_{K,g} = \max(1.0,\, l_g / P_{\text{pin}})$ (número equivalente de fileiras de varetas atravessadas) e $\gamma_{\beta,g} = \min(1.0,\, P_{\text{pin}} / l_g)$ (preservando a difusividade turbulenta física $\varepsilon_M = \beta_{\text{pin}} \bar{u} P_{\text{pin}}$).
-- **Gap *fine–coarse* (interface *zooming*):** cada subcanal fino de borda conecta-se ao canal *coarse* adjacente com largura livre local $s_g$, distância real $l_g = \frac{1}{2} W_{\text{coarse}} + \frac{1}{2} w_{\text{fine}}$, $\gamma_{K,g} = \max(1.0,\, l_g / P_{\text{pin}})$ e $\gamma_{\beta,g} = \min(1.0,\, P_{\text{pin}} / l_g)$.
+### 10.2 Hydraulic Equivalence on *Coarse* Gaps and the *Zooming* Interface (2-way)
+In *lumped* and monolithic 2-way *zooming* modes (where *coarse* channels connect directly to *coarse* channels or via a 1-to-$N$ interface to the fine edge subchannels of the hot assembly), lateral physics maintains dimensional consistency across scales via the SoA multipliers `gap_k_mult` ($\gamma_{K,g}$) and `gap_beta_mult` ($\gamma_{\beta,g}$):
+- ***Fine–fine* gap:** $\gamma_{K,g} = 1.0$, $\gamma_{\beta,g} = 1.0$.
+- ***Coarse–coarse* gap:** $s_g$ equals the sum of free passage widths along the shared face, $l_g$ equals the centroid-to-centroid distance, $\gamma_{K,g} = \max(1.0,\, l_g / P_{\text{pin}})$ (equivalent number of rod rows crossed), and $\gamma_{\beta,g} = \min(1.0,\, P_{\text{pin}} / l_g)$ (preserving the physical turbulent diffusivity $\varepsilon_M = \beta_{\text{pin}} \bar{u} P_{\text{pin}}$).
+- ***Fine–coarse* gap (*zooming* interface):** each fine edge subchannel connects to the adjacent *coarse* channel with local free width $s_g$, true distance $l_g = \frac{1}{2} W_{\text{coarse}} + \frac{1}{2} w_{\text{fine}}$, $\gamma_{K,g} = \max(1.0,\, l_g / P_{\text{pin}})$, and $\gamma_{\beta,g} = \min(1.0,\, P_{\text{pin}} / l_g)$.
 
-### 10.3 Bocais Inferior e Superior, Bloqueios Locais (Parciais/Totais) e Aranha (RCCA)
-O PySubchannel modela explicitamente as perdas localizadas dos **bocais inferior ($z = 0$) e superior ($z = H$)**, **bloqueios locais parciais ou totais** por elemento ou por subcanal individual ($\varepsilon \in [0, 1]$) e o **efeito da posição da aranha do feixe de barras de controle (RCCA)** na saída do elemento combustível, pré-compilados nos arrays SoA `inlet_k_loss`, `outlet_k_loss` (`float64`) e `inlet_blocked`, `outlet_blocked` (`int8`):
+### 10.3 Lower and Upper Nozzles, Local Blockages (Partial/Total), and Spider (RCCA)
+PySubchannel explicitly models localized losses for the **lower ($z = 0$) and upper ($z = H$) nozzles**, **partial or total local blockages** per assembly or per individual subchannel ($\varepsilon \in [0, 1]$), and the **effect of the control-rod cluster assembly (RCCA) spider position** at the fuel assembly outlet, precompiled into the SoA arrays `inlet_k_loss`, `outlet_k_loss` (`float64`) and `inlet_blocked`, `outlet_blocked` (`int8`):
 
-1. **Perda de Carga de Bloqueio Local (Idelchik / Borda-Carnot, $\varepsilon = A_{\text{bloqueada}}/A_0 \in [0, 1)$):**
+1. **Local Blockage Pressure Loss (Idelchik / Borda-Carnot, $\varepsilon = A_{\text{blocked}}/A_0 \in [0, 1)$):**
    $$K_{\text{block}}(\varepsilon) = \frac{\varepsilon\,(0.5 + \varepsilon)}{(1 - \varepsilon)^2}$$
-   satisfazendo exatamente $K_{\text{block}}(0) = 0$ e crescendo monotonicamente com $\varepsilon \to 1^-$. Valores $\varepsilon \ge 1 - 10^{-6}$ sinalizam **bloqueio total** (`blocked = 1`).
-2. **Bocal Inferior e Bloqueio de Entrada ($z = 0$):**
+   satisfying $K_{\text{block}}(0) = 0$ identically and growing monotonically as $\varepsilon \to 1^-$. Values $\varepsilon \ge 1 - 10^{-6}$ flag a **total blockage** (`blocked = 1`).
+2. **Lower Nozzle and Inlet Blockage ($z = 0$):**
    $$K_{\text{inlet},i} = K_{\text{base,in},i} + K_{\text{orifice},i} + K_{\text{block}}(\varepsilon_{\text{in},i}), \qquad \Delta P_{\text{inlet},i} = K_{\text{inlet},i}\,\frac{\dot{m}_{0,i}\,|\dot{m}_{0,i}|}{2\,\rho_{0,i}\,A_i^2}$$
-   - Se `inlet_blocked[i] == 1`: impõe exatamente $\dot{m}_{0,i} = 0$ no plano de entrada ($n = 0$); a jusante ($n \ge 0$), o subcanal bloqueado é reabastecido fisicamente por fluxo cruzado lateral $w'_g$ vindo dos vizinhos desbloqueados, preservando conservação exata de massa e energia.
-3. **Bocal Superior, Bloqueio de Saída e Posição da Aranha — RCCA ($z = H$):**
-   Para cada elemento $a$ com inserção fracionária da aranha $\text{ins}_a \in [0, 1]$ (`0.0` = ARO totalmente retirada; `1.0` = ARI totalmente inserida / assentada no bocal superior) e constante de decaimento de proximidade $\lambda_{\text{spider}} > 0$ (padrão $0.20$):
-   $$f_{\text{spider}}(\text{ins}_a) = \begin{cases} 0 & \text{se } \text{ins}_a \le 0 \\ \dfrac{\exp\!\left(-(1 - \text{ins}_a)/\lambda_{\text{spider}}\right) - \exp(-1/\lambda_{\text{spider}})}{1 - \exp(-1/\lambda_{\text{spider}})} & \text{se } 0 < \text{ins}_a < 1 \\ 1 & \text{se } \text{ins}_a \ge 1 \end{cases}$$
-   garantindo $f_{\text{spider}}(0) = 0$, $f_{\text{spider}}(1) = 1$ e decaimento exponencial suave ao retirar a aranha do bocal superior. Com bloqueio efetivo combinado $\varepsilon_{\text{out,eff},i} = \min\!\big(1.0,\;\varepsilon_{\text{out},i} + f_{\text{spider}}(\text{ins}_{a(i)})\,w_{\text{spider},i}\,\varepsilon_{\text{spider,seated}}\big)$:
+   - If `inlet_blocked[i] == 1`: enforces $\dot{m}_{0,i} = 0$ exactly at the inlet plane ($n = 0$); downstream ($n \ge 0$), the blocked subchannel is physically re-fed by lateral crossflow $w'_g$ from unblocked neighbors, preserving exact mass and energy conservation.
+3. **Upper Nozzle, Outlet Blockage, and Spider Position — RCCA ($z = H$):**
+   For each assembly $a$ with fractional spider insertion $\text{ins}_a \in [0, 1]$ (`0.0` = ARO fully withdrawn; `1.0` = ARI fully inserted / seated on the upper nozzle) and proximity decay constant $\lambda_{\text{spider}} > 0$ (default $0.20$):
+   $$f_{\text{spider}}(\text{ins}_a) = \begin{cases} 0 & \text{if } \text{ins}_a \le 0 \\ \dfrac{\exp\!\left(-(1 - \text{ins}_a)/\lambda_{\text{spider}}\right) - \exp(-1/\lambda_{\text{spider}})}{1 - \exp(-1/\lambda_{\text{spider}})} & \text{if } 0 < \text{ins}_a < 1 \\ 1 & \text{if } \text{ins}_a \ge 1 \end{cases}$$
+   guaranteeing $f_{\text{spider}}(0) = 0$, $f_{\text{spider}}(1) = 1$, and smooth exponential decay as the spider is withdrawn from the upper nozzle. With combined effective blockage $\varepsilon_{\text{out,eff},i} = \min\!\big(1.0,\;\varepsilon_{\text{out},i} + f_{\text{spider}}(\text{ins}_{a(i)})\,w_{\text{spider},i}\,\varepsilon_{\text{spider,seated}}\big)$:
    $$K_{\text{outlet},i} = K_{\text{base,out},i} + K_{\text{block}}(\varepsilon_{\text{out,eff},i}) + f_{\text{spider}}(\text{ins}_{a(i)})\,w_{\text{spider},i}\,K_{\text{spider,seated}}$$
-   onde $w_{\text{spider},i} \ge 0$ é o fator de localização espacial da aranha (`guide_tube_channels` concentra a obstrução nos subcanais adjacentes aos tubos guias/cubo central no modo pino-a-pino; `uniform` distribui sobre todo o elemento).
-   - No volume axial de topo ($n = N_z - 1$), a perda do bocal superior atua exclusivamente sobre a vazão de saída $\dot{m}_{N_z,i}$:
+   where $w_{\text{spider},i} \ge 0$ is the spider spatial localization factor (`guide_tube_channels` concentrates the obstruction in subchannels adjacent to guide tubes/central hub in pin-by-pin mode; `uniform` distributes over the whole assembly).
+   - In the top axial volume ($n = N_z - 1$), the upper-nozzle loss acts exclusively on the outlet mass flow rate $\dot{m}_{N_z,i}$:
      $$F_{\text{outlet},i} = \left(\frac{\phi^2_{\text{out},i}\,K_{\text{outlet},i}\,|\dot{m}_{N_z,i}|}{2\,\rho_{N_z,i}\,A_i}\right)\dot{m}_{N_z,i}, \qquad \phi^2_{\text{out},i} = 1 + x_{N_z,i}\left(\frac{\rho_f}{\rho_g} - 1\right)$$
-     entrando apenas na diagonal do preditor de momento axial (sem acoplamento espúrio a $\dot{m}_{N_z-1,i}$).
-   - Se `outlet_blocked[i] == 1` (bloqueio total na saída): impõe exatamente $\dot{m}_{N_z,i} = 0$ e $d_{\text{ax}}[N_z - 1, i] = 0$ na matriz SPD de correção de pressão $P'$, elevando a pressão a montante e forçando 100% da vazão a desviar lateralmente pelos gaps para subcanais abertos antes da saída.
+     entering only on the diagonal of the axial momentum predictor (without spurious coupling to $\dot{m}_{N_z-1,i}$).
+   - If `outlet_blocked[i] == 1` (total outlet blockage): enforces $\dot{m}_{N_z,i} = 0$ and $d_{\text{ax}}[N_z - 1, i] = 0$ in the SPD pressure-correction matrix $P'$, raising upstream pressure and forcing 100% of the flow to divert laterally through gaps into open subchannels before exiting.
 
-### 10.4 Pleno Inferior de Pressão Uniforme (`inlet_bc_mode="uniform_pressure"`) e Canal de *Bypass*
-Além do modo clássico `inlet_bc_mode="mass_flow"` (vazão prescrita em $n = 0$), o solver suporta o modo **`uniform_pressure`** com vazão total prescrita $\dot{m}_{\text{tot}} = \sum_i \dot{m}_{0,i}$ e equalização da pressão de pleno inferior sobre todos os canais de entrada abertos (`inlet_blocked[i] == 0`):
+### 10.4 Uniform-Pressure Lower Plenum (`inlet_bc_mode="uniform_pressure"`) and *Bypass* Channel
+In addition to the classic `inlet_bc_mode="mass_flow"` mode (prescribed mass flow at $n = 0$), the solver supports **`uniform_pressure`** mode with prescribed total mass flow rate $\dot{m}_{\text{tot}} = \sum_i \dot{m}_{0,i}$ and equalization of lower-plenum pressure over all open inlet channels (`inlet_blocked[i] == 0`):
 $$P_{\text{plenum,in},i} = P_{0,i} + K_{\text{inlet},i}\,\frac{\dot{m}_{0,i}\,|\dot{m}_{0,i}|}{2\,\rho_{0,i}\,A_i^2} = P_{\text{plenum,in}}$$
-A redistribuição iterativa da vazão de entrada conserva $\sum_i \dot{m}_{0,i} = \dot{m}_{\text{tot}}$ exatamente a cada iteração externa SIMPLE, determinando automaticamente a partição de vazão entre elementos quentes, frios, elementos com bloqueios/aranha inserida e o **canal de *bypass*** paralelo (conectado apenas pelos plenos de entrada e saída, com $P_h = 0$ ou fração opcional de aquecimento gama e $K_{\text{grid}} = 0$). A queda de pressão total do núcleo (pleno inferior → pleno superior) é:
+Iterative redistribution of the inlet mass flow conserves $\sum_i \dot{m}_{0,i} = \dot{m}_{\text{tot}}$ exactly at every outer SIMPLE iteration, automatically determining the flow split between hot assemblies, cold assemblies, assemblies with blockages/inserted spider, and the parallel ***bypass* channel** (connected only through the inlet and outlet plena, with $P_h = 0$ or optional gamma-heating fraction and $K_{\text{grid}} = 0$). The total core pressure drop (lower plenum → upper plenum) is:
 $$\Delta P_{\text{core,plenum},i} = \left(P_{0,i} + \Delta P_{\text{inlet},i}\right) - P_{N_z,i}$$
-reduzindo-se identicamente a $P_{0,i} - P_{N_z,i}$ quando $K_{\text{inlet},i} = 0$.
+reducing identically to $P_{0,i} - P_{N_z,i}$ when $K_{\text{inlet},i} = 0$.
 
-### 10.5 Solver Linear Escalável de 2 Níveis e Paralelismo (`prange`)
-Para sistemas de $10^5\text{–}10^6+$ incógnitas, o sistema SPD de correção de pressão $P'$ é resolvido por **PCG matrix-free paralelo (`prange`)** com pré-condicionador simétrico de **2 níveis**:
-1. **Suavizador fino (`Line-TDMA` axial):** resolve exatamente o sistema tridiagonal em $z$ de cada subcanal $i$ em paralelo (`prange(n_ch)`), eliminando a rigidez axial.
-2. **Correção de espaço grosso (agregação por `coarse_group`):** projeta o resíduo no espaço agregado por elemento/bloco ($A_c = R A P$), resolve $A_c e_c = R r$ e prolonga $P e_c$, eliminando modos globais de pressão inter-elementos e saltos de escala no *zooming*.
-3. **AMG opcional (`pyamg`):** selecionável via `SolverConfig.linear_solver = "pcg_pyamg"` (dependência opcional MIT).
-4. **Energia paralela por multicoloração:** varredura Gauss-Seidel implícita plano-a-plano paralela sobre classes de cor independentes do grafo lateral, preservando exatamente a matriz M e a conservação global de energia ($< 10^{-11}$).
+### 10.5 Scalable 2-Level Linear Solver and Parallelism (`prange`)
+For systems of $10^5\text{–}10^6+$ unknowns, the SPD pressure-correction system $P'$ is solved by **parallel matrix-free PCG (`prange`)** with a symmetric **2-level** preconditioner:
+1. **Fine smoother (axial `Line-TDMA`):** solves the tridiagonal system in $z$ of each subchannel $i$ exactly in parallel (`prange(n_ch)`), eliminating axial stiffness.
+2. **Coarse-space correction (aggregation by `coarse_group`):** projects the residual onto the assembly/block aggregated space ($A_c = R A P$), solves $A_c e_c = R r$, and prolongates $P e_c$, eliminating global inter-assembly pressure modes and scale jumps in *zooming*.
+3. **Optional AMG (`pyamg`):** selectable via `SolverConfig.linear_solver = "pcg_pyamg"` (optional MIT dependency).
+4. **Parallel multicolored energy solve:** plane-by-plane implicit Gauss-Seidel sweep in parallel over independent color classes of the lateral graph, preserving the M-matrix and global energy conservation ($< 10^{-11}$) exactly.
 
-### 10.6 Núcleos Heterogêneos, Elementos Distintos e Combustível Anômalo (`v0.3.2`)
-O construtor multi-escala (`ReactorCoreBuilder`) suporta opcionalmente um **catálogo de tipos distintos de elementos combustíveis** (`CoreAssemblyTypeSpec`, distribuídos no mapa 2D do núcleo via `assembly_type_map`) compartilhando a mesma grade estrutural do vaso (mesmo passo entre elementos $P_{\text{assy}}$ e mesma altura ativa $H$). Todos os parâmetros são expressos exclusivamente em unidades SI (`float64`) e pré-compilados no contrato SoA padrão `SubchannelGeometry` / `RodTopology`, preservando exatamente a conservação global de massa ($< 10^{-12}$), energia ($< 10^{-11}$) e a regressão zero em núcleos homogêneos:
+### 10.6 Heterogeneous Cores, Distinct Assemblies, and Anomalous Fuel (`v0.3.2`)
+The multi-scale builder (`ReactorCoreBuilder`) optionally supports a **catalog of distinct fuel assembly types** (`CoreAssemblyTypeSpec`, distributed over the 2D core map via `assembly_type_map`) sharing the same vessel structural grid (same assembly pitch $P_{\text{assy}}$ and same active height $H$). All parameters are expressed exclusively in SI units (`float64`) and precompiled into the standard SoA contract `SubchannelGeometry` / `RodTopology`, preserving exact global mass conservation ($< 10^{-12}$), energy conservation ($< 10^{-11}$), and zero regression on homogeneous cores:
 
-1. **Geometria Distinta por Tipo de Elemento (Núcleos Mistos / LTAs):**
-   Cada tipo de elemento $t$ pode definir seu próprio `PWRAssembly` ($N_{\text{rods},t}$, $P_{\text{pin},t}$, $D_{\text{rod},t}$, $D_{\text{gt},t}$ e mapa de tubos guias), sujeito à restrição geométrica $N_{\text{rods},t}\,P_{\text{pin},t} \le P_{\text{assy}}$ e $H_t = H$, com largura de canal de borda local $w_{\text{edge},t} = \frac{1}{2} P_{\text{pin},t} + \frac{1}{2}(P_{\text{assy}} - N_{\text{rods},t} P_{\text{pin},t})$.
-   - Na fronteira **`shared`** entre dois elementos `pin_by_pin` adjacentes com a mesma partição de borda, o subcanal compartilhado $i$ acumula exatamente área, perímetros e a **fração de pertencimento ponderada por área** $f_{i,t} = A_{i,t} / A_i$ ($\sum_t f_{i,t} = 1$).
-   - Entre elementos de redes incompatíveis ($N_{\text{rods},t_1} \neq N_{\text{rods},t_2}$ ou $P_{\text{pin},t_1} \neq P_{\text{pin},t_2}$), as faces não coincidentes permanecem conectadas por gaps laterais 1-para-$N$ exatos via varredura de interseção de faces.
+1. **Distinct Geometry per Assembly Type (Mixed Cores / LTAs):**
+   Each assembly type $t$ may define its own `PWRAssembly` ($N_{\text{rods},t}$, $P_{\text{pin},t}$, $D_{\text{rod},t}$, $D_{\text{gt},t}$, and guide-tube map), subject to the geometric constraints $N_{\text{rods},t}\,P_{\text{pin},t} \le P_{\text{assy}}$ and $H_t = H$, with local edge channel width $w_{\text{edge},t} = \frac{1}{2} P_{\text{pin},t} + \frac{1}{2}(P_{\text{assy}} - N_{\text{rods},t} P_{\text{pin},t})$.
+   - At a **`shared`** boundary between two adjacent `pin_by_pin` assemblies with the same edge partitioning, the shared subchannel $i$ accumulates area, perimeters, and the **area-weighted membership fraction** $f_{i,t} = A_{i,t} / A_i$ ($\sum_t f_{i,t} = 1$) exactly.
+   - Between assemblies with incompatible lattices ($N_{\text{rods},t_1} \neq N_{\text{rods},t_2}$ or $P_{\text{pin},t_1} \neq P_{\text{pin},t_2}$), non-coincident faces remain connected by exact 1-to-$N$ lateral gaps via face-intersection sweeping.
 
-2. **Dilatação Local (*Swelling* / *Ballooning*) e Envergamento Lateral (*Bowing*) de Varetas:**
-   Para estudo de combustíveis anômalos, cada tipo de elemento admite sobrescritas locais por pino $(r_y, r_x)$:
-   - **Dilatação / *swelling*:** raio local $R_p = \frac{1}{2} D_{p} > 0$ substituindo o diâmetro nominal do pino $(r_y, r_x)$.
-   - **Envergamento lateral (*bowing*):** deslocamento do centro do pino $(\Delta x_p, \Delta y_p)$ [m] a partir da posição nominal $(x_{p,0}, y_{p,0})$, levando-o a $(x_p, y_p) = (x_{p,0} + \Delta x_p,\, y_{p,0} + \Delta y_p)$.
-   - **Interseção Analítica Exata Círculo–Retângulo:** para cada subcanal retangular $B_k = [x_{0,k}, x_{1,k}] \times [y_{0,k}, y_{1,k}]$ vizinho, a área obstruída $A_{\cap}(p, B_k)$ e o comprimento de arco contido $L_{\cap}(p, B_k)$ são integrados analiticamente em forma fechada (antiderivada exata de $\sqrt{R_p^2 - x^2}$ e particionamento angular exato), garantindo à precisão de máquina ($< 10^{-15}$):
+2. **Local Swelling / Ballooning and Lateral Rod Bowing:**
+   For anomalous-fuel studies, each assembly type accepts local per-pin overrides $(r_y, r_x)$:
+   - **Swelling / ballooning:** local radius $R_p = \frac{1}{2} D_{p} > 0$ replacing the nominal diameter of pin $(r_y, r_x)$.
+   - **Lateral bowing:** pin center displacement $(\Delta x_p, \Delta y_p)$ [m] from the nominal position $(x_{p,0}, y_{p,0})$, moving it to $(x_p, y_p) = (x_{p,0} + \Delta x_p,\, y_{p,0} + \Delta y_p)$.
+   - **Exact Analytic Circle–Rectangle Intersection:** for each neighboring rectangular subchannel $B_k = [x_{0,k}, x_{1,k}] \times [y_{0,k}, y_{1,k}]$, the obstructed area $A_{\cap}(p, B_k)$ and contained arc length $L_{\cap}(p, B_k)$ are integrated analytically in closed form (exact antiderivative of $\sqrt{R_p^2 - x^2}$ and exact angular partitioning), guaranteeing to machine precision ($< 10^{-15}$):
      $$\sum_k A_{\cap}(p, B_k) = \pi R_p^2, \qquad \sum_k L_{\cap}(p, B_k) = 2\pi R_p$$
-     Logo, o *bowing* puro conserva exatamente a área total de escoamento e o perímetro total do elemento, transferindo área de um subcanal comprimido para o subcanal oposto dilatado. O peso de repartição de potência vareta $\to$ subcanal $k$ acompanha exatamente a fração angular $w_{p \to k} = L_{\cap}(p, B_k) / (2\pi R_p)$ ($\sum_k w_{p \to k} = 1$).
-   - **Largura de Gap Exata Sob *Bowing* e Diâmetros Heterogêneos:** para qualquer par de pinos adjacentes $(a, b)$ delimitando um gap fino, a folga livre é a distância euclidiana mínima entre superfícies:
+     Hence pure *bowing* conserves total flow area and total perimeter of the assembly exactly, transferring area from a compressed subchannel to the opposite expanded subchannel. The rod $\to$ subchannel $k$ power-split weight follows the exact angular fraction $w_{p \to k} = L_{\cap}(p, B_k) / (2\pi R_p)$ ($\sum_k w_{p \to k} = 1$).
+   - **Exact Gap Width Under *Bowing* and Heterogeneous Diameters:** for any pair of adjacent pins $(a, b)$ bounding a fine gap, the free clearance is the minimum Euclidean surface-to-surface distance:
      $$s_g = \sqrt{(x_b - x_a)^2 + (y_b - y_a)^2} - (R_a + R_b) > s_{\min}$$
-     com guarda geométrica estrita proibindo contato/interpenetração não física entre pinos ($s_g \le 10^{-5}\text{ m}$) ou com a fronteira do elemento.
+     with a strict geometric guard forbidding unphysical contact/interpenetration between pins ($s_g \le 10^{-5}\text{ m}$) or with the assembly boundary.
 
-3. **Grades Espaçadoras e Bloqueios Axiais Localizados Distintos por Elemento:**
-   Cada tipo de elemento $t$ pode possuir seu próprio conjunto de grades espaçadoras $\mathcal{G}_t$ (elevações, alturas, modelos `direct`/`rehme`/`detailed_geometric`, perdas $K$, aletas, TDC) e bloqueios axiais localizados (`LocalAxialBlockageSpec` em $[z_c - L_b/2,\, z_c + L_b/2]$ sobre todo o elemento ou subcanais específicos $(i_y, i_x)$, usando $K_{\text{block}}(\varepsilon)$ de Idelchik/Borda-Carnot):
-   - A malha axial compartilhada `z_nodes` do núcleo alinha-se à **união** das faces de todas as grades e bloqueios axiais de todos os tipos ativos (fundindo faces separadas por menos de $\delta_{\text{snap}} = 2\text{ mm}$ para evitar células degeneradas).
-   - Quando uma grade ou bloqueio $g$ do tipo $t$ ocupa $m \ge 1$ volumes axiais contíguos $n \in [n_1, n_2]$ com espessura total $L_g = \sum_{n=n_1}^{n_2} \Delta z_n$, sua perda localizada é distribuída conservativamente na proporção $\Delta z_n / L_g$:
+3. **Distinct Spacer Grids and Localized Axial Blockages per Assembly:**
+   Each assembly type $t$ may have its own set of spacer grids $\mathcal{G}_t$ (elevations, heights, `direct`/`rehme`/`detailed_geometric` models, $K$ losses, vanes, TDC) and localized axial blockages (`LocalAxialBlockageSpec` over $[z_c - L_b/2,\, z_c + L_b/2]$ across the entire assembly or specific subchannels $(i_y, i_x)$, using Idelchik/Borda-Carnot $K_{\text{block}}(\varepsilon)$):
+   - The core's shared axial mesh `z_nodes` aligns to the **union** of the faces of all grids and axial blockages across all active types (merging faces separated by less than $\delta_{\text{snap}} = 2\text{ mm}$ to prevent degenerate cells).
+   - When a grid or blockage $g$ of type $t$ spans $m \ge 1$ contiguous axial volumes $n \in [n_1, n_2]$ with total thickness $L_g = \sum_{n=n_1}^{n_2} \Delta z_n$, its localized loss is distributed conservatively in proportion to $\Delta z_n / L_g$:
      $$K_{n,i}^{(t)} \mathrel{+}= K_{g,i}\,\frac{\Delta z_n}{L_g}, \qquad \sum_{n=n_1}^{n_2} K_{n,i}^{(t)} = K_{g,i}$$
-   - Nos canais internos de um elemento do tipo $t$, $f_{i,t} = 1$ (efeito 100% exclusivo das grades/bloqueios do tipo $t$); em canais compartilhados na interface entre tipos distintos, $K_{n,i}$, $\varepsilon^2_{n,i}$, $M_{\text{HTC},n,i}$ e $\text{TDC}_{n,i}$ combinam-se de forma convexa pelos pesos de área $f_{i,t}$.
+   - In interior channels of an assembly of type $t$, $f_{i,t} = 1$ (100% exclusive effect of type-$t$ grids/blockages); in shared interface channels between distinct types, $K_{n,i}$, $\varepsilon^2_{n,i}$, $M_{\text{HTC},n,i}$, and $\text{TDC}_{n,i}$ combine convexly by the area weights $f_{i,t}$.
 
-4. **Bocais Inferior/Superior e Condução Radial 1D Distintos por Tipo:**
-   - Cada tipo $t$ pode sobrescrever as perdas e bloqueios base de entrada ($K_{\text{in,base},t}, \varepsilon_{\text{in,base},t}$) e saída ($K_{\text{out,base},t}, \varepsilon_{\text{out,base},t}$) — combinadas por $f_{i,t}$ em canais compartilhados e somadas a quaisquer *orificing*, bloqueios pontuais ou aranha RCCA.
-   - Cada tipo $t$ pode fornecer seu próprio `FuelRodSpec` ($r_{\text{fuel},t}, r_{\text{ci},t}, r_{\text{co},t}, h_{\text{gap},t}$), compilado em arrays SoA contíguos por vareta (`float64`, tamanho $N_{\text{rods,tot}}$) para o kernel `@njit(cache=True)` `solve_core_fuel_rods`, preservando exatamente o fluxo térmico de superfície $q'' = q' / (2\pi r_{\text{co},r})$ em varetas de diferentes diâmetros ou com *gap* degradado.
+4. **Distinct Lower/Upper Nozzles and 1D Radial Conduction per Type:**
+   - Each type $t$ may override base inlet losses/blockages ($K_{\text{in,base},t}, \varepsilon_{\text{in,base},t}$) and outlet losses/blockages ($K_{\text{out,base},t}, \varepsilon_{\text{out,base},t}$) — combined by $f_{i,t}$ on shared channels and summed with any *orificing*, point blockages, or RCCA spider.
+   - Each type $t$ may provide its own `FuelRodSpec` ($r_{\text{fuel},t}, r_{\text{ci},t}, r_{\text{co},t}, h_{\text{gap},t}$), compiled into contiguous per-rod SoA arrays (`float64`, size $N_{\text{rods,tot}}$) for the `@njit(cache=True)` kernel `solve_core_fuel_rods`, preserving the exact surface heat flux $q'' = q' / (2\pi r_{\text{co},r})$ on rods of different diameters or degraded *gap* conductance.
 
 ---
 
-## 11. Formulação Transiente Implícita, Cinética Pontual 0D e Calor de Decaimento (Onda 4, `v0.4.0`)
+## 11. Implicit Transient Formulation, 0D Point Kinetics, and Decay Heat (Wave 4, `v0.4.0`)
 
-Esta seção especifica as equações governantes do solver transiente pré-CHF (`dt > 0`) introduzido na versão **`v0.4.0`**. Todas as grandezas utilizam exclusivamente unidades SI (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`) e precisão `float64`.
+This section specifies the governing equations of the pre-CHF transient solver (`dt > 0`) introduced in **`v0.4.0`**. All quantities strictly use SI units (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`) and `float64` precision.
 
-### 11.1 Equações de Conservação no Fluido (Backward Euler Implícito)
+### 11.1 Fluid Conservation Equations (Implicit Backward Euler)
 
-Sobre o volume de controle axial $n \in \{0, \dots, N_z-1\}$ do subcanal $i$, de volume $V_{n,i} = A_i \Delta z_n$, adotando o mesmo alinhamento da malha deslocada da Seção 3 ($\rho_{i,n+1}, h_{i,n+1}, P_{i,n}$), a discretização temporal **Backward Euler** do passo $t^k \to t^{k+1} = t^k + \Delta t$ é:
+Over axial control volume $n \in \{0, \dots, N_z-1\}$ of subchannel $i$, with volume $V_{n,i} = A_i \Delta z_n$, adopting the same staggered-mesh alignment as Section 3 ($\rho_{i,n+1}, h_{i,n+1}, P_{i,n}$), the **Backward Euler** temporal discretization from step $t^k \to t^{k+1} = t^k + \Delta t$ is:
 
-- **Conservação de Massa:**
+- **Mass Conservation:**
   $$V_{n,i}\frac{\rho_{i,n+1}^{k+1} - \rho_{i,n+1}^{k}}{\Delta t} + \dot{m}_{i,n+1}^{k+1} - \dot{m}_{i,n}^{k+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g} w'^{k+1}_{g,n+1} = 0$$
 
-- **Conservação de Energia (forma de continuidade subtraída / Patankar-CTF):**
+- **Energy Conservation (continuity-subtracted / Patankar-CTF form):**
   $$V_{n,i}\frac{\rho_{i,n+1}^{k+1} h_{i,n+1}^{k+1} - \rho_{i,n+1}^{k} h_{i,n+1}^{k}}{\Delta t} - V_{n,i}\frac{P_{i,n}^{k+1} - P_{i,n}^{k}}{\Delta t} + \dot{m}_{i,n+1}^{k+1} h_{i,n+1}^{k+1} - \dot{m}_{i,n}^{k+1} h_{i,n}^{k+1} + \Delta z_n \sum_{g \in \mathcal{G}(i)} S_{i,g}\left(w'^{k+1}_{g,n+1} h^{*,k+1}_{g,n+1} + q'^{T,k+1}_{g,n+1}\right) = q'_{\text{wall},i,n}\,\Delta z_n$$
-  onde $q'_{\text{wall},i,n}$ [$\text{W/m}$] é o fluxo térmico linear efetivamente transferido da superfície das varetas ao refrigerante (somado a eventual aquecimento gama direto $q'_{\gamma,i,n}$). Para preservar a propriedade de matriz M e impedir que resíduos intermediários de continuidade ($R_{\text{mass}} h_{i,n+1}$) sejam amplificados durante iterações externas SIMPLE com compressibilidade estabilizada (especialmente em $\Delta t$ pequeno), subtrai-se $h_{i,n+1}^{k+1}$ vezes a equação discreta de continuidade no kernel Gauss-Seidel implícito, resultando na diagonal estritamente não negativa:
+  where $q'_{\text{wall},i,n}$ [$\text{W/m}$] is the linear heat rate effectively transferred from the rod surface to the coolant (plus any direct gamma heating $q'_{\gamma,i,n}$). To preserve the M-matrix property and prevent intermediate continuity residuals ($R_{\text{mass}} h_{i,n+1}$) from being amplified during outer SIMPLE iterations with compressibility stabilization (especially at small $\Delta t$), $h_{i,n+1}^{k+1}$ times the discrete continuity equation is subtracted inside the implicit Gauss-Seidel kernel, yielding the strictly non-negative diagonal:
   $$D_{n,i} = \max\!\left(\dot{m}_{i,n}^{k+1}, 0\right) + \frac{V_{n,i}\rho_{i,n+1}^k}{\Delta t} + \Delta z_n \sum_{g \in \mathcal{G}(i)} \left(w'^{T,\text{eff}}_{g,n+1} + \max\!\left(-S_{i,g} w'^{k+1}_{g,n+1}, 0\right)\right)$$
-  Na convergência ($\varepsilon_{\text{massa}} < 10^{-12}$), essa forma é algebricamente idêntica à equação conservativa à precisão de máquina ($\varepsilon_{\text{energia}} < 10^{-11}$).
+  At convergence ($\varepsilon_{\text{mass}} < 10^{-12}$), this form is algebraically identical to the conservative equation to machine precision ($\varepsilon_{\text{energy}} < 10^{-11}$).
 
-- **Conservação de Momento Axial:** acrescenta-se ao lado esquerdo da Eq. 3.3 o termo inercial temporal:
+- **Axial Momentum Conservation:** the transient inertial term is added to the left-hand side of Eq. 3.3:
   $$\Delta z_n \frac{\dot{m}_{i,n+1}^{k+1} - \dot{m}_{i,n+1}^{k}}{\Delta t} \quad [\text{N}]$$
-  correspondendo a $a_m \mathrel{+}= \Delta z_n / \Delta t$ e $\text{RHS}_m \mathrel{+}= (\Delta z_n / \Delta t)\dot{m}_{i,n+1}^{k}$.
+  corresponding to $a_m \mathrel{+}= \Delta z_n / \Delta t$ and $\text{RHS}_m \mathrel{+}= (\Delta z_n / \Delta t)\dot{m}_{i,n+1}^{k}$.
 
-- **Conservação de Momento Lateral (Gap $g$):** acrescenta-se ao lado esquerdo da Eq. 3.4 o termo inercial temporal:
+- **Lateral Momentum Conservation (Gap $g$):** the transient inertial term is added to the left-hand side of Eq. 3.4:
   $$\frac{w'^{k+1}_{g,n+1} - w'^{k}_{g,n+1}}{\Delta t} \quad [\text{Pa}]$$
-  correspondendo a $a_w \mathrel{+}= 1 / \Delta t$ e $\text{RHS}_w \mathrel{+}= w'^{k}_{g,n+1} / \Delta t$.
+  corresponding to $a_w \mathrel{+}= 1 / \Delta t$ and $\text{RHS}_w \mathrel{+}= w'^{k}_{g,n+1} / \Delta t$.
 
-- **Estabilização por Compressibilidade em $P'$:** nas iterações externas do esquema SIMPLE transiente (especialmente em despressurizações bifásicas e $\Delta t$ pequeno), adiciona-se à diagonal da matriz SPD de correção de pressão $P'$ o termo:
+- **Compressibility Stabilization in $P'$:** during outer iterations of the transient SIMPLE scheme (especially in two-phase depressurizations and small $\Delta t$), the following term is added to the diagonal of the SPD pressure-correction matrix $P'$:
   $$d_{\text{comp},n,i} = V_{n,i}\,\frac{\max(\partial\rho/\partial P,\,0)}{\Delta t}$$
-  Em regime de ebulição sub-resfriada ($\alpha > 10^{-6}$ com $h < h_f$), adota-se o *fallback* seguro $\partial\rho/\partial P = \max\!\left((\partial\rho/\partial P)_{\text{líq}},\,(\partial\rho/\partial P)_{2\phi}\right)$, evitando zerar $d_{\text{comp},n,i}$. O polimento final ocorre em dois estágios: primeiro aperta-se a tolerância linear PCG para $10^{-12}$ e, somente quando os resíduos de pressão, entalpia e densidade já estão abaixo de $10^{-8}$, zera-se $d_{\text{comp},n,i}$ para assegurar conservação discreta exata de massa ($\varepsilon_{\text{massa}} < 10^{-12}$). A sub-relaxação de densidade bifásica permanece contínua (sem descontinuidade em limiares de resíduo), e guardas explícitos de finitude e singularidade abortam imediatamente iterações divergentes sem propagar `NaN`/`Inf` ao solver linear.
+  In the subcooled boiling regime ($\alpha > 10^{-6}$ with $h < h_f$), the safe *fallback* $\partial\rho/\partial P = \max\!\left((\partial\rho/\partial P)_{\text{liq}},\,(\partial\rho/\partial P)_{2\phi}\right)$ is used, avoiding zeroing out $d_{\text{comp},n,i}$. Final polishing runs in two stages: first the linear PCG tolerance is tightened to $10^{-12}$ and, only after the pressure, enthalpy, and density residuals are already below $10^{-8}$, $d_{\text{comp},n,i}$ is set to zero to ensure exact discrete mass conservation ($\varepsilon_{\text{mass}} < 10^{-12}$). Two-phase density under-relaxation remains continuous (no discontinuity at residual thresholds), and explicit finiteness and singularity guards immediately abort diverging iterations without propagating `NaN`/`Inf` into the linear solver.
 
-### 11.2 Condução Radial 1D Transiente e Tubo Aquecedor (PSBT)
+### 11.2 1D Transient Radial Conduction and Heater Tube (PSBT)
 
-Para cada fatia axial $n$ de cada vareta $r$, a equação radial cilíndrica transiente é:
+For each axial slice $n$ of each rod $r$, the transient cylindrical radial equation is:
 $$\rho_m \frac{\partial u_m(T)}{\partial t} = \frac{1}{r}\frac{\partial}{\partial r}\left(r\,k_m(T)\frac{\partial T}{\partial r}\right) + q'''(r, z_n, t)$$
-onde $u_m(T) = \int_0^T c_{p,m}(s)\,ds$ [$\text{J/kg}$] é a entalpia específica exata do sólido (avaliada analiticamente para leis `constant`, `polynomial` e `tabulated` de `materials.yaml`). No esquema Backward Euler, define-se o calor específico efetivo de passo:
+where $u_m(T) = \int_0^T c_{p,m}(s)\,ds$ [$\text{J/kg}$] is the exact specific enthalpy of the solid (evaluated analytically for `constant`, `polynomial`, and `tabulated` laws in `materials.yaml`). In the Backward Euler scheme, the step-effective specific heat is defined as:
 $$c_{p,\text{eff}}(T^{k+1}, T^{k}) = \frac{u_m(T^{k+1}) - u_m(T^{k})}{T^{k+1} - T^{k}}$$
-garantindo conservação discreta exata de energia sólida mesmo sob $c_p(T)$ variável.
+guaranteeing exact discrete solid energy conservation even under variable $c_p(T)$.
 
-Dois perfis geométricos são suportados sobre um **único sistema TDMA radial acoplado**:
-1. **Vareta PWR (`pwr_pellet`):** pastilha ($r \in [0, r_f]$) com geração uniforme $q''' = q'_{\text{gen}}/(\pi r_f^2)$, *gap* de gás acoplado via condutância equivalente $G_{\text{gap}}$ e revestimento ($r \in [r_{\text{ci}}, r_{\text{co}}]$) sem geração interna.
-2. **Tubo aquecedor oco ou isolado (`heater_tube`):** usado em seções de teste elétricas (como OECD/NEA PSBT em Inconel 600), com geração Joule na parede metálica $q''' = q'_{\text{gen}}/[\pi(r_{\text{co}}^2 - r_{\text{ci},n}^2)]$, raio interno opcionalmente variável axialmente $r_{\text{ci},n}$ (perfil cossenoidal) e núcleo isolante interno opcional (`boron_nitride` / `alumina`, $q''' = 0$).
+Two geometric profiles are supported on a **single coupled radial TDMA system**:
+1. **PWR Rod (`pwr_pellet`):** pellet ($r \in [0, r_f]$) with uniform generation $q''' = q'_{\text{gen}}/(\pi r_f^2)$, gas *gap* coupled via equivalent conductance $G_{\text{gap}}$, and cladding ($r \in [r_{\text{ci}}, r_{\text{co}}]$) with no internal generation.
+2. **Hollow or Insulated Heater Tube (`heater_tube`):** used in electrically heated test sections (such as OECD/NEA PSBT in Inconel 600), with Joule heating in the metallic wall $q''' = q'_{\text{gen}}/[\pi(r_{\text{co}}^2 - r_{\text{ci},n}^2)]$, optionally axially varying inner radius $r_{\text{ci},n}$ (cosine profile), and optional internal insulating core (`boron_nitride` / `alumina`, $q''' = 0$).
 
-A condição de contorno externa em $r = r_{\text{co}}$ é do tipo Robin não-linear linearizada por Newton/Picard:
+The outer boundary condition at $r = r_{\text{co}}$ is nonlinear Robin linearized by Newton/Picard:
 $$q''_{\text{wall}}(T_{\text{co}}) = \max\!\left[h_{\text{DB}}(T_{\text{co}} - T_{\text{bulk}}),\; C_{\text{Thom}}(P)\,(T_{\text{co}} - T_{\text{sat}})^2\right], \qquad C_{\text{Thom}}(P) = \frac{10^6}{\left[22.65\,e^{-P / 8.7\times 10^6}\right]^2}$$
-com derivada exata $\partial q''_{\text{wall}}/\partial T_{\text{co}}$ eliminando $T_{\text{co}}$ diretamente na última linha do TDMA (com gancho `mode` reservado para a curva pós-CHF em `v0.6.0`).
+with exact derivative $\partial q''_{\text{wall}}/\partial T_{\text{co}}$ eliminating $T_{\text{co}}$ directly in the last row of the TDMA (with a `mode` hook reserved for the post-CHF curve in `v0.6.0`).
 
-### 11.3 Acoplamento Picard *Tight* e Conservação Global Combinada
+### 11.3 *Tight* Picard Coupling and Combined Global Conservation
 
-Em cada passo $\Delta t$, `SubchannelSession` executa iteração implícita de Picard entre cinética/decaimento $\leftrightarrow$ condução radial das varetas $\leftrightarrow$ solver SIMPLE do fluido até convergência simultânea de $\max |\Delta T_{\text{clad}}|$, erro relativo de $q'_{\text{wall}}$ e $|\Delta n_{\text{rel}}|$:
-- A potência gerada $q'_{\text{gen}}$ permanece em `fuel_state.linear_power`, enquanto o fluxo efetivo na superfície da parede $q'_{\text{wall}}$ (somado a eventual $q'_\gamma$) alimenta `state.linear_power`, a energia do fluido e o cálculo de **DNBR**.
-- Os invariantes obrigatórios de conservação transiente são:
-  $$\varepsilon_{\text{massa}} = \frac{\left|\frac{M^{k+1}-M^k}{\Delta t} + \sum_i \dot{m}_{i,N_z}^{k+1} - \sum_i \dot{m}_{i,0}^{k+1}\right|}{\max\!\left(\sum_i \dot{m}_{i,0}^{k+1}, 10^{-30}\right)} < 10^{-12}$$
-  $$\varepsilon_{\text{energia}} = \frac{\left|\frac{U_{\text{fluido}}^{k+1}-U_{\text{fluido}}^k}{\Delta t} + \frac{U_{\text{varetas}}^{k+1}-U_{\text{varetas}}^k}{\Delta t} + E_{\text{out}} - E_{\text{in}} - \sum_{n,i} V_{n,i}\frac{P_{i,n}^{k+1}-P_{i,n}^k}{\Delta t} - Q_{\text{gen}}\right|}{\max(|Q_{\text{gen}}|, |E_{\text{in}}|, 10^{-30})} < 10^{-11}$$
+At each time step $\Delta t$, `SubchannelSession` executes implicit Picard iteration between kinetics/decay $\leftrightarrow$ rod radial conduction $\leftrightarrow$ fluid SIMPLE solver until simultaneous convergence of $\max |\Delta T_{\text{clad}}|$, relative error of $q'_{\text{wall}}$, and $|\Delta n_{\text{rel}}|$:
+- Generated power $q'_{\text{gen}}$ remains in `fuel_state.linear_power`, while effective wall surface heat rate $q'_{\text{wall}}$ (plus any $q'_\gamma$) feeds `state.linear_power`, fluid energy, and the **DNBR** calculation.
+- The mandatory transient conservation invariants are:
+  $$\varepsilon_{\text{mass}} = \frac{\left|\frac{M^{k+1}-M^k}{\Delta t} + \sum_i \dot{m}_{i,N_z}^{k+1} - \sum_i \dot{m}_{i,0}^{k+1}\right|}{\max\!\left(\sum_i \dot{m}_{i,0}^{k+1}, 10^{-30}\right)} < 10^{-12}$$
+  $$\varepsilon_{\text{energy}} = \frac{\left|\frac{U_{\text{fluid}}^{k+1}-U_{\text{fluid}}^k}{\Delta t} + \frac{U_{\text{rods}}^{k+1}-U_{\text{rods}}^k}{\Delta t} + E_{\text{out}} - E_{\text{in}} - \sum_{n,i} V_{n,i}\frac{P_{i,n}^{k+1}-P_{i,n}^k}{\Delta t} - Q_{\text{gen}}\right|}{\max(|Q_{\text{gen}}|, |E_{\text{in}}|, 10^{-30})} < 10^{-11}$$
 
-### 11.4 Cinética Pontual 0D (6 Grupos) e Calor de Decaimento Dinâmico
+### 11.4 0D Point Kinetics (6 Groups) and Dynamic Decay Heat
 
-Todos os parâmetros nucleares residem exclusivamente em `src/pysubchannel/data/kinetics.yaml`:
-- **Cinética Pontual 0D (PKE):**
+All nuclear parameters reside exclusively in `src/pysubchannel/data/kinetics.yaml`:
+- **0D Point Kinetics (PKE):**
   $$\frac{dn_{\text{rel}}}{dt} = \frac{\rho(t) - \beta}{\Lambda} n_{\text{rel}}(t) + \sum_{g=1}^{G} \lambda_g C_g(t), \qquad \frac{dC_g}{dt} = \frac{\beta_g}{\Lambda} n_{\text{rel}}(t) - \lambda_g C_g(t)$$
   $$\rho(t) = \rho_{\text{ext}}(t) + \alpha_D (T_D - T_{D,\text{ref}}) + \alpha_M (T_M - T_{M,\text{ref}}) + \alpha_\rho (\rho_{\text{cool}} - \rho_{\text{cool,ref}})$$
-  Integrado em Backward Euler com eliminação escalar exata de $C_g^{k+1}$ ($O(G)$ por subpasso) e sub-stepping interno adaptativo mantendo $|(\rho - \beta) h / \Lambda| \le 0.25$ para estabilidade e positividade mesmo em excursões pronto-críticas ($\rho > \beta$). Guardas estritos exigem denominador positivo (`denom > 1e-12`) e amplitude finita ($0 \le n_{\text{rel}} \le 10^{12}$) em cada subpasso, abortando explicitamente com erro claro em caso de reatividade excessiva ou passo $\Delta t$ incompatível (evitando *overflow* para `inf` ou inversão espúria de sinal).
+  Integrated with Backward Euler using exact scalar elimination of $C_g^{k+1}$ ($O(G)$ per substep) and adaptive internal sub-stepping maintaining $|(\rho - \beta) h / \Lambda| \le 0.25$ for stability and positivity even during prompt-critical excursions ($\rho > \beta$). Strict guards require a positive denominator (`denom > 1e-12`) and finite amplitude ($0 \le n_{\text{rel}} \le 10^{12}$) at each substep, explicitly aborting with a clear error under excessive reactivity or an incompatible $\Delta t$ (preventing *overflow* to `inf` or spurious sign reversal).
 
-- **Calor de Decaimento Dinâmico (ANSI/ANS-5.1-1979 / ANS-73 + Actinídeos $^{239}\text{U}\to{}^{239}\text{Np}$):**
+- **Dynamic Decay Heat (ANSI/ANS-5.1-1979 / ANS-73 + $^{239}\text{U}\to{}^{239}\text{Np}$ Actinides):**
   $$\frac{dD_j}{dt} = \frac{\alpha_j}{Q_{\text{fiss}}} P_{\text{imm}}(t) - \lambda_j D_j(t)$$
-  Integrado analiticamente via função exponencial exata $1 - e^{-\lambda_j \Delta t} = -\text{expm1}(-\lambda_j \Delta t)$ para cada grupo $j$ (garantindo positividade e precisão independente de $\Delta t$). A cadeia de captura de $^{238}\text{U}$ ($^{239}\text{U} \to {}^{239}\text{Np}$) é integrada pela solução analítica exata de Bateman em 2 estágios (em potência térmica $A_U, A_{Np}$ [$\text{W}$]), com constante de decaimento e energia recuperável de `kinetics.yaml`.
-  - **Normalização em $t = 0$:** a potência nominal total informada em `operating` satisfaz $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$ em equilíbrio para o tempo de operação prévio $T_{\text{op}}$ (`operating_time_s`, padrão $3.1536\times 10^7\text{ s}$ = 1 ano), com $P_{\text{decay},0} = F_s \sum_j D_{j,0} + F_s(A_{U,0} + A_{Np,0})$.
+  Integrated analytically via the exact exponential function $1 - e^{-\lambda_j \Delta t} = -\text{expm1}(-\lambda_j \Delta t)$ for each group $j$ (guaranteeing positivity and accuracy independent of $\Delta t$). The $^{238}\text{U}$ capture chain ($^{239}\text{U} \to {}^{239}\text{Np}$) is integrated via the exact 2-stage Bateman analytical solution (in thermal power $A_U, A_{Np}$ [$\text{W}$]), with decay constant and recoverable energy from `kinetics.yaml`.
+  - **Normalization at $t = 0$:** the total nominal power given in `operating` satisfies $P_0 = P_{\text{imm},0} + P_{\text{decay},0}$ in equilibrium for the prior operating time $T_{\text{op}}$ (`operating_time_s`, default $3.1536\times 10^7\text{ s}$ = 1 year), with $P_{\text{decay},0} = F_s \sum_j D_{j,0} + F_s(A_{U,0} + A_{Np,0})$.
 
-### 11.5 Envelope de Validade (`v0.4.0`)
+### 11.5 Validity Envelope (`v0.4.0`)
 
-A versão `v0.4.0` cobre regime **pré-CHF** ($h \le h_g(P)$) e **escoamento axial ascendente** ($\dot{m} \ge 0$). Tentativas de entrada persistente em vapor superaquecido ou reversão axial emitem erro explícito; a curva pós-CHF com *rewet*, `FluidTable2D` `v2` e reversão axial estão planejadas para `v0.6.0` (após os adaptadores multifísicos de `v0.5.0`).
+Version `v0.4.0` covers the **pre-CHF** regime ($h \le h_g(P)$) and **upward axial flow** ($\dot{m} \ge 0$). Attempts to persistently enter superheated steam or axial flow reversal raise an explicit error; the post-CHF curve with *rewet*, `FluidTable2D` `v2`, and axial flow reversal are planned for `v0.6.0` (after the multiphysics adapters in `v0.5.0`).
 
 ---
 
-## 12. Acoplamento Multifísico, Mapeamento Conservativo, Incerteza de Discretização e Deformação Geométrica Axial (Onda 5, `v0.5.0`)
+## 12. Multiphysics Coupling, Conservative Mapping, Discretization Uncertainty, and Axial Geometric Deformation (Wave 5, `v0.5.0`)
 
-Esta seção especifica as equações governantes e contratos de fronteira da camada de acoplamento multifísico (**Anel 3 — `src/pysubchannel/coupling/`**) e das extensões mínimas nos Anéis 0A–2 introduzidas na versão **`v0.5.0`**. Todas as grandezas internas utilizam exclusivamente unidades SI (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`) e precisão `float64`.
+This section specifies the governing equations and boundary contracts of the multiphysics coupling layer (**Ring 3 — `src/pysubchannel/coupling/`**) and the minimal extensions in Rings 0A–2 introduced in **`v0.5.0`**. All internal quantities strictly use SI units (`m`, `kg`, `s`, `K`, `Pa`, `W`, `J`) and `float64` precision.
 
-### 12.1 Mapeamento Espacial Conservativo (`MeshMapper`)
+### 12.1 Conservative Spatial Mapping (`MeshMapper`)
 
-Dadas malhas de origem $s$ e destino $d$ (tipicamente neutrônica Monte Carlo, CFD 3D de plenos ou termo-mecânica de varetas $\leftrightarrow$ subcanais/varetas do PySubchannel), definem-se duas matrizes esparsas CSR (`scipy.sparse.csr_matrix`):
+Given source mesh $s$ and destination mesh $d$ (typically Monte Carlo neutronics, 3D plenum CFD, or rod thermo-mechanics $\leftrightarrow$ PySubchannel subchannels/rods), two sparse CSR matrices (`scipy.sparse.csr_matrix`) are defined:
 
-- **Sobreposição Axial 1D:** para intervalos $[z_{\text{src},s}, z_{\text{src},s+1}]$ (largura $\Delta z_{\text{src},s}$) e $[z_{\text{dst},d}, z_{\text{dst},d+1}]$:
+- **1D Axial Overlap:** for intervals $[z_{\text{src},s}, z_{\text{src},s+1}]$ (width $\Delta z_{\text{src},s}$) and $[z_{\text{dst},d}, z_{\text{dst},d+1}]$:
   $$L_{d,s} = \max\!\left(0,\; \min(z_{\text{dst},d+1}, z_{\text{src},s+1}) - \max(z_{\text{dst},d}, z_{\text{src},s})\right)$$
   $$W^{\text{cons}}_{d,s} = \frac{L_{d,s}}{\Delta z_{\text{src},s}}, \qquad W^{\text{avg}}_{d,s} = \frac{L_{d,s}}{\sum_{s'} L_{d,s'}}$$
-  A matriz $W^{\text{cons}}$ projeta grandezas **extensivas** ($P_{\text{dst}} = W^{\text{cons}} P_{\text{src}}$ [$\text{W}$] ou $\dot{m}_{\text{dst}} = W^{\text{cons}} \dot{m}_{\text{src}}$ [$\text{kg/s}$]), garantindo conservação integral à precisão de máquina ($\varepsilon_{\text{map}} = |\sum P_{\text{dst}} - \sum P_{\text{src}}| / \max(|\sum P_{\text{src}}|, 10^{-30}) < 10^{-12}$ quando os suportes coincidem). A matriz $W^{\text{avg}}$ projeta grandezas **intensivas** ($T, \rho, P, \text{HTC}$), preservando constantes ($W^{\text{avg}} \mathbf{1} = \mathbf{1}$) e monotonicidade.
+  Matrix $W^{\text{cons}}$ projects **extensive** quantities ($P_{\text{dst}} = W^{\text{cons}} P_{\text{src}}$ [$\text{W}$] or $\dot{m}_{\text{dst}} = W^{\text{cons}} \dot{m}_{\text{src}}$ [$\text{kg/s}$]), guaranteeing integral conservation to machine precision ($\varepsilon_{\text{map}} = |\sum P_{\text{dst}} - \sum P_{\text{src}}| / \max(|\sum P_{\text{src}}|, 10^{-30}) < 10^{-12}$ when supports match). Matrix $W^{\text{avg}}$ projects **intensive** quantities ($T, \rho, P, \text{HTC}$), preserving constants ($W^{\text{avg}} \mathbf{1} = \mathbf{1}$) and monotonicity.
 
-- **Sobreposição Retangular 2D (Caixa–Caixa) e 3D Cartesiana (`RegularMesh`):** a área de interseção exata $A_{d,s} = \Delta x_{d,s}\,\Delta y_{d,s}$ em CSR combina-se ao mapeamento axial via produto de Kronecker esparso ($W = W_{\text{ax}} \otimes W_{\text{xy}}$), escalável para núcleos completos ($> 10^4$ subcanais).
+- **2D Rectangular (Box–Box) and 3D Cartesian (`RegularMesh`) Overlap:** the exact intersection area $A_{d,s} = \Delta x_{d,s}\,\Delta y_{d,s}$ in CSR combines with the axial mapping via the sparse Kronecker product ($W = W_{\text{ax}} \otimes W_{\text{xy}}$), scalable to full cores ($> 10^4$ subchannels).
 
-- **Modo *Fine-Mesh* 1:1 e Malhas Não-Estruturadas (Vieira et al., 2020):** quando a malha neutrônica coincide célula-a-célula com a malha termo-hidráulica (`MeshMapper.identity_1to1`), ambas as matrizes reduzem-se à identidade $I$, eliminando completamente o erro espacial de interpolação. Para malhas não-estruturadas (*UnstructuredMesh* OpenMC / Serpent 2 IFC), o mapeamento célula-a-célula preserva exatamente volume/potência total por renormalização conservativa de colunas.
+- **1:1 *Fine-Mesh* Mode and Unstructured Meshes (Vieira et al., 2020):** when the neutronics mesh coincides cell-by-cell with the thermal-hydraulic mesh (`MeshMapper.identity_1to1`), both matrices reduce to the identity $I$, completely eliminating spatial interpolation error. For unstructured meshes (OpenMC *UnstructuredMesh* / Serpent 2 IFC), cell-by-cell mapping preserves total volume/power exactly via conservative column renormalization.
 
-- **Conservação Simultânea de Massa e Fluxo de Entalpia (Interface CFD):** nas fronteiras de pleno (OpenFOAM $\to$ PySubchannel), mapeiam-se extensivamente a vazão mássica $\dot{m}$ e o fluxo de entalpia $E = \dot{m} h$:
+- **Simultaneous Conservation of Mass and Enthalpy Flux (CFD Interface):** at plenum boundaries (OpenFOAM $\to$ PySubchannel), mass flow rate $\dot{m}$ and enthalpy flux $E = \dot{m} h$ are mapped extensively:
   $$\dot{m}_{\text{dst}} = W^{\text{cons}} \dot{m}_{\text{src}}, \qquad E_{\text{dst}} = W^{\text{cons}} (\dot{m}_{\text{src}} h_{\text{src}}), \qquad h_{\text{dst}} = \frac{E_{\text{dst}}}{\max(\dot{m}_{\text{dst}}, 10^{-30})}$$
-  preservando simultaneamente $\sum \dot{m}$ e $\sum \dot{m} h$ com erro relativo $< 10^{-12}$.
+  simultaneously preserving $\sum \dot{m}$ and $\sum \dot{m} h$ with relative error $< 10^{-12}$.
 
-### 12.2 Deformação Geométrica Axial 2D (Acoplamento Termo-Mecânico)
+### 12.2 2D Axial Geometric Deformation (Thermo-Mechanical Coupling)
 
-A partir da perturbação axial de raio externo do revestimento $\Delta R_{n,r}$ [$\text{m}$] de cada vareta $r$ em cada volume axial $n$ ($R_{n,r} = R_{0,r} + \Delta R_{n,r} > 0$), calculada **sempre** em relação à geometria nominal não deformada (`_base_geom`, evitando acúmulo entre sub-iterações):
+From the axial perturbation of the outer cladding radius $\Delta R_{n,r}$ [$\text{m}$] of each rod $r$ in each axial volume $n$ ($R_{n,r} = R_{0,r} + \Delta R_{n,r} > 0$), **always** computed relative to the nominal undeformed geometry (`_base_geom`, preventing drift across sub-iterations):
 $$A_{n,i} = A_{0,i} - \sum_{r \in \mathcal{R}(i)} w_{r \to i}\,\pi\left(R_{n,r}^2 - R_{0,r}^2\right)$$
 $$P_{w,n,i} = P_{w,0,i} + \sum_{r \in \mathcal{R}(i)} w_{r \to i}\,2\pi\,\Delta R_{n,r}, \qquad P_{h,n,i} = P_{h,0,i} + \sum_{r \in \mathcal{R}_{\text{fuel}}(i)} w_{r \to i}\,2\pi\,\Delta R_{n,r}$$
 $$D_{h,n,i} = \frac{4 A_{n,i}}{P_{w,n,i}}, \qquad s_{n,g} = s_{0,g} - \Delta R_{n,a(g)} - \Delta R_{n,b(g)}$$
-conservando exatamente a soma área sólida + área fluida à precisão de máquina ($< 10^{-15}$), com guardas estritos $A_{n,i} \ge A_{\min}$ e $s_{n,g} \ge s_{\min}$.
+conserving the sum solid area + fluid area exactly to machine precision ($< 10^{-15}$), with strict guards $A_{n,i} \ge A_{\min}$ and $s_{n,g} \ge s_{\min}$.
 
-No solver dedicado `backends/numba_cpu_deformed.py` (mantendo os kernels 1D em `backends/numba_cpu.py` **100% intocados** para regressão zero absoluta), o momento axial de área variável utiliza:
-- Fluxo de momento de entrada com área a montante $A_{\text{in}} = A_{n-1,i}$ (para $n > 0$; $A_{0,i}$ em $n=0$): $\dot{m}_{n,i}|\dot{m}_{n,i}| / (\rho_{n,i} A_{\text{in}})$;
-- Força de pressão com área média na face/célula $\bar{A}_{n,i} = \frac{1}{2}(A_{\text{in}} + A_{n,i})$: $\bar{A}_{n,i}(P_{n,i} - P_{n+1,i})$ (recuperação de pressão de Bernoulli de 2ª ordem em contrações/expansões, e identidade IEEE-754 exata $\frac{1}{2}(x+x)=x$ quando uniforme);
-- Volume de controle transiente $V_{n,i} = A_{n,i}\,\Delta z_n$.
+In the dedicated solver `backends/numba_cpu_deformed.py` (keeping the 1D kernels in `backends/numba_cpu.py` **100% untouched** for absolute zero regression), variable-area axial momentum uses:
+- Inlet momentum flux with upstream area $A_{\text{in}} = A_{n-1,i}$ (for $n > 0$; $A_{0,i}$ at $n=0$): $\dot{m}_{n,i}|\dot{m}_{n,i}| / (\rho_{n,i} A_{\text{in}})$;
+- Pressure force with face/cell mean area $\bar{A}_{n,i} = \frac{1}{2}(A_{\text{in}} + A_{n,i})$: $\bar{A}_{n,i}(P_{n,i} - P_{n+1,i})$ (2nd-order Bernoulli pressure recovery across contractions/expansions, and exact IEEE-754 identity $\frac{1}{2}(x+x)=x$ when uniform);
+- Transient control volume $V_{n,i} = A_{n,i}\,\Delta z_n$.
 
-### 12.3 Pressão de Saída Vetorial (`pressure_out`)
+### 12.3 Vector Outlet Pressure (`pressure_out`)
 
-A condição de contorno de saída aceita pressão escalar uniforme ou vetor por subcanal $P_{N_z, i} = P_{\text{out}, i} > 0$ [$\text{Pa}$] (shape `(n_ch,)`), permitindo acoplamento direto com campos heterogêneos de pressão do pleno superior CFD (OpenFOAM).
+The outlet boundary condition accepts either a uniform scalar pressure or a per-subchannel vector $P_{N_z, i} = P_{\text{out}, i} > 0$ [$\text{Pa}$] (shape `(n_ch,)`), enabling direct coupling with heterogeneous upper-plenum CFD pressure fields (OpenFOAM).
 
-### 12.4 Relaxação de Acoplamento e Convergência Estocástica
+### 12.4 Coupling Relaxation and Stochastic Convergence
 
-Para mitigar oscilações numéricas ou ruído estatístico Monte Carlo na iteração externa $x^{(k)} = (1 - \omega_k) x^{(k-1)} + \omega_k \tilde{x}^{(k)}$, suportam-se três esquemas em `coupling/relaxation.py`:
-1. **Picard constante:** $\omega_k = \omega \in (0, 1]$.
-2. **Robbins-Monro (amortecimento estocástico):** $\omega_k = \text{clip}\!\left(\frac{1}{k - 1 + k_0},\; \omega_{\min},\; \omega_{\max}\right)$ com $k_0 > 0$.
-3. **Aitken $\Delta^2$ dinâmico:** com $\mathbf{r}_k = \tilde{x}^{(k)} - x^{(k-1)}$,
+To mitigate numerical oscillations or Monte Carlo statistical noise in the outer iteration $x^{(k)} = (1 - \omega_k) x^{(k-1)} + \omega_k \tilde{x}^{(k)}$, three schemes are supported in `coupling/relaxation.py`:
+1. **Constant Picard:** $\omega_k = \omega \in (0, 1]$.
+2. **Robbins-Monro (stochastic damping):** $\omega_k = \text{clip}\!\left(\frac{1}{k - 1 + k_0},\; \omega_{\min},\; \omega_{\max}\right)$ with $k_0 > 0$.
+3. **Dynamic Aitken $\Delta^2$:** with $\mathbf{r}_k = \tilde{x}^{(k)} - x^{(k-1)}$,
    $$\omega_k = \text{clip}\!\left(-\omega_{k-1}\,\frac{\mathbf{r}_{k-1}\cdot(\mathbf{r}_k - \mathbf{r}_{k-1})}{\|\mathbf{r}_k - \mathbf{r}_{k-1}\|_2^2},\; \omega_{\min},\; \omega_{\max}\right)$$
-   com guarda de denominador nulo retornando $\omega$. No critério estatístico opcional de Monte Carlo, a parada é satisfeita quando $|\Delta k_{\text{eff}}| \le k_{\text{cov}}\,\sigma(k_{\text{eff}})$ e $\|\Delta P\| \le k_{\text{cov}}\,\|\sigma(P)\|$.
+   with a zero-denominator guard returning $\omega$. In the optional Monte Carlo statistical criterion, stopping is satisfied when $|\Delta k_{\text{eff}}| \le k_{\text{cov}}\,\sigma(k_{\text{eff}})$ and $\|\Delta P\| \le k_{\text{cov}}\,\|\sigma(P)\|$.
 
-### 12.5 Incerteza de Discretização Multifísica — GCI (Vieira et al., 2020; Celik et al., 2008)
+### 12.5 Multiphysics Discretization Uncertainty — GCI (Vieira et al., 2020; Celik et al., 2008)
 
-Dadas três malhas sistematicamente refinadas $h_1 < h_2 < h_3$ com razões $r_{21} = h_2/h_1 > 1$ e $r_{32} = h_3/h_2 > 1$, e diferenças $\varepsilon_{32} = \phi_3 - \phi_2$, $\varepsilon_{21} = \phi_2 - \phi_1$, $s = \text{sgn}(\varepsilon_{32}/\varepsilon_{21})$:
-- **Ordem aparente $p$:** resolvida por iteração de ponto fixo (Celik et al., 2008):
+Given three systematically refined meshes $h_1 < h_2 < h_3$ with ratios $r_{21} = h_2/h_1 > 1$ and $r_{32} = h_3/h_2 > 1$, and differences $\varepsilon_{32} = \phi_3 - \phi_2$, $\varepsilon_{21} = \phi_2 - \phi_1$, $s = \text{sgn}(\varepsilon_{32}/\varepsilon_{21})$:
+- **Apparent order $p$:** solved by fixed-point iteration (Celik et al., 2008):
   $$p = \frac{1}{\ln r_{21}}\left|\ln\left|\frac{\varepsilon_{32}}{\varepsilon_{21}}\right| + q(p)\right|, \qquad q(p) = \ln\!\left(\frac{r_{21}^p - s}{r_{32}^p - s}\right)$$
-- **Extrapolação de Richardson e GCI fino:**
+- **Richardson extrapolation and fine GCI:**
   $$\phi_{\text{ext}}^{21} = \frac{r_{21}^p \phi_1 - \phi_2}{r_{21}^p - 1}, \qquad e_a^{21} = \left|\frac{\phi_1 - \phi_2}{\phi_1}\right|, \qquad \text{GCI}_{\text{fine}}^{21} = \frac{F_s\,e_a^{21}}{r_{21}^p - 1}$$
-  com fator de segurança $F_s = 1{,}25$ em convergência monotônica ($s > 0$) e $F_s = 3{,}0$ em convergência oscilatória ($s < 0$).
-- **Incerteza Numérica Combinada:**
+  with safety factor $F_s = 1.25$ for monotonic convergence ($s > 0$) and $F_s = 3.0$ for oscillatory convergence ($s < 0$).
+- **Combined Numerical Uncertainty:**
   $$U_d = \text{GCI}_{\text{fine}}^{21}\,|\phi_1|, \qquad U_{\text{MC}} = k_{\text{cov}}\,\sigma_{\text{MC}}, \qquad U_{\text{num}} = \sqrt{U_d^2 + U_{\text{MC}}^2 + U_{\text{iter}}^2}$$
 
-### 12.6 Contratos de Fronteira dos Adaptadores
+### 12.6 Adapter Boundary Contracts
 
-- **OpenMC (`openmc.lib` / *subprocess* / surrogate):** recebe `t_fuel_k` [$\text{K}$], `t_cool_k` [$\text{K}$] e `rho_cool_g_cm3 = rho_kg_m3 * 1e-3` [$\text{g/cm}^3$]; devolve aquecimento em `eV/src` (ou `W`/`W/m`) normalizado para `total_power_w / symmetry_factor`, `cm` $\leftrightarrow$ `m` exclusivamente na borda.
-- **Serpent 2 IFC (interface multifísica tipo 2 regular e tipo 7 não-estruturada):** adota a convenção de densidade negativa do Serpent (`-rho_g_cm3` = densidade mássica em $\text{g/cm}^3$), coordenadas em `cm`, temperatura em `K` e leitura de potência em `W` e `IMP_KEFF` em `*_res.m`.
-- **preCICE v3 (2-way, 3-way e 4-way):** *out-of-process* para códigos GPL (OpenFOAM, OFFBEAT). `cfd_inlet` aceita `(MassFlow, Enthalpy)` ou `(Velocity, Temperature)` (convertidos via `FluidTable2D` na borda); `cfd_outlet` fornece `pressure_out` vetorial; `structural_rods` expõe `t_clad_outer`, `t_bulk`, `pressure`, `htc` e `linear_power`, operando em modo `robin_neumann` (OFFBEAT retorna `q_wall` + `delta_r_clad` + `t_fuel_doppler` opcional) ou `dirichlet_deformation` (apenas `delta_r_clad`), com *checkpointing* implícito ligado a `SessionCheckpoint`. No modo **4-way**, o `t_fuel_doppler` retornado pelo OFFBEAT fecha diretamente o *feedback* Doppler para OpenMC/Serpent.
-- **FMI 2.0 Co-Simulation:** parâmetro fixo `inlet_bc_type` (`"enthalpy"` ou `"temperature"`) eliminando ambiguidade entre `h_inlet` e `t_inlet`, 7 entradas e 13 saídas `Real` SI com `valueReference` estáveis e `get/set/serialize_fmu_state` respaldados por `SessionCheckpoint` (`allow_pickle=False`).
+- **OpenMC (`openmc.lib` / *subprocess* / surrogate):** receives `t_fuel_k` [$\text{K}$], `t_cool_k` [$\text{K}$], and `rho_cool_g_cm3 = rho_kg_m3 * 1e-3` [$\text{g/cm}^3$]; returns heating in `eV/src` (or `W`/`W/m`) normalized to `total_power_w / symmetry_factor`, with `cm` $\leftrightarrow$ `m` strictly at the boundary.
+- **Serpent 2 IFC (type 2 regular and type 7 unstructured multiphysics interface):** adopts Serpent's negative density convention (`-rho_g_cm3` = mass density in $\text{g/cm}^3$), coordinates in `cm`, temperature in `K`, and reads power in `W` and `IMP_KEFF` from `*_res.m`.
+- **preCICE v3 (2-way, 3-way, and 4-way):** *out-of-process* for GPL codes (OpenFOAM, OFFBEAT). `cfd_inlet` accepts `(MassFlow, Enthalpy)` or `(Velocity, Temperature)` (converted via `FluidTable2D` at the boundary); `cfd_outlet` provides vector `pressure_out`; `structural_rods` exposes `t_clad_outer`, `t_bulk`, `pressure`, `htc`, and `linear_power`, operating in `robin_neumann` mode (OFFBEAT returns `q_wall` + `delta_r_clad` + optional `t_fuel_doppler`) or `dirichlet_deformation` mode (only `delta_r_clad`), with implicit *checkpointing* tied to `SessionCheckpoint`. In **4-way** mode, `t_fuel_doppler` returned by OFFBEAT directly closes the Doppler *feedback* to OpenMC/Serpent.
+- **FMI 2.0 Co-Simulation:** fixed parameter `inlet_bc_type` (`"enthalpy"` or `"temperature"`) eliminating ambiguity between `h_inlet` and `t_inlet`, 7 `Real` SI inputs and 13 `Real` SI outputs with stable `valueReference` IDs, and `get/set/serialize_fmu_state` backed by `SessionCheckpoint` (`allow_pickle=False`).
 
-### 12.7 Remapeamento Axial de Checkpoints e Condições Iniciais (`v0.5.3`)
+### 12.7 Axial Remapping of Checkpoints and Initial Conditions (`v0.5.3`)
 
-Para permitir reutilizar resultados convergidos (`<NOME>_RES/checkpoint.npz` ou qualquer `.npz` compatível) como **condição inicial (IC)** tanto em simulações estacionárias (*warm-start*) quanto transientes (*restart* / continuação), mantendo estrita conformidade em unidades SI (`float64`):
+To reuse converged results (`<NAME>_RES/checkpoint.npz` or any compatible `.npz`) as an **initial condition (IC)** in both steady-state (*warm-start*) and transient (*restart* / continuation) simulations while maintaining strict SI compliance (`float64`):
 
-- **Coordenada Axial Normalizada ($\xi \in [0, 1]$):** dadas as elevações nodais de origem $z_{\text{src},n}$ ($n = 0 \dots N_{z,\text{src}}$, altura total $H_{\text{src}} = z_{\text{src},N_{z,\text{src}}} - z_{\text{src},0}$) e destino $z_{\text{dst},m}$ ($m = 0 \dots N_{z,\text{dst}}$, altura $H_{\text{dst}} = z_{\text{dst},N_{z,\text{dst}}} - z_{\text{dst},0}$):
+- **Normalized Axial Coordinate ($\xi \in [0, 1]$):** given source nodal elevations $z_{\text{src},n}$ ($n = 0 \dots N_{z,\text{src}}$, total height $H_{\text{src}} = z_{\text{src},N_{z,\text{src}}} - z_{\text{src},0}$) and destination elevations $z_{\text{dst},m}$ ($m = 0 \dots N_{z,\text{dst}}$, total height $H_{\text{dst}} = z_{\text{dst},N_{z,\text{dst}}} - z_{\text{dst},0}$):
   $$\xi_{\text{node},n} = \frac{z_n - z_0}{z_{N_z} - z_0}, \qquad \xi_{\text{cell},n} = \frac{\frac{1}{2}(z_n + z_{n+1}) - z_0}{z_{N_z} - z_0}$$
-  Se `z_nodes` estiver ausente (checkpoints v1 legados), assume-se distribuição axial uniforme em $[0, 1]$.
-- **Invariante Topológico Transversal:** exige-se igualdade exata de $(N_{\text{ch}}, N_{\text{gap}})$ (e $N_{\text{rods}}$ quando há `FuelRodState`). Caso contrário, o carregamento é rejeitado com erro explícito (sem extrapolação transversal silenciosa).
-- **Interpolação Linear por Partes (`float64`):** quando $N_{z,\text{src}} \ne N_{z,\text{dst}}$ ou $\max|\xi_{\text{src,node}} - \xi_{\text{dst,node}}| > 10^{-12}$, cada coluna espacial (por subcanal, gap ou vareta) é interpolada linearmente ao longo do eixo axial:
-  - Campos **nodais** (`shape[0] = n_z + 1`): `pressure`, `enthalpy`, `mass_flow`, `density`, `temperature`, `quality_eq`, `quality_flow`, `void_fraction`, `cross_flow`, `f_delta_h`, `axial_velocity`, `pressure_drop_total`, `pressure_drop_friction`, `loss_coeff_cum`.
-  - Campos **centrados em célula** (`shape[0] = n_z`): `linear_power`, `t_clad_outer`, `t_fuel_avg`, `chf`, `dnbr`, `f_chf_grid`, `f_q`, `pressure_drop_local`, `loss_coeff_local`, `k_grid_eff`, bem como `FuelRodState` (`t_radial`, `t_fuel_centerline`, `t_fuel_surface`, `t_fuel_avg`, `t_fuel_doppler`, `t_clad_inner`, `t_clad_outer`, `htc`, `linear_power`, `wall_linear_power`), arrays de potência de referência (`q_ch_gen`, `q_gamma`, `q_rod`, `*_ref`) e eventuais arrays opcionais de deformação 2D (`area_z`, `wetted_perim_z`, `heated_perim_z`, `dh_z`, `gap_width_z`).
-  - Campos não finitos (ex.: `dnbr = +inf`, `chf = +inf`) são tratados sem gerar `NaN` (preservando `inf` em colunas totalmente infinitas e interpolando apenas pontos finitos).
-- **Remapeamento Radial Opcional de `t_radial`:** se o número de anéis radiais $N_r$ diferir do especificado em `target_fuel_spec`, cada perfil radial é interpolado linearmente em coordenada normalizada $\eta \in [0, 1]$ preservando os extremos (`centerline` e `clad_outer`).
-- **Limites Físicos Pós-Interpolação:**
+  If `z_nodes` is absent (legacy v1 checkpoints), a uniform axial distribution on $[0, 1]$ is assumed.
+- **Transverse Topological Invariant:** exact equality of $(N_{\text{ch}}, N_{\text{gap}})$ (and $N_{\text{rods}}$ when `FuelRodState` is present) is required. Otherwise loading is rejected with an explicit error (no silent transverse extrapolation).
+- **Piecewise Linear Interpolation (`float64`):** when $N_{z,\text{src}} \ne N_{z,\text{dst}}$ or $\max|\xi_{\text{src,node}} - \xi_{\text{dst,node}}| > 10^{-12}$, each spatial column (per subchannel, gap, or rod) is linearly interpolated along the axial axis:
+  - **Nodal** fields (`shape[0] = n_z + 1`): `pressure`, `enthalpy`, `mass_flow`, `density`, `temperature`, `quality_eq`, `quality_flow`, `void_fraction`, `cross_flow`, `f_delta_h`, `axial_velocity`, `pressure_drop_total`, `pressure_drop_friction`, `loss_coeff_cum`.
+  - **Cell-centered** fields (`shape[0] = n_z`): `linear_power`, `t_clad_outer`, `t_fuel_avg`, `chf`, `dnbr`, `f_chf_grid`, `f_q`, `pressure_drop_local`, `loss_coeff_local`, `k_grid_eff`, as well as `FuelRodState` (`t_radial`, `t_fuel_centerline`, `t_fuel_surface`, `t_fuel_avg`, `t_fuel_doppler`, `t_clad_inner`, `t_clad_outer`, `htc`, `linear_power`, `wall_linear_power`), reference power arrays (`q_ch_gen`, `q_gamma`, `q_rod`, `*_ref`), and any optional 2D deformation arrays (`area_z`, `wetted_perim_z`, `heated_perim_z`, `dh_z`, `gap_width_z`).
+  - Non-finite fields (e.g., `dnbr = +inf`, `chf = +inf`) are handled without producing `NaN` (preserving `inf` in fully infinite columns and interpolating only finite points).
+- **Optional Radial Remapping of `t_radial`:** if the number of radial rings $N_r$ differs from that specified in `target_fuel_spec`, each radial profile is linearly interpolated in normalized coordinate $\eta \in [0, 1]$ while preserving the endpoints (`centerline` and `clad_outer`).
+- **Post-Interpolation Physical Bounds:**
   $$\alpha \leftarrow \text{clip}(\alpha, 0, 1), \qquad x \leftarrow \max(x, 0), \qquad \rho \leftarrow \max(\rho, 10^{-3}\text{ kg/m}^3)$$
-- **Semântica de Aplicação:**
-  - **Estacionário (*warm-start*):** restaura o campo termohidráulico interno e `fuel_state` (se ativo), **preservando as condições de contorno de entrada/saída (`mass_flow[0]`, `enthalpy[0]`, `pressure[-1]`) e a distribuição de potência do novo caso**, mantendo `t = 0 s`. O solver SIMPLE converge então sobre o problema do novo caso com conservação exata (erro de massa `< 1e-12`, erro de energia `< 1e-11`).
-  - **Transiente (*restart* / continuação):** restaura estado fluido, `fuel_state`, `kinetics_state` e `time` (ou `t = 0 s` se `reset_time = true`). Se o checkpoint de origem for estacionário sem `fuel_state` ou sem `kinetics_state`, mas o novo caso transiente os exigir, a sessão inicializa automaticamente a condução radial estacionária e/ou o estado de equilíbrio da cinética pontual 0D e do calor de decaimento ANSI/ANS-5.1 sobre o estado restaurado.
+- **Application Semantics:**
+  - **Steady-state (*warm-start*):** restores the internal thermal-hydraulic field and `fuel_state` (if active), **preserving the inlet/outlet boundary conditions (`mass_flow[0]`, `enthalpy[0]`, `pressure[-1]`) and power distribution of the new case**, keeping `t = 0 s`. The SIMPLE solver then converges on the new case problem with exact conservation (mass error `< 1e-12`, energy error `< 1e-11`).
+  - **Transient (*restart* / continuation):** restores fluid state, `fuel_state`, `kinetics_state`, and `time` (or `t = 0 s` if `reset_time = true`). If the source checkpoint is steady-state without `fuel_state` or without `kinetics_state`, but the new transient case requires them, the session automatically initializes steady-state radial conduction and/or the equilibrium state of the 0D point kinetics and ANSI/ANS-5.1 decay heat on top of the restored state.
 
-### 12.8 Acoplamento Pino-Centrado OpenMC (Células de Pino, Temperatura Doppler Efetiva, Refletores Axiais e Convergência Hierárquica)
+### 12.8 Pin-Centered OpenMC Coupling (Pin Cells, Effective Doppler Temperature, Axial Reflectors, and Hierarchical Convergence)
 
-Para benchmarks de feixes PWR pino-a-pino acoplados ao transporte Monte Carlo contínuo em energia (ex.: Test Case 2A 5×5 de Xie et al., 2023 / Jareteg et al., 2014), os *tallies* de potência são coletados em células unitárias **centradas no pino** `(n_z, N, N)`, enquanto o solver de subcanais opera em volumes **centrados no refrigerante** `(n_z, (N+1)^2)`. Todas as grandezas utilizam exclusivamente unidades SI (`float64`):
+For pin-by-pin PWR bundle benchmarks coupled to continuous-energy Monte Carlo transport (e.g., Test Case 2A 5×5 of Xie et al., 2023 / Jareteg et al., 2014), power *tallies* are collected on **pin-centered** unit cells `(n_z, N, N)`, whereas the subchannel solver operates on **coolant-centered** volumes `(n_z, (N+1)^2)`. All quantities strictly use SI units (`float64`):
 
-1. **Mapeamento Bidirecional Pino $\leftrightarrow$ Subcanal:**
-   - **Potência (OpenMC $\to$ PySubchannel):** a potência nodal por pino $P_{\text{pin}}[n, r_y, r_x]$ [$\text{W}$] é eventualmente remapeada no eixo axial via `MeshMapper.from_axial_grids` quando as malhas axiais diferem e convertida para potência linear $q'_{\text{rod}}[n, r_y, r_x] = P_{\text{pin}}[n, r_y, r_x] / \Delta z_n$ [$\text{W/m}$], preservando integralmente o contraste radial entre pinos heterogêneos (ex.: xadrez 4%/2% U-235). Cada vareta distribui exatamente $1/4$ de $q'_{\text{rod}}$ para cada um dos 4 subcanais adjacentes, garantindo conservação integral com erro relativo $< 10^{-12}$.
-   - **Feedback do Refrigerante (PySubchannel $\to$ OpenMC):** a célula de pino centrada em $(x_p, y_p)$ de lado $P$ intersecta os 4 subcanais adjacentes $q \in \{0, 1, 2, 3\}$ com áreas de sobreposição líquida (excluindo o setor circular de raio $r_{\text{clad,out}}$) $A_{\text{ov},q}$. A densidade e a temperatura do moderador atribuídas ao pino são:
+1. **Bidirectional Pin $\leftrightarrow$ Subchannel Mapping:**
+   - **Power (OpenMC $\to$ PySubchannel):** nodal pin power $P_{\text{pin}}[n, r_y, r_x]$ [$\text{W}$] is optionally remapped axially via `MeshMapper.from_axial_grids` when axial meshes differ and converted to linear power $q'_{\text{rod}}[n, r_y, r_x] = P_{\text{pin}}[n, r_y, r_x] / \Delta z_n$ [$\text{W/m}$], fully preserving the radial contrast across heterogeneous pins (e.g., 4%/2% U-235 checkerboard). Each rod distributes exactly $1/4$ of $q'_{\text{rod}}$ to each of the 4 adjacent subchannels, guaranteeing integral conservation with relative error $< 10^{-12}$.
+   - **Coolant Feedback (PySubchannel $\to$ OpenMC):** the pin cell centered at $(x_p, y_p)$ of side $P$ intersects the 4 adjacent subchannels $q \in \{0, 1, 2, 3\}$ with liquid overlap areas (excluding the circular sector of radius $r_{\text{clad,out}}$) $A_{\text{ov},q}$. The moderator density and temperature assigned to the pin are:
      $$\rho_{c,\text{pin}} = \frac{\sum_{q=0}^{3} A_{\text{ov},q}\,\bar{\rho}_q}{\sum_{q=0}^{3} A_{\text{ov},q}}, \qquad T_{c,\text{pin}} = \frac{\sum_{q=0}^{3} \dot{m}_{\text{ov},q}\,\bar{T}_q}{\sum_{q=0}^{3} \dot{m}_{\text{ov},q}}, \qquad \dot{m}_{\text{ov},q} = A_{\text{ov},q}\,\bar{G}_q$$
-     onde $\bar{\rho}_q$, $\bar{T}_q$ e $\bar{G}_q$ são médias axiais nodais no volume $n$ (com *fallback* ponderado por $A_{\text{ov},q}\bar{\rho}_q$ caso $\sum_q \dot{m}_{\text{ov},q} \le 10^{-30}$).
-   - **Convenção de Eixo $Y$ em `openmc.RectLattice`:** em `openmc.RegularMesh` e no PySubchannel, $r_y = 0$ corresponde a $-y$ e $r_y = N-1$ a $+y$; já em `openmc.RectLattice`, a linha `r = 0` corresponde a $+y$ e `r = N-1` a $-y$. O mapeamento exato de índices é $r = (N - 1) - r_y$, $c = r_x$ e $k = i_z$.
+     where $\bar{\rho}_q$, $\bar{T}_q$, and $\bar{G}_q$ are nodal axial averages over volume $n$ (with an $A_{\text{ov},q}\bar{\rho}_q$-weighted *fallback* if $\sum_q \dot{m}_{\text{ov},q} \le 10^{-30}$).
+   - **$Y$-Axis Convention in `openmc.RectLattice`:** in `openmc.RegularMesh` and PySubchannel, $r_y = 0$ corresponds to $-y$ and $r_y = N-1$ to $+y$; in `openmc.RectLattice`, row `r = 0` corresponds to $+y$ and `r = N-1` to $-y$. The exact index mapping is $r = (N - 1) - r_y$, $c = r_x$, and $k = i_z$.
 
-2. **Temperatura Efetiva Doppler na Pastilha:**
-   Sem anéis radiais explícitos dentro do OpenMC, a temperatura Doppler do combustível $T_{f,\text{eff}}$ [$\text{K}$] é obtida a partir da temperatura de superfície da pastilha $T_s$ e de linha de centro $T_c$:
-   - **Arnold & Dannels (1969, padrão OpenMC/COBRA-EN/SUBSC):** $T_{f,\text{eff}} = T_s + 0.35\,(T_c - T_s)$;
+2. **Effective Doppler Temperature in the Pellet:**
+   Without explicit radial rings inside OpenMC, the fuel Doppler temperature $T_{f,\text{eff}}$ [$\text{K}$] is obtained from the pellet surface temperature $T_s$ and centerline temperature $T_c$:
+   - **Arnold & Dannels (1969, OpenMC/COBRA-EN/SUBSC default):** $T_{f,\text{eff}} = T_s + 0.35\,(T_c - T_s)$;
    - **Rowlands (1962):** $T_{f,\text{eff}} = \frac{5}{9} T_s + \frac{4}{9} T_c$;
-   - **Média volumétrica:** $T_{f,\text{eff}} = T_{f,\text{avg}}$.
+   - **Volume average:** $T_{f,\text{eff}} = T_{f,\text{avg}}$.
 
-3. **Refletores Axiais Não Aquecidos:**
-   Para regiões de refletor inferior ($z < z_{\text{act,bot}}$) e superior ($z > z_{\text{act,top}}$) fora da região ativa aquecida do subcanal, atribuem-se as médias globais de fronteira nos planos $n = 0$ (entrada) e $n = N_z$ (saída):
+3. **Unheated Axial Reflectors:**
+   For bottom ($z < z_{\text{act,bot}}$) and top ($z > z_{\text{act,top}}$) reflector regions outside the heated active subchannel region, the global boundary averages at planes $n = 0$ (inlet) and $n = N_z$ (outlet) are assigned:
    $$T_{\text{refl}} = \frac{\sum_i \dot{m}_i T_i}{\sum_i \dot{m}_i}, \qquad \rho_{\text{refl}} = \frac{\sum_i A_i \rho_i}{\sum_i A_i}$$
 
-4. **Critério de Convergência Hierárquica em 3 Níveis:**
-   Definindo o incremento entre iterações $\Delta X^{(n)} = X^{(n)} - X^{(n-1)}$ sobre $m$ nós ativos, o erro RMS $\text{RMS}(X^{(n)}) = \sqrt{\frac{1}{m}\sum_{i=1}^{m}|x_i^{(n)} - x_i^{(n-1)}|^2}$, a potência normalizada $s_i = P_i / \tilde{P}$ ($\tilde{P} = \frac{1}{m}\sum_i P_i$) e a incerteza estatística normalizada $u_i = \sigma_{P,i} / \tilde{P}$:
-   - **Nível 1 (Autovalor global):** $|\Delta k_{\text{eff}}| \le \max(\varepsilon_k,\; k_{\text{cov}}\,\sigma_{k_{\text{eff}}})$;
-   - **Nível 2 (Estabilidade RMS dos campos):** $\text{RMS}(T_f^{(n)}) \le \varepsilon_{T_f}$, $\text{RMS}(T_c^{(n)}) \le \varepsilon_{T_c}$ e $\text{RMS}(\rho_c^{(n)}) \le \varepsilon_\rho$;
-   - **Nível 3 (Piso de ruído estatístico MC):** $\text{RMS}(S^{(n)}) \le \varepsilon_S$ ou $\text{RMS}(S^{(n)}) \le \text{RMS}(U^{(n)})$.
+4. **3-Level Hierarchical Convergence Criterion:**
+   Defining the inter-iteration increment $\Delta X^{(n)} = X^{(n)} - X^{(n-1)}$ over $m$ active nodes, the RMS error $\text{RMS}(X^{(n)}) = \sqrt{\frac{1}{m}\sum_{i=1}^{m}|x_i^{(n)} - x_i^{(n-1)}|^2}$, normalized power $s_i = P_i / \tilde{P}$ ($\tilde{P} = \frac{1}{m}\sum_i P_i$), and normalized statistical uncertainty $u_i = \sigma_{P,i} / \tilde{P}$:
+   - **Level 1 (Global eigenvalue):** $|\Delta k_{\text{eff}}| \le \max(\varepsilon_k,\; k_{\text{cov}}\,\sigma_{k_{\text{eff}}})$;
+   - **Level 2 (RMS field stability):** $\text{RMS}(T_f^{(n)}) \le \varepsilon_{T_f}$, $\text{RMS}(T_c^{(n)}) \le \varepsilon_{T_c}$, and $\text{RMS}(\rho_c^{(n)}) \le \varepsilon_\rho$;
+   - **Level 3 (MC statistical noise floor):** $\text{RMS}(S^{(n)}) \le \varepsilon_S$ or $\text{RMS}(S^{(n)}) \le \text{RMS}(U^{(n)})$.
+
+5. **Extensions for Commercial Assemblies with Guide Tubes, 1/4 Symmetry, and *Plateau Fallback* (VERA Problem 6 / Test Case 2B):**
+   - **Position-Specific Outer Radius (Guide Tubes and Instrumentation):** when computing the liquid overlap areas $A_{\text{ov},q}$ between the pin-centered cell and the 4 adjacent subchannels, the local outer radius $r_{\text{pin}}(r_y, r_x) \in \{r_{\text{clad,out}}, r_{\text{GT,out}}\}$ is used (distinguishing fuel rods from guide/instrumentation tubes via `guide_tube_mask`).
+   - **Conservative Active-Power Renormalization:** when the Monte Carlo *tally* includes non-zero gamma deposition in guide tubes (e.g., `heating-local`), power in non-fuel positions (`guide_tube_mask`) may be zeroed and active positions rescaled to preserve total thermal power identically ($\varepsilon_{\text{rel}} < 10^{-12}$).
+   - **Conservative 1/4 Symmetry Unfolding and Folding ($9\times 9 \leftrightarrow 17\times 17$):**
+     * Axis convention: PySubchannel `(ry, rx)` (`ry=0` at $-y$, center `(8,8)`); OpenMC `RectLattice` `(r, c)` (`r = 16 - ry`, `c = rx`, active quadrant $x \ge 0, y \ge 0 \iff r \le 8, c \ge 8$); canonical 1/4 map `(qr, qc)` with `(0,0)` at the center (IT) and `(8,8)` at the outer corner (`qr = ry - 8 = 8 - r`, `qc = rx - 8 = c - 8`).
+     * Half-pin boundary weights: on a 1/4 mesh ($x \ge 0, y \ge 0$), cells at `qr = 0` or `qc = 0` cover half a pin (and `(0,0)` covers $1/4$). During unfolding $P_q(n_z, n_q, n_q) \to P_{\text{full}}(n_z, 2n_q-1, 2n_q-1)$, each symmetric position receives $w_{\text{mult}} P_q$ with $w_{\text{mult}} = 1$ (interior, 4 copies), $2$ (axes `qr = 0` or `qc = 0`, 2 copies), or $4$ (center `(0,0)`, 1 copy), guaranteeing $\sum P_{\text{full}} = 4 \sum P_q$ with relative error $< 10^{-13}$.
+     * Folding of pin fields $(2n_q - 1) \times (2n_q - 1) \to n_q \times n_q$ and subchannel fields $2n_q \times 2n_q \to n_q \times n_q$ (e.g., $18\times 18 \to 9\times 9$): arithmetic mean of the 4 symmetric positions around the geometric center of the assembly (for even subchannel grids, `q1 = A[n_q:, n_q:]`, `q2 = A[n_q:, n_q-1::-1]`, `q3 = A[n_q-1::-1, n_q:]`, `q4 = A[n_q-1::-1, n_q-1::-1]`).
+   - **Active-Cell Mask and *High-Particle Plateau Fallback*:** $\text{RMS}(S)$, $\text{RMS}(U)$, and $\text{RMS}(T_f)$ are evaluated exclusively over the active set $m = N_z \cdot N_{\text{fuel}}$ (e.g., $49 \times 264 = 12\,936$ cells in VERA Problem 6). When $\text{RMS}(U^{(n)}) \sim 10^{-4}$ (high Monte Carlo histories, e.g., $2\times 10^6$ part./generation), the strict condition $\text{RMS}(S^{(n)}) \le \text{RMS}(U^{(n)})$ becomes overly restrictive; the controller accepts **plateau** convergence when $|\Delta k_{\text{eff}}|$ satisfies Level 1 and, over a consecutive window of $W \ge 3$ iterations, $\text{RMS}(S)$, $\text{RMS}(T_f)$, and $\text{RMS}(T_c)$ remain below allowable ceilings with stabilized relative variation and no diverging oscillatory growth.
+
+6. **2-Group Neutron Flux in the Fuel Pellet ($0.625\;\text{eV}$), Power Redistribution Diagnostics, and Per-Loop Global Quantities:**
+   - **2-Group Energy Structure:** standard PWR boundary between thermal and fast groups at $E_c = 0.625\;\text{eV}$:
+     - Thermal group ($g = 1$): $E \in [0,\; 0.625]\;\text{eV}$;
+     - Fast group ($g = 2$): $E \in [0.625\;\text{eV},\; 20\;\text{MeV}]$.
+   - **Exact Fuel Pellet Volume (SI):** for axial node $k$ of height $\Delta z_k$ [$\text{m}$] and pellet radius $R_{\text{fuel}}$ [$\text{m}$]:
+     $$V_{\text{fuel},k,r_y,r_x} = w_{\text{sym}}(r_y, r_x)\,\pi R_{\text{fuel}}^2 \Delta z_k \quad [\text{m}^3]$$
+     where $w_{\text{sym}} = 1/2$ on the half-cell reflective axes of 1/4 symmetry (`qr = 0` or `qc = 0`), $w_{\text{sym}} = 1/4$ at the central corner `(0,0)` if fuel, and $w_{\text{sym}} = 1$ for full pins. Guide tubes and instrumentation tubes have identically zero fuel flux.
+   - **Physical Normalization of Source Rate and Pellet-Average Flux (SI):** from the total simulated heating in the domain $H_{\text{model}} = \sum_{\text{active}} H_{\text{raw}}$ [$\text{eV/src}$], the thermal power of the simulated domain $P_{\text{model}} = P_{\text{total}} / f_{\text{sym}}$ [$\text{W}$] ($f_{\text{sym}} = 4$ in 1/4 symmetry, $f_{\text{sym}} = 1$ in full assembly), and the exact constant $e = 1.602176634 \times 10^{-19}\;\text{J/eV}$:
+     $$S_{\text{model}} = \frac{P_{\text{model}}}{H_{\text{model}}\,e} \quad [\text{s}^{-1}]$$
+     Converting the OpenMC track-length integral $T_g$ [$\text{cm/src}$] to $T_g^{\text{SI}} = 10^{-2}\,T_g$ [$\text{m/src}$] at the Ring 3 boundary:
+     $$\bar{\phi}_{g,k,r_y,r_x} = \frac{S_{\text{model}}\,T_{g,k,r_y,r_x}^{\text{SI}}}{V_{\text{fuel},k,r_y,r_x}} \quad [\text{m}^{-2}\text{s}^{-1}], \qquad \bar{\phi}_{\text{tot}} = \bar{\phi}_{\text{th}} + \bar{\phi}_{\text{fast}}, \qquad R_{f/t} = \frac{\bar{\phi}_{\text{fast}}}{\bar{\phi}_{\text{th}}}$$
+     Since this is an **intensive** quantity, 1/4 $\to$ full unfolding replicates the values without boundary multiplication (`half_pin_boundary=False`), guaranteeing exact invariance between 1/4 symmetry and the full assembly. For conventional nuclear visualization in ParaView/CSVs, it is additionally exported in $\text{n/(cm}^2\cdot\text{s)}$ via the factor $10^{-4}$.
+   - **Inter-Iteration Power Redistribution Metrics:** over the $m$ active fuel cells, with $\bar{P}^{(n)} = \frac{1}{m}\sum_i P_i^{(n)}$:
+     $$\Delta P_{\text{tot}} = \frac{P_{\text{tot}}^{(n)} - P_{\text{tot}}^{(n-1)}}{P_{\text{tot}}^{(n-1)}}, \qquad \text{RMS}_{\Delta P} = \sqrt{\frac{1}{m}\sum_{i=1}^{m}\left(\frac{P_i^{(n)} - P_i^{(n-1)}}{\bar{P}^{(n)}}\right)^2}$$
+     $$\max_{\Delta P} = \max_{i}\frac{|P_i^{(n)} - P_i^{(n-1)}|}{\bar{P}^{(n)}}, \qquad \delta_{L_2} = \frac{\|P^{(n)} - P^{(n-1)}\|_2}{\|P^{(n)}\|_2}, \qquad F_Q^{(n)} = \frac{\max_i (P_i^{(n)}/\Delta z_i)}{\frac{1}{m}\sum_i (P_i^{(n)}/\Delta z_i)}$$
+     Both the **applied** field (after relaxation $\omega$) and the **raw** field returned by OpenMC (including iteration 1 against the session's initial profile) are reported.
+   - **Intermediate Global Quantities per Loop (SI):** recorded incrementally after each coupled step:
+     - Fuel and cladding (excluding guide tubes): $T_{f,\text{cl,max}}$ [$\text{K}$], $T_{f,\text{eff,max}}$ [$\text{K}$], and $T_{\text{clad,max}}$ [$\text{K}$];
+     - Mixed outlet temperature (mass-flow weighted): $T_{\text{out,mixed}} = \frac{\sum_j \dot{m}_j T_j}{\sum_j \dot{m}_j}$ [$\text{K}$] and $T_{\text{out,max}}$ [$\text{K}$];
+     - Mean outlet void fraction (flow-area weighted): $\bar{\alpha}_{\text{out}} = \frac{\sum_j A_j \alpha_{\text{out},j}}{\sum_j A_j}$ and $\alpha_{\text{max}}$;
+     - Total pressure drop $\Delta P_{\text{core}}$ [$\text{Pa}$], $\text{DNBR}_{\min}$, $F_Q$, and power-variation metrics.
+
+### 12.9 Single-File OpenMC Model Generation, Isothermal Verification, and Coupled Burnup/Depletion
+To eliminate geometry mismatch between thermal-hydraulics and neutronics, a single declarative YAML file (`geometry:`, `spacer_grids:`, `operating:`, `fuel:`, `neutronics:`, and `coupling:`) defines both solvers for `bundle` geometries (arbitrary $N \times N$ array, guide/instrument tubes, spacer grids, optional 1/4 symmetry):
+1. **Single-Source Geometry & Material Inheritance:** radial dimensions ($P$, $D_{\text{rod}}$, $D_{\text{gt}}$, wall distance, $r_{\text{fuel}}$, $r_{\text{clad,in}}$, $r_{\text{clad,out}}$), active axial nodes $z_k$ (`geom.z_nodes`, including non-uniform spacer-grid faces mapped via `openmc.RectilinearMesh` when `neutronics.axial_mesh: match_th`), homogenized spacer-grid sleeves, and alloy compositions are compiled directly from `BuiltSimulation` and `src/pysubchannel/data/materials.yaml` into self-contained OpenMC scripts (`build_model.py`, `extract_statepoint.py`, and optionally `step_depletion.py`) inside `<NAME>_RES/openmc/` (or `coupling.openmc.working_dir`). Optional full PWR axial structures (reflectors, core plates, nozzles, end plugs, gas plenum, GT/IT inner radii) extend the geometry axially outside the active fuel stack without duplicating active TH dimensions.
+2. **Exact Per-Node Depletable Fuel Volumes:** every active fuel material clone $(k, r_y, r_x)$ receives its exact pellet volume (converted from $\text{m}^3$ to $\text{cm}^3$ solely at the Ring 3 boundary):
+   $$V_{k,r_y,r_x} = w_{\text{sym}}(r_y, r_x)\,\pi r_{\text{fuel}}^2 \Delta z_k \quad [\text{m}^3]$$
+   with $w_{\text{sym}} = \tfrac{1}{4}$ at $(0, 0)$ (if fuel), $\tfrac{1}{2}$ on the reflective symmetry axes (`qr = 0` or `qc = 0`) in quarter symmetry, and $1$ otherwise. Heavy-metal mass follows $m_{\text{HM},k,r_y,r_x} = \rho_{\text{fuel}}\,f_{\text{HM}}\,V_{k,r_y,r_x}$ [$\text{kg}$], and depletion power is scaled by $1 / f_{\text{sym}}$ ($f_{\text{sym}} = 4$ in quarter symmetry, $1$ in full assembly).
+3. **Burnup/Depletion ↔ Thermal-Hydraulics Coupling Modes (`neutronics.depletion.th_coupling`):**
+   - `per_step` (default): for each burnup interval $\Delta t_s$ (in `MWd/kg`, `d`, `h`, or `s`), apply optional `boron_ppm_schedule[s]`, update local fuel burnup $B_{k,r_y,r_x}$ in SI $[\text{J/kgHM}]$ via `SubchannelSession.set_fuel_burnup(...)` (activating Section 4.1 $k(T, B)$ degradation when `burnup_k_degradation: true`), converge the inner coupled TH $\leftrightarrow$ OpenMC loop, record KPIs in `burnup_history.csv`, and advance isotopics with `openmc.deplete` using:
+     $$B_{k,r_y,r_x}^{s+1} = B_{k,r_y,r_x}^{s} + \frac{P_{k,r_y,r_x}\,\Delta t_s}{m_{\text{HM},k,r_y,r_x}} \quad [\text{J/kgHM}]$$
+     (or the direct per-material burnup reported by OpenMC depletion when executed via native/Docker).
+   - `boc_fixed`: converge the BOC ($B = 0$) OpenMC $\leftrightarrow$ PySubchannel problem once, freeze the converged 3D $(T_{f,\text{eff}}, T_c, \rho_c)$ fields, and execute the full `openmc.deplete` schedule across all burnup steps.
+4. **3D Neutronics Visualization & Result Persistence:** converged fields (`pin_power_w`, `flux_thermal_n_m2_s`, `flux_fast_n_m2_s`, `fast_to_thermal_ratio`, and `burnup_mwd_kghm` when depleted) are stored in `<NAME>_RES/coupled_fields_3d.npz` and exported to `<NAME>_RES/vtk/` alongside `coupling_summary.json`, `coupling_history.csv`, `burnup_history.csv`, and the standard `<NAME>_RES/` bundle.
+5. **Isothermal Pre-Check Mode (`run_mode: isothermal`):** executes a single OpenMC transport pass at uniform initial temperatures and coolant density (bypassing the TH feedback loop) to verify criticality and power shape before full coupled runs.
+
+### 12.10 Multi-Scale Core OpenMC Coupling (`geometry.type: core`)
+
+The single-file OpenMC coupling architecture generalizes from `bundle` to arbitrary multi-scale PWR cores (`lumped_1ch`, `lumped_4ch`, 2-way `zoom_assemblies`, `pin_by_pin`, heterogeneous `assembly_types`, `full` and `quarter` symmetry, steel baffle, radial water reflector, optional cylindrical core barrel, and RCCA control rods). All internal fields strictly use SI units (`float64`):
+
+1. **Feedback-Zone Abstraction (`neutronics.core.coupling_granularity`):**
+   - `match_th` (default): 1:1 alignment with `CoreModel.rod_topology` — each `lumped_1ch` slot yields 1 zone, each `lumped_4ch` slot yields up to 4 quadrant zones, and each `pin_by_pin`/zoomed assembly yields 1 zone per active fuel pin.
+   - `assembly`: 1 homogenized feedback/fuel zone per active assembly slot (all pins in the slot share the slot material ID per axial band `k`).
+   - `pin_by_pin`: 1 zone per active fuel pin across the entire core, even when the TH model uses coarse `lumped_1ch`/`lumped_4ch` discretization.
+   - Each active fuel zone $z$ at axial level $k$ carries exact pellet volume and heavy-metal mass:
+     $$V_{k,z} = N_{\text{fuel,equiv}}(z)\,\pi r_{\text{fuel}}(z)^2 \Delta z_k \quad [\text{m}^3], \qquad m_{\text{HM},k,z} = \rho_{\text{fuel}}(z)\,f_{\text{HM}}\,V_{k,z} \quad [\text{kg}]$$
+     respecting quarter-symmetry boundary weights ($w_{\text{sym}} \in \{1, \tfrac{1}{2}, \tfrac{1}{4}\}$) and per-`assembly_type` radii/densities. Total active fuel volume is invariant across `match_th`, `assembly`, and `pin_by_pin`.
+
+2. **Universal Core `RectLattice` Origin & Outer Structures:**
+   - For a full core grid `(n_ay, n_ax)` of assembly pitch $P_{\text{assy}}$:
+     $$a_{y,\text{start}} = \begin{cases}\lfloor n_{ay}/2 \rfloor & \text{quarter}\\ 0 & \text{full}\end{cases}, \qquad a_{x,\text{start}} = \begin{cases}\lfloor n_{ax}/2 \rfloor & \text{quarter}\\ 0 & \text{full}\end{cases}$$
+     $$x_{\text{LL}} = \left(a_{x,\text{start}} - \tfrac{1}{2} n_{ax}\right) P_{\text{assy}}, \qquad y_{\text{LL}} = \left(a_{y,\text{start}} - \tfrac{1}{2} n_{ay}\right) P_{\text{assy}}$$
+     This places the lattice identically for both odd (e.g., 3×3, 15×15) and even (e.g., 2×2, 4×4) core grids. OpenMC lattice row $r = (n_{\text{lat},y} - 1) - (a_y - a_{y,\text{start}})$, column $c = a_x - a_{x,\text{start}}$.
+   - Inactive `core_mask` positions contain borated radial reflector water plus stainless-steel baffle plates (`baffle_thickness`, `baffle_material`) on faces adjacent to active assemblies. Optional concentric core barrel cylinders (`core_barrel_inner_radius` $< r <$ `core_barrel_outer_radius`) enclose the radial reflector.
+
+3. **Conservative Power Mapping (OpenMC $\to$ PySubchannel):**
+   - OpenMC tallies `zone_power_3d` over `MaterialFilter(active_fuel_mats)` with `heating-local` (or configured score). Zone powers $P_{k,z}$ [$\text{W}$] are normalized strictly to active model power $P_{\text{act}} = P_{\text{model}}(1 - f_\gamma)$ (where $f_\gamma$ is `bypass.gamma_heating_fraction` when a bypass channel is present), optionally remapped axially via `MeshMapper`, distributed to `CoreModel.rod_topology` rods ($q'_{\text{rod}}[k, r]$ [$\text{W/m}$]), mapped via `q_ch = core_model.map_rod_power_to_subchannels(q_rod)` (+ bypass gamma power on `bypass_channel_id`), and applied exclusively through `session.set_core_power(q_ch, q_rod_physical=q_rod)` (integral conservation error $< 10^{-12}$).
+
+4. **TH $\to$ OpenMC Feedback Extraction:**
+   - Per-rod effective fuel temperature $T_{f,\text{eff}}$ uses `arnold_dannels`, `rowlands`, or `volume_avg`.
+   - Per-rod coolant $(T_c, \rho_c)$ are aggregated over the CSR stencil (`rod_ch_indices`, `rod_ch_weights`):
+     $$\rho_{c,r} = \frac{\sum_j w_{r,j} \bar{\rho}_j}{\sum_j w_{r,j}}, \qquad T_{c,r} = \frac{\sum_j w_{r,j} \dot{m}_j \bar{T}_j}{\sum_j w_{r,j} \dot{m}_j}$$
+     and then volume/equivalent-rod-weighted into `(n_z, n_zones)`.
+   - Bottom/top axial reflectors receive mass-flow-weighted inlet/outlet $T$ and area-weighted $\rho$; the radial reflector receives the bypass channel mean $(T, \rho)$ when enabled, or core average coolant otherwise.
+
+5. **RCCA Control Rods, 2-Group Flux, Depletion & VTK:**
+   - When `neutronics.control_rods.enabled: true`, absorber cylinders (`absorber_material`, `absorber_radius`) fill guide tubes (excluding `instrument_tube_position`) for axial elevations $z_{\text{mid,act}} \ge (1 - I_{a_y,a_x}) H$, where insertion $I_{a_y,a_x} \in [0, 1]$ comes from `control_rods.insertions` or falls back to `upper_nozzle.spider.insertion_for(ay, ax)` when `sync_with_spider: true`.
+   - 2-group pellet flux (`zone_fuel_flux_2g`) uses `MaterialFilter(active_fuel_mats)` + `EnergyFilter([0, E_c, 20 MeV])` normalized with exact per-zone $V_{k,z}$.
+   - Depletion supports `per_step` (updating `SubchannelSession.set_fuel_burnup(burnup_rod_j_kg)` for Section 4.1 $k(T, B)$ degradation) and `boc_fixed`.
+   - Core VTK export (`vtk/<prefix>_core.vtu`) attaches cell-centered neutronics arrays `(n_z, n_ch)`: `coupled_power_w`, `flux_thermal_n_m2_s`, `flux_fast_n_m2_s`, `fast_to_thermal_ratio`, and (when depleted) `burnup_mwd_kghm`.
+
+### 12.11 Universal Dakota Optimization, Mixed/Linked Parameterization, Target Objectives & Pre-Test Estimation (`v0.5.7`)
+Operating in Ring 3 strictly on top of `SimulationInput` and the coupling runners (without modifying Ring 0A–2 physics kernels), the universal Dakota plugin generalizes §5.9 across all simulation levels (`bundle`, `core`, `psbt`, steady/transient, `openmc`, `fmi`, `precice`, `serpent`, and `four_way`):
+
+1. **Target-Matching Objective Transformation:**
+   In addition to `minimize` and `maximize` objectives defined in §5.9, a `ResponseSpec` may specify `sense="target"` with finite scalar $f_k^{\text{target}} \in \mathbb{R}$. Its canonical minimization value is the absolute deviation:
+   $$\tilde{f}_k(\mathbf{x}) = \left|f_k(\mathbf{x}) - f_k^{\text{target}}\right| \ge 0$$
+   When invoking external Sandia Dakota, the deck declares `sense 'minimize'` and the driver emits $\tilde{f}_k(\mathbf{x})$, while the raw un-transformed physical metric $f_k(\mathbf{x})$ is retained in `EvaluationRecord.metrics` for reporting, CSV export, and Pareto visualization.
+
+2. **Mixed-Variable Space and Linked Parameter Bundles:**
+   The design/uncertain space generalizes from continuous boxes to a mixed Cartesian product:
+   $$\mathcal{X} = \mathcal{X}_{\text{cont}} \times \mathcal{X}_{\text{step}} \times \mathcal{X}_{\text{list}} \times \mathcal{X}_{\text{dict}}$$
+   - **Continuous** ($x_j \in [l_j, u_j] \subset \mathbb{R}$): optionally drives secondary coupled paths via safe arithmetic rules $y_{j,m} = g_{j,m}(\mathbf{x})$ (e.g., $r_{\text{clad,outer}} = 0.5\,D_{\text{rod}}$).
+   - **Stepped** ($x_j \in \{l_j + k\,\Delta_j \mid k \in \mathbb{Z}_{\ge 0},\; l_j + k\,\Delta_j \le u_j + 10^{-12}\}$): exact discrete arithmetic grid.
+   - **Discrete List** ($x_j \in \{v_{j,1}, \dots, v_{j,K_j}\}$): numeric or categorical strings.
+   - **Linked Dictionary** ($\Phi_j: \mathcal{K}_j \to \prod_{m} \mathcal{V}_{j,m}$): selecting a single key $k \in \mathcal{K}_j$ atomically assigns multiple correlated physical/geometric/material properties (either explicit mappings or shortcuts resolved from `spacer_grids.yaml`, `materials.yaml`, `assemblies.yaml`, and `kinetics.yaml`), preserving physical self-consistency (e.g., grid drag $K_{\text{loss}}$, blockage $\varepsilon$, vane angle, and mixing $\Delta\beta_{\text{MV}}$ changing together).
+
+3. **Safe Derived Response Expressions:**
+   Any response may optionally define a pure mathematical expression over canonical SI flat metrics (whitelisted AST: `+ - * / ** %`, unary signs, numeric constants, and `abs`, `min`, `max`, `sqrt`, `log`, `log10`, `exp`, `sin`, `cos`, `tan`, `pow`, `clip`).
+
+4. **Pre-Test Resource Projection Model:**
+   Before executing a campaign with $N_{\text{eval}}$ budgeted evaluations and $N_{\text{workers}}$ parallel workers, given cold/warm per-evaluation wall times $(T_{\text{cold}}, T_{\text{warm}})$, startup overhead $T_{\text{startup}}$, per-worker peak RSS memory $M_{\text{eval}}$, and per-evaluation retained disk size $D_{\text{eval}}$ under `artifact_policy` (`minimal`, `pareto_only`, `all`):
+   $$T_{\text{est}} = T_{\text{startup}} + \left\lceil \frac{N_{\text{eval}}}{N_{\text{workers}}} \right\rceil T_{\text{eval}}, \qquad M_{\text{peak}} = N_{\text{workers}}\,M_{\text{eval}}$$
+   $$D_{\text{est}} = \begin{cases} D_{\text{logs}} & \text{policy} = \text{minimal} \\ D_{\text{logs}} + N_{\text{pareto,est}}\,D_{\text{full}} & \text{policy} = \text{pareto\_only} \\ D_{\text{logs}} + N_{\text{eval}}\,D_{\text{full}} & \text{policy} = \text{all} \end{cases}$$
+
+### 12.12 Unified Assembly/Full-Core Workflow Extensions (Nozzles, Non-Conforming Axial Projection, Core Lateral Heat Loss, Center-Deviation Inlet Flow, and Coolant Tables)
+
+All extensions strictly use SI units (`float64`) and preserve unmodified Ring 0B–1 `@njit` numerical kernels.
+
+1. **Assembly End Nozzles & Envelope Dimensions:**
+   A complete fuel assembly specification defines lower and upper end nozzles with base hydraulic loss coefficients $(K_{\text{lower}}, K_{\text{upper}}) \ge 0$, blockage ratios $(\varepsilon_{\text{lower}}, \varepsilon_{\text{upper}}) \in [0, 1)$, and axial lengths $(L_{\text{lower}}, L_{\text{upper}}) \ge 0$ [$\text{m}$]. In standalone `bundle` mode, `PWRAssembly.build_geometry()` populates `SubchannelGeometry.inlet_k_loss` and `outlet_k_loss` identically to `ReactorCoreBuilder` (via §5.8 blockage loss $K_{\text{eff}} = K_{\text{base}} + K_{\text{blk}}(\varepsilon)$). The assembly outer envelope is defined by:
+   $$L_{\text{total}} = L_{\text{lower}} + H_{\text{active}} + L_{\text{upper}} \quad [\text{m}], \qquad W_{\text{box}} = (N_{\text{rods}} - 1)\,P + 2\,d_{\text{wall}} \quad [\text{m}]$$
+   (or explicit `assembly_pitch` when provided). Explicit control-rod guide-tube coordinates satisfy $\mathcal{C}_{\text{CR}} \subseteq \mathcal{C}_{\text{GT}}$.
+
+2. **Multi-Assembly Geometric Compatibility & Non-Conforming Axial Mesh Projection:**
+   When multiple assembly presets $\{A_m\}$ occupy a single core, every preset must strictly satisfy:
+   $$\left|L_{\text{total}}(A_m) - L_{\text{total}}(A_0)\right| \le 10^{-6}\;\text{m}, \qquad \left|W_{\text{box}}(A_m) - W_{\text{box}}(A_0)\right| \le 10^{-6}\;\text{m}$$
+   Internal assembly characteristics (rod count, pitch, rod diameter, guide tubes, active fuel height $H_{\text{active}}(A_m)$, spacer-grid count/elevations, and solid materials) may vary freely between presets; assemblies couple laterally through inter-assembly gaps.
+   When distinct assemblies have non-conforming axial meshes (differing active fuel elevations $[z_{\text{act,bot},m}, z_{\text{act,top},m}]$ or spacer-grid elevations $\{z_{g,m}\}$), each assembly's local axial quantities are projected onto the common core axial control-volume mesh $\{[z_n, z_{n+1}]\}_{n=0}^{N_z-1}$ via **Conservative Overlap / Linear Shape-Function Projection**:
+   - **Distributed axial quantities** (linear heat rate $q'_m(z)$ [$\text{W/m}$], axial mixing/CHF enhancement fields): for source interval $J_k = [s_k, s_{k+1}]$ and target core volume $I_n = [z_n, z_{n+1}]$:
+     $$W_{n,k} = \frac{\max\left(0,\; \min(z_{n+1}, s_{k+1}) - \max(z_n, s_k)\right)}{s_{k+1} - s_k}, \qquad \sum_{n=0}^{N_z-1} W_{n,k} = 1$$
+     guaranteeing exact integral conservation $\sum_n q'_{n}\Delta z_n = \sum_k q'_{m,k}\Delta s_k$ ($\varepsilon_{\text{rel}} < 10^{-13}$).
+   - **Discrete axial features** (spacer-grid form losses $K_g$ at $z_g$): when $z_g$ lies inside $[z_n, z_{n+1}]$, nearest-projection / linear hat shape-function weights $(1 - \xi, \xi)$ across adjacent target cells (or exact cell overlap over $[z_g - H_g/2, z_g + H_g/2]$ when strap height $H_g > 0$) satisfy $\sum_n K_{g,n} = K_g$ identically.
+
+3. **Core Thermal Boundary Condition — Adiabatic vs. Lateral Heat Loss:**
+   Core outer-perimeter channels $i \in \mathcal{B}_{\text{ext}}$ possess exposed external baffle/shroud perimeter $P_{\text{ext},i} > 0$ [$\text{m}$] (total outer lateral area $A_{\text{ext,tot}} = \sum_{n, i \in \mathcal{B}_{\text{ext}}} P_{\text{ext},i}\Delta z_n$ [$\text{m}^2$]).
+   - **Adiabatic (`adiabatic`):** $q'_{\text{loss},i,n} = 0$.
+   - **Lateral Heat Loss (`lateral_heat_loss`):**
+     - *Convective mode* ($U_{\text{ext}} \ge 0$ [$\text{W/(m}^2\cdot\text{K)}$], $T_{\text{amb}}$ [$\text{K}$]):
+       $$q'_{\text{loss},i,n} = U_{\text{ext}}\,P_{\text{ext},i}\,\left(\bar{T}_{i,n} - T_{\text{amb}}\right) \quad [\text{W/m}]$$
+       solved cleanly via outer fixed-point Picard iteration over `SubchannelSession` ($\max |q'^{(k)}_{\text{loss}} - q'^{(k-1)}_{\text{loss}}| / \max(Q_{\text{core}}/H, 1) < 10^{-7}$), leaving `@njit` kernels untouched.
+     - *Fixed heat-flux / total power mode* ($q''_{\text{loss}} \ge 0$ [$\text{W/m}^2$] or $Q_{\text{loss}} \ge 0$ [$\text{W}$] / fraction $f_{\text{loss}} \in [0, 1)$):
+       $$q'_{\text{loss},i,n} = q''_{\text{loss}}\,P_{\text{ext},i} \quad \text{or} \quad q'_{\text{loss},i,n} = \frac{Q_{\text{loss}}}{A_{\text{ext,tot}}}\,P_{\text{ext},i} \quad [\text{W/m}]$$
+   The net channel heat input applied to the solver is $q'_{\text{net},i,n} = q'_{\text{gen},i,n} - q'_{\text{loss},i,n}$, and total lateral loss $Q_{\text{loss,tot}} = \sum_{n,i} q'_{\text{loss},i,n}\Delta z_n$ is explicitly accounted for in global energy conservation ($\varepsilon_E < 10^{-11}$).
+
+4. **Auto-Generated Center-Deviation Core Inlet Flow Profile:**
+   For active core assemblies $a \in \{1, \dots, N_A\}$ with centroids $(x_a, y_a)$ relative to the full-core geometric center $(x_c, y_c)$, radial distance $r_a = \sqrt{(x_a - x_c)^2 + (y_a - y_c)^2}$, normalized radius $\hat{r}_a = r_a / R_{\max} \in [0, 1]$ ($R_{\max} = \max_a r_a$; if $R_{\max} = 0$, $f_a = 1$), open flow area $A_a > 0$, monotonic radial shape function:
+   $$g(\hat{r}) = \begin{cases} \hat{r} & \text{linear (default)} \\ \hat{r}^2 & \text{parabolic} \\ 1 - \cos\!\left(\frac{\pi}{2}\hat{r}\right) & \text{cosine} \end{cases}$$
+   and area-weighted mean $\langle g \rangle_A = \frac{\sum_a A_a g(\hat{r}_a)}{\sum_a A_a}$, the user-supplied center deviation percentage $\delta \in (-100\%, +100\%)$ produces assembly inlet flow factors:
+   $$f_a = 1 + \frac{\delta}{100}\left(1 - \frac{g(\hat{r}_a)}{\langle g \rangle_A}\right)$$
+   - At the core center ($\hat{r}_a = 0$), $g(0) = 0 \implies f_{\text{center}} = 1 + \delta/100$ exactly (positive $\delta$ concentrates flow at the center; negative $\delta$ shifts flow toward the periphery; $\delta = 0$ yields uniform $f_a = 1$).
+   - Exact area-weighted conservation holds algebraically: $\frac{\sum_a A_a f_a}{\sum_a A_a} = 1$, preserving total core mass flow $\dot{m}_{\text{core}}$ to machine precision ($< 10^{-12}$).
+   - Validation strictly requires $\min_a f_a > 0$; excessive $|\delta|$ that would generate zero or negative flow factors is rejected prior to execution.
+
+5. **Coolant Property Tables & Single-Phase Experimental Coolants:**
+   `FluidTable2D` supports `light_water` (`IF97::Water` or calibrated analytic PWR water), `heavy_water` (`HEOS::HeavyWater` via CoolProp), and custom `.npz` files. Core-level coolant selection strictly overrides assembly-preset coolant(s). Additional single-phase CoolProp fluids (`helium`, `co2`, `nitrogen`, `air`, `sodium`) are gated behind the experimental feature flag `PYSUBCHANNEL_ENABLE_EXPERIMENTAL_COOLANTS=1` and automatically enforce `solver.two_phase = False` (single-phase regime only).
+
+### 12.13 Generalized Axial Power Profiles (Shifted Sine & 4th-Order Polynomial)
+
+For an axial mesh with cell edges $z_0 < z_1 < \dots < z_{N_z}$ [$\text{m}$], cell heights $\Delta z_k = z_{k+1} - z_k$ [$\text{m}$], active length $H = z_{N_z} - z_0 > 0$ [$\text{m}$], cell midpoints $z_{\text{mid},k} = \frac{1}{2}(z_k + z_{k+1})$, and normalized axial coordinate $\xi_k = (z_{\text{mid},k} - z_0) / H \in (0, 1)$, the discrete axial power weighting vector $w_k \ge 0$ (`float64`, dimensionless) satisfies exact length-weighted conservation:
+$$\frac{1}{H}\sum_{k=0}^{N_z-1} w_k\,\Delta z_k = 1.0 \quad \left(\text{residual} < 10^{-14}\right)$$
+
+1. **Uniform (`uniform`):** $f_k = 1.0 \implies w_k = 1.0$.
+2. **Axially Dislocated / Skewed Sine (`sine`):**
+   Given a dimensionless center shift $\Delta\xi = (z_{\text{peak}} - H/2) / H \in [-0.45, +0.45]$ (default `axial_sine_shift = 0.0`), the peak elevation fraction is $\xi_c = 0.5 + \Delta\xi \in [0.05, 0.95]$ ($z_{\text{peak}} = z_0 + \xi_c H$). Using the smooth monotonic power-law coordinate warp:
+   $$\gamma = \frac{\ln(0.5)}{\ln(\xi_c)} > 0, \qquad \eta(\xi) = \xi^{\gamma}, \qquad f(\xi) = \sin\!\left(\pi\,\eta(\xi)\right)$$
+   - At $\Delta\xi = 0$ ($\xi_c = 0.5$), $\gamma = 1.0$ identically, recovering the classical centered PWR sine profile $f(\xi) = \sin(\pi\xi)$ to machine precision.
+   - For any $\Delta\xi \in [-0.45, +0.45]$, $f(\xi)$ is smooth ($C^\infty$ on $(0, 1)$), strictly non-negative, vanishes at the boundaries $\xi \in \{0, 1\}$, and achieves its unique maximum at **exact** elevation $z_{\text{peak}} = z_0 + (0.5 + \Delta\xi)H$.
+   - Negative $\Delta\xi$ produces bottom-peaked PWR profiles (e.g., BOC / rod insertion); positive $\Delta\xi$ produces top-peaked profiles (e.g., EOC / xenon transient).
+3. **Custom Polynomial up to 4th Order in $z$ (`polynomial`):**
+   Given coefficients $(c_0, c_1, c_2, c_3, c_4) \in \mathbb{R}^5$ (1 to 5 finite floats, zero-padded to degree 4) and coordinate basis $x_k$:
+   $$x_k = \begin{cases} \xi_k = (z_{\text{mid},k} - z_0) / H \in (0, 1) & \text{if } \texttt{axial\_poly\_coord} = \texttt{"normalized"} \text{ (default)} \\ z_{\text{mid},k} - z_0 \in (0, H)\;[\text{m}] & \text{if } \texttt{axial\_poly\_coord} = \texttt{"z\_m"} \end{cases}$$
+   the raw shape is evaluated via Horner's scheme:
+   $$f(x_k) = c_0 + c_1 x_k + c_2 x_k^2 + c_3 x_k^3 + c_4 x_k^4$$
+   Validation strictly rejects any coefficient set yielding $f(x_k) < -10^{-12}$ or non-positive integral $\sum_k f(x_k)\Delta z_k \le 0$. Normalized weights $w_k = f(x_k) / \left(\frac{1}{H}\sum_j f(x_j)\Delta z_j\right)$ guarantee exact conservation of prescribed bundle or core thermal power.
+
+### 12.14 Pluggable Closure Model Registry & Zero-Hardcoding Dispatch (`v0.6.0`)
+
+All selectable physical closure correlations live in **Ring 0B** (`src/pysubchannel/closures/`) and register declaratively via `@register_model(...)` into `ModelRegistry` (auto-discovered via `pkgutil` on package import, ignoring `_`-prefixed base/template files). Every registered kernel obeys strict SI (`float64`) category signatures and is decorated with `@njit(cache=True)`:
+
+| Category | Default Key | Canonical SI Signature (`float64` -> `float64` / `tuple`) |
+| :--- | :--- | :--- |
+| `friction` | `mcadams` | `(re) -> f_darcy` `[-]` |
+| `heat_transfer` | `dittus_boelter` | `(mass_flow, area, dh, mu, k_fluid, cp) -> h_conv` `[W/(m^2*K)]` |
+| `boiling_heat_transfer` | `thom` | `(q_flux, pressure) -> dt_sat` `[K]` |
+| `void_fraction` | `chexal_lellouche` | `(x, mass_flux, pressure, dh, rho_f, rho_g, mu_f, mu_g, sigma, gravity) -> alpha` `[-]` |
+| `subcooled_boiling` | `bowring` | `(x_eq, q_flux, mass_flux, pressure, dh, rho_f, cp_f, mu_f, k_f, h_fg) -> x_true` `[-]` |
+| `two_phase_friction` | `muller_steinhagen_heck` | `(x, mass_flux, dh, rho_f, rho_g, mu_f, mu_g) -> phi2_lo` `[-]` |
+| `two_phase_mixing` | `beus` | `(x, mass_flux, dh, rho_f, rho_g, mu_f, gravity, param0) -> theta_tp` `[-]` |
+| `void_drift` | `none` | `(alpha_i, alpha_j, g_i, g_j, h_i, h_j, rho_f, rho_g, h_fg, param0) -> dh_eq_vd` `[J/kg]` |
+| `chf` | `epri` | `(pressure, mass_flux, x_eq, x_in, dh, h_f, h_in, q_flux, is_cold_wall, y_axial, grid_loss_k, tdc_eff, f_chf_override) -> (q_chf, f_chf_grid)` `[W/m^2, -]` |
+| `spacer_grid_loss` | `direct` | Static (`re_dependent=False`) pre-compiled into `k_grid(n_z, n_ch)`, or dynamic (`re_dependent=True`) `@njit` `(re, f_darcy, dh, cell_frac, strap_height, eps_struct, p3..p9) -> delta_k` `[-]` |
+| `spacer_grid_mixing` | `exponential` | Post-grid mixing decay (`exponential`, `yang_chung_1996`, `angle_dependent`) `[-]` |
+| `spacer_grid_htc` | `yhl` | `(dz_downstream, dh, blockage, vane_blockage, vane_angle_rad) -> nu_ratio` `[-]` |
+| `nozzle_blockage` | `idelchik_blockage` | `(blockage_ratio) -> k_block` `[-]` |
+| `nozzle_spider` | `exponential_spider` | `(insertion, decay_fraction) -> proximity` `[-]` |
+
+At solver initialization (outside iteration loops), `backends/` resolves each selected `@njit(cache=True)` callable once from `ModelRegistry` and passes it directly as a first-class Numba callable into compiled serial and `parallel=True` kernels, ensuring zero string/branch dispatch overhead and exact numerical equivalence with all prior validation baselines.
 
 ---
 
-## 13. Referências Bibliográficas
-1. **ANSI/ANS-5.1-1979.** *American National Standard for Decay Heat Power in Light Water Reactors*, American Nuclear Society (reproduzido em NUREG/CR-5535 / RELAP5; também versão preliminar ANS-73 11 grupos).
-2. **Beus, S. G. (1970).** *Two-Phase Turbulent Mixing Model for Flow in Rod Bundles*, WAPD-T-2438, Bettis Atomic Power Laboratory.
-3. **Boone, M. L., King, S. J., Pulver, E. F., Jeon, K.-L., Esteves, R., & Kurinčič, B. (2004).** *Development of an Advanced 16x16 Westinghouse Type PWR Fuel Assembly for Slovenia*, Proc. 5th International Conference on Nuclear Option in Countries with Small and Medium Electricity Grids, Dubrovnik, Croatia, May 16–20, 2004, pp. 1–11.
+## 13. References
+1. **ANSI/ANS-5.1-1979.** *American National Standard for Decay Heat Power in Light Water Reactors*, American Nuclear Society (reproduced in NUREG/CR-5535 / RELAP5; also preliminary ANS-73 11-group version).
+2. **Avramova, M., Rubin, A., & Utsuno, H. (2013).** *Overview and discussion of the OECD/NRC benchmark based on NUPEC PWR subchannel and bundle tests*, Sci. Technol. Nucl. Install., 2013, Article ID 946173.
+3. **Beus, S. G. (1970).** *Two-Phase Turbulent Mixing Model for Flow in Rod Bundles*, WAPD-T-2438, Bettis Atomic Power Laboratory.
 4. **Bowring, R. W. (1962).** *Physical Model, Based on Bubble Detachment, and Calculation of Steam Voidage in the Sub-Cooled Region of a Heated Channel*, OECD Halden Reactor Project Report HPR-10.
 5. **Celik, I. B., Ghia, U., Roache, P. J., Freitas, C. J., Coleman, H., & Raad, P. E. (2008).** *Procedure for Estimation and Reporting of Uncertainty Due to Discretization in CFD Applications*, ASME J. Fluids Eng., 130(7), 078001.
 6. **Chexal, B., Lellouche, G., Horowitz, J., & Healzer, J. (1992).** *A Void Fraction Correlation for Generalized Applications*, Prog. Nucl. Energy, 27(4), 255–295.
 7. **Chun, T. H., & Oh, D. S. (1998).** *A Pressure Drop Model for Spacer Grids With and Without Flow Mixing Vanes*, J. Nucl. Sci. Technol., 35(7), 508–510.
-8. **Faria, E. F., & Sadde, L. M. (2011).** *Optimum Moderation in Criticality Safety Evaluations at Nuclear Fuel Fabrication Facility*, Proc. 2011 International Nuclear Atlantic Conference — INAC 2011, Belo Horizonte, MG, Brazil, Oct. 24–28, 2011, ABEN, ISBN 978-85-99141-04-5 (Tabela 1, p. 2; Tabela 8, p. 8).
+8. **Collins, B., Godfrey, A., Stimpson, S., & Palmtag, S. (2020).** *Simulation of the BEAVRS benchmark using VERA*, Ann. Nucl. Energy, 145, 107602.
 9. **Fink, J. K. (2000).** *Thermophysical Properties of Uranium Dioxide*, J. Nucl. Mater., 279(1), 1–18.
-10. **Imke, U., & Sanchez, V. H. (2012).** *Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, Sci. Technol. Nucl. Install., 2012, Article ID 465059.
-11. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
-12. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
-13. **Keepin, G. R. (1965).** *Physics of Nuclear Kinetics*, Addison-Wesley, Reading, MA (parâmetros de 6 grupos de nêutrons atrasados para $^{235}\text{U}$ e $^{239}\text{Pu}$).
-14. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
-15. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
-16. **OECD/NEA (2012).** *International Benchmark on Pressurized Water Reactor Sub-Channel and Bundle Tests (PSBT)*, Vol. I–III, NEA/NSC/DOC(2012)1.
-17. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
-18. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
-19. **Santos, A. A. C. dos (2012).** *Investigação Numérica e Experimental do Escoamento de Água em Feixe de Varetas Representativo de Elementos Combustíveis Nucleares de Reatores do Tipo PWR*, Tese de Doutorado, PPGEM/UFMG & CDTN, Belo Horizonte, Nov. 2012 (Anexo A, pp. 178–180; Cap. 3–4).
-20. **Special Metals Corporation (2008).** *INCONEL alloy 600 — Technical Bulletin SMC-027* (densidade, calor específico e condutividade térmica).
-21. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
-22. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
-23. **Vieira, T. A. S., Barros, G. P., Campolina, D., Vasconcelos, V., & Santos, A. A. C. dos (2020).** *Study of a fine-mesh 1:1 Computational Fluid Dynamics – Monte Carlo neutron transport coupling method with discretization uncertainty estimation*, Annals of Nuclear Energy, 148, 107718, doi:10.1016/j.anucene.2020.107718.
-24. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.
-25. **Arnold, W. H., & Dannels, R. A. (1969).** *The Effective Resonance Integral of Uranium Dioxide Rods*, WCAP-7403 (relação Doppler efetiva $T_{f,\text{eff}} = T_s + 0.35(T_c - T_s)$).
-26. **Jareteg, K., Vinai, P., & Demazière, C. (2014).** *Fine-mesh deterministic modeling of PWR fuel assemblies: Proof-of-principle of coupled neutronic/thermal–hydraulic calculations*, Ann. Nucl. Energy, 68, 247–256.
-27. **Xie, Q., Li, W., Guan, C., Sun, Q., Chai, X., & Liu, X. (2023).** *Development of 3D transient neutronics and thermal-hydraulics coupling procedure and its application to a fuel pin analysis*, Nucl. Eng. Des., 404, 112164.
+10. **Finnemann, H., Bauer, H., & Galati, A. (1993).** *NEACRP 3-D LWR Core Transient Benchmarks*, OECD/NEA Technical Report **NEA/NSC/DOC(93)25** (NEACRP-L-335).
+11. **Godfrey, A. T. (2014).** *VERA Core Physics Benchmark Progression Problem Specifications*, **CASL-U-2012-0131-004**, Oak Ridge National Laboratory.
+12. **Horelik, N., Herman, B., Forget, B., & Smith, K. (2016).** *MIT Benchmark for Evaluation and Validation of Reactor Simulations (BEAVRS), Version 2.0*, MIT Computational Reactor Physics Group, Massachusetts Institute of Technology.
+13. **Imke, U., & Sanchez, V. H. (2012).** *Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, Sci. Technol. Nucl. Install., 2012, Article ID 465059.
+14. **In, W. K., Oh, D. S., & Chun, T. H. (2002).** *Empirical and Computational Pressure Drop Correlations for PWR Fuel Spacer Grids*, Nucl. Technol., 139, 72–79.
+15. **Iwasaki, S., et al. (1984).** *JRR-3M Plate-Type Fuel Assembly Design*.
+16. **Karoutas, Z., Gu, C. Y., & Scholin, B. (1995).** *3-D Flow Analyses for Design of Nuclear Fuel Spacer*, Proc. NURETH-7, Saratoga Springs, NY, USA.
+17. **Keepin, G. R. (1965).** *Physics of Nuclear Kinetics*, Addison-Wesley, Reading, MA (6-group delayed-neutron parameters for $^{235}\text{U}$ and $^{239}\text{Pu}$).
+18. **Kozlowski, T., & Downar, T. J. (2007).** *OECD/NEA and U.S. NRC PWR MOX/UO2 Core Transient Benchmark*, OECD/NEA.
+19. **Lahey, R. T., & Moody, F. J. (1977).** *The Thermal-Hydraulics of a Boiling Water Nuclear Reactor*, American Nuclear Society.
+20. **Li, Z., et al. (2025).** *COPHP Benchmark — Part I: Assembly Design and Computational Analysis*.
+21. **Li, Z., et al. (2026).** *COPHP: A high-parameter PWR full core cell-wise neutronics/thermal-hydraulics coupling benchmark — Part II: Cell-wise static N-TH coupling*, Ann. Nucl. Energy, 226, 111895.
+22. **Luscher, W. G., & Geelhood, K. J. (2010).** *Material Property Correlations: Comparisons between FRAPCON-3.4, FRAPTRAN-1.4, and MATPRO*, NUREG/CR-7024 (PNNL-19417).
+23. **Müller-Steinhagen, H., & Heck, K. (1986).** *A Simple Friction Pressure Drop Correlation for Two-Phase Flow in Pipes*, Chem. Eng. Process., 20(6), 297–308.
+24. **Reddy, D. G., & Fighetti, C. F. (1983).** *Parametric Study of CHF Data — Vol. 2: A Generalized Subchannel CHF Correlation for PWR and BWR Fuel Assemblies*, EPRI-NP-2609.
+25. **Rehme, K. (1973).** *Pressure Drop Correlations for Fuel Element Spacers*, Nucl. Technol., 17(1), 15–23.
+26. **Rubin, A., Schoedel, A., Avramova, M., Utsuno, H., Bajorek, S., & Velazquez-Lozada, A. (2010).** *OECD/NRC Benchmark Based on NUPEC PWR Subchannel and Bundle Tests (PSBT), Volume I: Experimental Database and Final Problem Specifications*, U.S. NRC & OECD/NEA Technical Report **NEA/NSC/DOC(2012)1**.
+27. **Rubin, A. (2011).** *OECD/NRC Benchmark Based on NUPEC PWR Subchannel and Bundle Tests (PSBT) — Analysis Using Subchannel Code CTF and System Code TRACE*, Master's Thesis, The Pennsylvania State University.
+28. **Special Metals Corporation (2008).** *INCONEL alloy 600 — Technical Bulletin SMC-027* (density, specific heat, and thermal conductivity).
+29. **Thom, J. R. S., Walker, W. M., Fallon, T. A., & Reising, G. F. S. (1965).** *Boiling in Sub-Cooled Water During Flow Up Heated Tubes or Annuli*, Proc. Inst. Mech. Eng., 180(3C), 226–246.
+30. **Tong, L. S. (1967).** *Prediction of Departure from Nucleate Boiling for an Axially Non-Uniform Heat Flux Distribution*, J. Nucl. Energy, 21, 241–248.
+31. **Vieira, T. A. S., Barros, G. P., Campolina, D., Vasconcelos, V., & Santos, A. A. C. dos (2020).** *Study of a fine-mesh 1:1 Computational Fluid Dynamics – Monte Carlo neutron transport coupling method with discretization uncertainty estimation*, Annals of Nuclear Energy, 148, 107718, doi:10.1016/j.anucene.2020.107718.
+32. **Yang, S. K., & Chung, M. K. (1996b).** *Spacer Grid Effects on Turbulent Flow in Rod Bundles*, J. Korean Nucl. Soc., 28(1), 56–71.
+33. **Arnold, W. H., & Dannels, R. A. (1969).** *The Effective Resonance Integral of Uranium Dioxide Rods*, WCAP-7403 (effective Doppler relation $T_{f,\text{eff}} = T_s + 0.35(T_c - T_s)$).
+34. **Jareteg, K., Vinai, P., & Demazière, C. (2014).** *Fine-mesh deterministic modeling of PWR fuel assemblies: Proof-of-principle of coupled neutronic/thermal–hydraulic calculations*, Ann. Nucl. Energy, 68, 247–256.
+35. **Xie, Q., Li, W., Guan, C., Sun, Q., Chai, X., & Liu, X. (2023).** *Development of 3D transient neutronics and thermal-hydraulics coupling procedure and its application to a fuel pin analysis*, Nucl. Eng. Des., 404, 112164.
+36. **Kelly, D. J., Kelly, A. E., Aviles, B. N., et al. (2017).** *MC21/CTF and VERA multiphysics solutions to VERA core physics benchmark progression problems 6 and 7*, Nucl. Eng. Technol., 49(6), 1326–1338, doi:10.1016/j.net.2017.07.016.
+37. **Aviles, B. N., Kelly, D. J., Aumiller, D. L., et al. (2017).** *MC21/COBRA-IE and VERA-CS multiphysics solutions to VERA core physics benchmark problem #6*, Prog. Nucl. Energy, 101, 338–351, doi:10.1016/j.pnucene.2017.05.017.
+38. **Yu, J., Lee, H., Kim, H., & Lee, D. (2019).** *Coupled Neutronics-Thermal-Hydraulic Simulation of BEAVRS Cycle 1 Depletion by the MCS/CTF Code System*, Ann. Nucl. Energy.
+39. **Yu, J., Lee, H., Lemaire, M., Kim, H., Zhang, P., & Lee, D. (2020).** *Fuel performance analysis of BEAVRS benchmark Cycle 1 depletion with MCS/FRAPCON coupled system*, Ann. Nucl. Energy, 138, 107192.
+40. **Yuan, X., Fan, D., Guan, C., Zhang, B., Zhang, Y., Zhou, J., & Tang, H. (2026).** *A coupled neutronics/thermal-hydraulics calculation method for PWRs based on OpenMC/COBRA-EN*, Nuclear Techniques, 49(6), 060603, doi:10.3724/j.0253-3219.2026.hjs.49.250391.

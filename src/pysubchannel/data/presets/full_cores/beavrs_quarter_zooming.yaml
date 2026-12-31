@@ -1,0 +1,35 @@
+preset_type: full_core
+name: beavrs_quarter_zooming
+description: BEAVRS 1/4 PWR Core (193-assembly full geometry) with hot-assembly zooming
+assembly_presets:
+  default: beavrs_17x17_ofa
+symmetry: quarter
+default_fidelity: lumped_1ch
+zoom_assemblies:
+  - [7, 8]
+boundary_mode: shared
+n_z: 12
+coolant_override:
+  coolant_type: light_water
+  source: auto
+  boron_ppm: 975.0
+pressure_out_pa: 15513200.0
+t_inlet_k: 566.48
+total_power_w: 3411000000.0
+total_mass_flow_kg_s: 17400.0
+thermal_bc:
+  mode: adiabatic
+inlet_flow:
+  mode: uniform
+  center_deviation_pct: 0.0
+  center_deviation_shape: linear
+radial_profile: beavrs
+axial_profile: sine
+bypass:
+  enabled: true
+  flow_fraction: 0.05
+nozzles:
+  lower:
+    k_base: 1.8
+  upper:
+    k_base: 1.4

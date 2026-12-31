@@ -1,12 +1,12 @@
-# PySubchannel v0.4.0 — Exemplo Transiente 2: SCRAM com Calor de Decaimento (ANSI/ANS-5.1-1979)
-# Execute com:
-#   pysubchannel validate examples/transiente_scram_decaimento.yaml --check-build
-#   pysubchannel run examples/transiente_scram_decaimento.yaml
+# PySubchannel v0.6.0 — Transient Example 2: SCRAM with Decay Heat (ANSI/ANS-5.1-1979)
+# Run with:
+#   pysubchannel validate examples/transients/transient_scram_decay.yaml --check-build
+#   pysubchannel run examples/transients/transient_scram_decay.yaml
 
 case:
   is_example: true
   name: transiente_scram_decaimento
-  description: "Desligamento rápido (SCRAM) com calor de decaimento ANSI/ANS-5.1 (23 grupos + U-239/Np-239)"
+  description: "Rapid shutdown (SCRAM) with ANSI/ANS-5.1 decay heat (23 groups + U-239/Np-239)"
 
 geometry:
   type: bundle

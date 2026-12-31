@@ -1,0 +1,36 @@
+preset_type: full_core
+name: minicore_3x3_zooming
+description: 3x3 PWR Mini-Core with central pin-by-pin zooming assembly
+assembly_presets:
+  default: pwr_3x3_standard
+n_assemblies_side: 3
+symmetry: full
+default_fidelity: lumped_1ch
+zoom_assemblies:
+  - [1, 1]
+boundary_mode: shared
+n_z: 12
+coolant_override:
+  coolant_type: light_water
+  source: auto
+  boron_ppm: 1000.0
+pressure_out_pa: 15500000.0
+t_inlet_k: 569.15
+total_power_w: 8000000.0
+total_mass_flow_kg_s: 45.0
+thermal_bc:
+  mode: adiabatic
+inlet_flow:
+  mode: uniform
+  center_deviation_pct: 0.0
+  center_deviation_shape: linear
+radial_profile: cosine
+axial_profile: sine
+bypass:
+  enabled: true
+  flow_fraction: 0.05
+nozzles:
+  lower:
+    k_base: 1.8
+  upper:
+    k_base: 1.4

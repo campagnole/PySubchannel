@@ -1,4 +1,4 @@
-"""Testes completos da interface por arquivo único YAML (v0.3.1), recurso 'banana' e CLI."""
+"""Comprehensive tests for the single-file YAML interface (v0.3.1), 'banana' feature, and CLI."""
 
 from __future__ import annotations
 
@@ -12,9 +12,8 @@ import pytest
 
 from pysubchannel import __version__
 from pysubchannel.core.builders import (
-    KWU_16X16_GUIDE_TUBES,
-    WESTINGHOUSE_16X16_GUIDE_TUBES,
-    WESTINGHOUSE_17X17_GUIDE_TUBES,
+    BEAVRS_17X17_GUIDE_TUBES,
+    VERA_17X17_GUIDE_TUBES,
 )
 from pysubchannel.core.core_map import build_beavrs_core_mask
 from pysubchannel.io import (
@@ -38,11 +37,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 OFFLINE_IAPWS_NPZ = REPO_ROOT / "validation" / "psbt" / "data" / "iapws_psbt_full.npz"
 
 
-# ==================== 1. CONVERSÃO DE UNIDADES SI ====================
+# ==================== 1. SI UNIT CONVERSION ====================
 
 
 def test_unit_conversions_to_strict_si() -> None:
-    """Valida números puros em SI e conversão determinística de unidades legíveis."""
+    """Validate pure SI numbers and deterministic conversion of human-readable units."""
     assert parse_quantity(15.5e6, "pressure") == (15.5e6, None)
     assert parse_quantity("15.5 MPa", "pressure")[0] == pytest.approx(15.5e6)
     assert parse_quantity("155 bar", "pressure")[0] == pytest.approx(15.5e6)
@@ -63,20 +62,20 @@ def test_unit_conversions_to_strict_si() -> None:
     assert parse_quantity("10 kW/(m^2*K)", "htc")[0] == pytest.approx(10000.0)
     assert parse_quantity(f"{math.pi / 6.0} rad", "angle_deg")[0] == pytest.approx(30.0)
 
-    # Rejeições seguras: booleano, unidade incompatível, NaN/banana
+    # Safe rejections: boolean, incompatible unit, NaN/banana
     val_b, err_b = parse_quantity(True, "pressure")
     assert val_b is None and err_b is not None
     val_u, err_u = parse_quantity("15.5 mm", "pressure")
-    assert val_u is None and err_u is not None and "incompatível" in err_u
+    assert val_u is None and err_u is not None and "incompatible" in err_u
     val_n, err_n = parse_quantity("banana", "pressure")
     assert val_n is None and err_n is not None
 
 
-# ==================== 2. RECURSO 'BANANA' (ESTILO OPENFOAM) ====================
+# ==================== 2. 'BANANA' FEATURE (OPENFOAM-STYLE) ====================
 
 
 def test_banana_on_enum_lists_all_options_and_description() -> None:
-    """Escrever `banana` ou `?` em campos de escolha lista todas as opções com explicação."""
+    """Writing `banana` or `?` in choice fields lists all options with explanations."""
     yaml_text = """
 geometry:
   type: bundle
@@ -98,8 +97,8 @@ solver:
         SimulationInput.from_yaml(yaml_text, source_name="teste_banana.yaml")
 
     msg = str(exc_info.value)
-    assert "Ops! Isso não está certo" in msg
-    assert "Esperamos por algo assim:" in msg
+    assert "Oops! That's not right" in msg
+    assert "We expected something like this:" in msg
     assert "solver.void_model" in msg
     assert "solver.chf_model" in msg
     assert "chexal_lellouche" in msg
@@ -107,14 +106,14 @@ solver:
     assert "hem" in msg
     assert "epri" in msg
     assert "w3" in msg
-    assert "O que é" in msg
-    assert '[modo "banana"]' in msg
-    assert "(linha " in msg
+    assert "What it is" in msg
+    assert '["banana" mode]' in msg
+    assert "(line " in msg
     assert len(exc_info.value.issues) == 2
 
 
 def test_banana_on_numeric_and_bool_shows_type_unit_and_summary() -> None:
-    """Escrever `banana` em número/booleano informa tipo esperado, unidade, faixa e o que é."""
+    """Writing `banana` in numeric/boolean fields shows expected type, unit, range, and description."""
     yaml_text = """
 geometry:
   type: bundle
@@ -135,23 +134,23 @@ solver:
         SimulationInput.from_yaml(yaml_text)
 
     msg = str(exc_info.value)
-    assert "Ops! Isso não está certo" in msg
-    assert "Número inteiro (int)" in msg
-    assert "Número real (float)" in msg
+    assert "Oops! That's not right" in msg
+    assert "Integer (int)" in msg
+    assert "Real number (float)" in msg
     assert "MPa" in msg and "Pa (SI)" in msg
-    assert "true ou false" in msg
-    assert "Pressão estática" in msg
+    assert "true or false" in msg
+    assert "Static pressure" in msg
     assert len(exc_info.value.issues) == 3
 
 
 def test_banana_on_section_and_root_lists_keys_and_minimal_snippet() -> None:
-    """`banana` na raiz ou em uma seção inteira mostra todas as chaves aceitas e mínimo para rodar."""
+    """`banana` at the root or an entire section shows all accepted keys and the minimum required to run."""
     with pytest.raises(InputValidationError) as root_exc:
         SimulationInput.from_yaml("banana\n")
     root_msg = str(root_exc.value)
-    assert "Ops! Isso não está certo" in root_msg
+    assert "Oops! That's not right" in root_msg
     assert "geometry" in root_msg and "operating" in root_msg and "solver" in root_msg
-    assert "Mínimo necessário para rodar" in root_msg
+    assert "Minimum required to run" in root_msg
 
     yaml_sec = """
 geometry:
@@ -170,12 +169,12 @@ solver: banana
     with pytest.raises(InputValidationError) as sec_exc:
         SimulationInput.from_yaml(yaml_sec)
     sec_msg = str(sec_exc.value)
-    assert "Ops! Isso não está certo em `solver`" in sec_msg
+    assert "Oops! That's not right at `solver`" in sec_msg
     assert "void_model" in sec_msg and "linear_solver" in sec_msg
 
 
 def test_unknown_key_typo_suggests_closest_and_lists_valid_keys() -> None:
-    """Typos de chave exibem sugestão 'Você quis dizer ...?' e listam as chaves válidas."""
+    """Key typos show a 'Did you mean ...?' suggestion and list valid keys."""
     yaml_text = """
 geometry:
   type: bundle
@@ -195,19 +194,19 @@ solver:
         SimulationInput.from_yaml(yaml_text)
 
     msg = str(exc_info.value)
-    assert "Ops! Isso não está certo em `solver.void_modell`" in msg
-    assert "Você quis dizer `void_model`" in msg
-    assert "Esperamos por algo assim:" in msg
+    assert "Oops! That's not right at `solver.void_modell`" in msg
+    assert "Did you mean `void_model`" in msg
+    assert "We expected something like this:" in msg
 
 
 def test_missing_required_fields_collected_together_with_minimal_hint() -> None:
-    """Campos mínimos esquecidos são reportados todos juntos com o bloco mínimo pronto para rodar."""
-    # Arquivo vazio
+    """Missing minimal fields are reported together with a ready-to-run minimal snippet."""
+    # Empty file
     with pytest.raises(InputValidationError) as empty_exc:
         SimulationInput.from_yaml("")
-    assert "Mínimo necessário para rodar" in str(empty_exc.value)
+    assert "Minimum required to run" in str(empty_exc.value)
 
-    # Bundle faltando vários campos obrigatórios
+    # Bundle missing several required fields
     yaml_partial = """
 geometry:
   type: bundle
@@ -218,16 +217,16 @@ operating:
     with pytest.raises(InputValidationError) as part_exc:
         SimulationInput.from_yaml(yaml_partial)
     msg = str(part_exc.value)
-    assert "Ops! Isso não está certo" in msg
+    assert "Oops! That's not right" in msg
     assert "geometry.pitch" in msg
     assert "geometry.rod_diameter" in msg
     assert "geometry.height" in msg
     assert "operating.t_inlet" in msg
     assert "operating.mass_flux" in msg
     assert "operating.q_rod_avg" in msg
-    assert "Mínimo necessário para rodar (modo `bundle`):" in msg
+    assert "Minimum required to run (`bundle` mode):" in msg
 
-    # Core faltando potência e vazão
+    # Core missing power and flow rate
     yaml_core_partial = """
 geometry:
   type: core
@@ -241,12 +240,12 @@ operating:
     cmsg = str(core_exc.value)
     assert "operating.total_power" in cmsg
     assert "operating.total_mass_flow" in cmsg
-    assert "Mínimo necessário para rodar (modo `core`):" in cmsg
+    assert "Minimum required to run (`core` mode):" in cmsg
 
 
 def test_invalid_units_cross_field_physics_syntax_and_duplicate_keys() -> None:
-    """Valida erros de unidade, restrições físicas cruzadas, saturação, sintaxe YAML e duplicatas."""
-    # 1. Unidade errada + rod_diameter >= pitch + symmetry com wall_friction + fuel raios inválidos
+    """Validate unit errors, cross-field physical constraints, saturation, YAML syntax, and duplicates."""
+    # 1. Wrong unit + rod_diameter >= pitch + symmetry with wall_friction + invalid fuel radii
     yaml_bad_phys = """
 geometry:
   type: bundle
@@ -277,7 +276,7 @@ fuel:
     assert "operating.total_mass_flow" in pmsg
     assert "fuel.r_fuel" in pmsg
 
-    # 2. T_inlet acima da saturação (detectado no build())
+    # 2. T_inlet above saturation (detected in build())
     sim_hot_in = SimulationInput.from_yaml(
         """
 geometry:
@@ -298,26 +297,26 @@ fluid:
     )
     with pytest.raises(InputValidationError) as exc_sat:
         sim_hot_in.build()
-    assert "saturação" in str(exc_sat.value)
+    assert "saturation" in str(exc_sat.value)
 
-    # 3. Erro de sintaxe YAML
+    # 3. YAML syntax error
     with pytest.raises(InputValidationError) as exc_syn:
         SimulationInput.from_yaml("geometry:\n  type: [bundle\n")
-    assert "Ops! Isso não está certo" in str(exc_syn.value)
+    assert "Oops! That's not right" in str(exc_syn.value)
 
-    # 4. Chave duplicada no YAML
+    # 4. Duplicate YAML key
     with pytest.raises(InputValidationError) as exc_dup:
         SimulationInput.from_yaml(
             "geometry:\n  type: bundle\n  n_rods: 3\n  n_rods: 4\n"
         )
-    assert "declarada mais de uma vez" in str(exc_dup.value)
+    assert "declared more than once" in str(exc_dup.value)
 
 
-# ==================== 3. VERIFICAÇÃO FÍSICA & CONSERVAÇÃO ====================
+# ==================== 3. PHYSICAL VERIFICATION & CONSERVATION ====================
 
 
 def test_input_file_1d_analytical_verification() -> None:
-    """Caso analítico 1D com propriedades constantes via YAML: balanço exato Δh = Q / m_dot."""
+    """1D analytical case with constant properties via YAML: exact balance Δh = Q / m_dot."""
     yaml_text = """
 case:
   name: analytical_1d_check
@@ -356,11 +355,11 @@ solver:
     assert res.report.converged
     assert res.report.mass_balance_error < 1e-12
     assert res.report.energy_balance_error < 1e-11
-    # Simetria perfeita no 1x1 com 4 subcanais idênticos
+    # Perfect symmetry in 1x1 with 4 identical subchannels
     assert float(np.max(np.abs(state.cross_flow))) < 1e-12
 
     m_tot = float(np.sum(state.mass_flow[0, :]))
-    q_tot = 20000.0 * 2.0  # 1 vareta * 20 kW/m * 2 m = 40 kW
+    q_tot = 20000.0 * 2.0  # 1 rod * 20 kW/m * 2 m = 40 kW
     dh_analytic = q_tot / m_tot
     dh_sim = float(np.mean(state.enthalpy[-1, :] - state.enthalpy[0, :]))
     assert abs(dh_sim - dh_analytic) / dh_analytic < 1e-12
@@ -368,7 +367,7 @@ solver:
 
 
 def test_input_file_2x2_exact_symmetry_and_conservation() -> None:
-    """Arranjo 2x2 simétrico via YAML preserva simetria perfeita (max |w'| < 1e-12) e conservação."""
+    """Symmetric 2x2 bundle via YAML preserves perfect symmetry (max |w'| < 1e-12) and conservation."""
     yaml_text = """
 geometry:
   type: bundle
@@ -403,13 +402,13 @@ solver:
 
 
 def test_input_file_bundle_with_units_spacer_grids_fuel_and_exports(tmp_path: Path) -> None:
-    """Executa feixe 3x3 com unidades legíveis, grades explícitas, vareta 1D e todas as exportações."""
+    """Run a 3x3 bundle with readable units, explicit grids, 1D fuel rod, and all exports."""
     case_path = tmp_path / "pwr_3x3_full.yaml"
     case_path.write_text(
         """
 case:
   name: pwr_3x3_test
-  description: "Teste completo de arquivo único com exportação JSON, CSV e VTK"
+  description: "Full single-file test with JSON, CSV, and VTK export"
 geometry:
   type: bundle
   n_rods: 3
@@ -477,7 +476,7 @@ outputs:
     assert res.session.fuel_state is not None
     assert res.report.max_t_fuel_centerline_k > res.report.max_t_clad_outer_k > 600.0
 
-    # Verifica todos os arquivos exportados (incluindo MultiBlock .vtm e bundle v0.5.3)
+    # Verify all exported files (including MultiBlock .vtm, v0.5.3 bundle, resolved YAML & run log)
     assert set(res.exported_files.keys()) == {
         "summary_json",
         "outlet_csv",
@@ -488,6 +487,8 @@ outputs:
         "manifest",
         "input_snapshot",
         "checkpoint",
+        "resolved_input",
+        "run_log",
     }
     for p in res.exported_files.values():
         assert p.is_file()
@@ -499,7 +500,7 @@ outputs:
 
     with res.exported_files["outlet_csv"].open(encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
-    assert len(rows) == 16  # (3 + 1)^2 subcanais
+    assert len(rows) == 16  # (3 + 1)^2 subchannels
 
     assert "<VTKFile" in res.exported_files["vtk_subchannels"].read_text(encoding="utf-8")
     assert "<VTKFile" in res.exported_files["vtk_fuel_rods"].read_text(encoding="utf-8")
@@ -507,12 +508,12 @@ outputs:
     assert res.exported_files["vtk_subchannels"].parent.name == "vtk"
 
 
-def test_input_file_westinghouse_17x17_preset_with_total_power_and_flow() -> None:
-    """Valida preset Westinghouse 17x17 usando total_mass_flow e total_power."""
+def test_input_file_vera_17x17_preset_with_total_power_and_flow() -> None:
+    """Validate VERA 17x17 preset using total_mass_flow and total_power."""
     yaml_text = """
 geometry:
   type: bundle
-  preset: westinghouse_17x17
+  preset: vera_17x17
   n_z: 8
 operating:
   pressure_out: 15.5 MPa
@@ -544,8 +545,8 @@ solver:
 
 
 def test_input_file_core_multiscale_beavrs_and_custom_ascii_mask(tmp_path: Path) -> None:
-    """Valida núcleo 1/4 BEAVRS zooming + bocais/bloqueio/aranha e núcleo custom com mapa ASCII."""
-    # Parte A: 1/4 BEAVRS zooming com bloqueio, aranha e exportação VTK + CSV
+    """Validate 1/4 BEAVRS zooming core + nozzles/blockage/spider and custom core with ASCII mask."""
+    # Part A: 1/4 BEAVRS zooming with blockage, spider, and VTK + CSV export
     beavrs_yaml = """
 case:
   name: beavrs_test
@@ -611,7 +612,7 @@ outputs:
     assert res_core.exported_files["assemblies_csv"].is_file()
     assert res_core.exported_files["summary_json"].is_file()
 
-    # Parte B: núcleo customizado em cruz (5 elementos) via core_mask ASCII
+    # Part B: custom cross-shaped core (5 assemblies) via ASCII core_mask
     custom_core_yaml = """
 case:
   name: cross_5_core
@@ -662,8 +663,8 @@ solver:
 
 
 def test_input_file_psbt_s1_and_b5_benchmarks() -> None:
-    """Valida execução dos benchmarks OECD/NEA PSBT S1 e B5 via arquivo único YAML."""
-    # S1 com preenchimento automático das condições operacionais oficiais pelo run_id
+    """Validate execution of OECD/NEA PSBT S1 and B5 benchmarks via single-file YAML."""
+    # S1 with automatic fill of official operating conditions from run_id
     s1_yaml = f"""
 geometry:
   type: psbt
@@ -711,11 +712,11 @@ solver:
     assert abs(res_b5.benchmark_comparison["abs_error"]) < 0.08
 
 
-# ==================== 4. ROUND-TRIP OPENMC, TEMPLATES & CLI ====================
+# ==================== 4. OPENMC ROUND-TRIP, TEMPLATES & CLI ====================
 
 
 def test_openmc_style_yaml_round_trip_and_all_file_backed_presets(tmp_path: Path) -> None:
-    """Todos os exemplos são arquivos YAML temáticos legíveis, com io/presets/ removido e round-trip exato."""
+    """All examples are readable thematic YAML files, with io/presets/ removed and exact round-trip."""
     assert not (REPO_ROOT / "src" / "pysubchannel" / "io" / "presets").exists()
     assert not (REPO_ROOT / "src" / "pysubchannel" / "io" / "presets.py").exists()
     assert get_examples_root().is_dir()
@@ -723,9 +724,9 @@ def test_openmc_style_yaml_round_trip_and_all_file_backed_presets(tmp_path: Path
     examples = {e.id: e for e in list_examples() if e.kind == "simulation"}
     expected_examples = {
         "bundles/pwr_3x3",
-        "bundles/westinghouse_17x17",
-        "bundles/kwu_16x16_angra2",
-        "bundles/westinghouse_16x16_angra1_16std",
+        "bundles/vera_17x17",
+        "bundles/beavrs_17x17",
+        "grids_and_materials/chun_oh_grid_and_atf_materials",
         "full_core/core_beavrs_quarter_zooming",
         "full_core/core_minicore_3x3_zooming",
         "full_core/core_custom_reactor_7x7",
@@ -734,9 +735,9 @@ def test_openmc_style_yaml_round_trip_and_all_file_backed_presets(tmp_path: Path
     }
     assert expected_examples <= set(examples.keys())
 
-    # Cada arquivo YAML de exemplo existe no disco, é executável diretamente e faz round-trip limpo
+    # Each example YAML file exists on disk, runs directly, and round-trips cleanly
     for eid, info in examples.items():
-        assert info.path.is_file(), f"Arquivo de exemplo ausente: {info.path}"
+        assert info.path.is_file(), f"Missing example file: {info.path}"
         assert is_example_file(info.path.read_text(encoding="utf-8"), None) is True
         sim = load_input(info.path)
         assert sim.mode == info.mode
@@ -750,115 +751,114 @@ def test_openmc_style_yaml_round_trip_and_all_file_backed_presets(tmp_path: Path
         assert sim2.operating.t_inlet == pytest.approx(sim.operating.t_inlet)
         assert yaml_out.strip()
 
-    # Consistência exata entre os arquivos YAML de preset e as constantes canônicas do núcleo
-    w17 = load_input(get_preset_path("westinghouse_17x17"))
-    assert w17.bundle is not None
-    assert w17.bundle.n_rods == 17
-    assert w17.bundle.guide_tube_positions == WESTINGHOUSE_17X17_GUIDE_TUBES
-    assert len(w17.spacer_grids.items) == 11
+    # Exact consistency between preset YAML files and canonical core constants
+    vera = load_input(get_preset_path("vera_17x17"))
+    assert vera.bundle is not None
+    assert vera.bundle.n_rods == 17
+    assert vera.bundle.pitch == pytest.approx(12.60e-3)
+    assert vera.bundle.rod_diameter == pytest.approx(9.50e-3)
+    assert vera.bundle.guide_tube_diameter == pytest.approx(12.04e-3)
+    assert vera.bundle.guide_tube_positions == VERA_17X17_GUIDE_TUBES
+    from pysubchannel.core.grids import get_standard_spacer_grid_bank
 
-    kwu = load_input(get_preset_path("kwu_16x16"))
-    assert kwu.bundle is not None
-    assert kwu.bundle.guide_tube_positions == KWU_16X16_GUIDE_TUBES
-    assert len(kwu.spacer_grids.items) == 9
+    assert vera.spacer_grids.preset == "vera_17x17"
+    assert len(get_standard_spacer_grid_bank("vera_17x17", height=vera.bundle.height)) == 7
 
-    w16 = load_input(get_preset_path("westinghouse_16x16"))
-    assert w16.bundle is not None
-    assert w16.bundle.guide_tube_positions == WESTINGHOUSE_16X16_GUIDE_TUBES
-    assert w16.bundle.rod_diameter == pytest.approx(9.500e-3)
-    assert w16.bundle.height == pytest.approx(3.6576)
-    assert w16.fuel.r_fuel == pytest.approx(4.096e-3)
-    assert w16.fuel.r_clad_inner == pytest.approx(4.178e-3)
-    assert w16.fuel.r_clad_outer == pytest.approx(4.750e-3)
-    assert len(w16.spacer_grids.items) == 8
-
-    w16_ngf = load_input(get_preset_path("westinghouse_16x16_ngf"))
-    assert w16_ngf.bundle is not None
-    assert w16_ngf.bundle.guide_tube_positions == WESTINGHOUSE_16X16_GUIDE_TUBES
-    assert w16_ngf.bundle.pitch == pytest.approx(12.32e-3)
-    assert w16_ngf.bundle.rod_diameter == pytest.approx(9.144e-3)
-    assert w16_ngf.bundle.height == pytest.approx(3.6576)
-    assert w16_ngf.fuel.fuel_material == "uo2_inb"
-    assert w16_ngf.fuel.clad_material == "zirlo"
-    assert w16_ngf.fuel.r_fuel == pytest.approx(3.922e-3)
-    assert w16_ngf.fuel.r_clad_inner == pytest.approx(4.001e-3)
-    assert w16_ngf.fuel.r_clad_outer == pytest.approx(4.572e-3)
-    assert len(w16_ngf.spacer_grids.items) == 11
-
-    beavrs = load_input(get_preset_path("core_beavrs_17x17"))
-    assert beavrs.core is not None
-    assert np.array_equal(np.asarray(beavrs.core.core_mask, dtype=np.bool_), build_beavrs_core_mask())
-    assert beavrs.core.assembly.guide_tube_positions == WESTINGHOUSE_17X17_GUIDE_TUBES
-
-    nuscale = load_input(get_preset_path("core_nuscale"))
-    assert nuscale.core is not None
-    assert int(np.sum(np.asarray(nuscale.core.core_mask, dtype=np.bool_))) == 37
-    assert nuscale.core.assembly.n_rods == 17
-    assert nuscale.core.assembly.height == pytest.approx(2.00)
-    assert nuscale.core.assembly.pitch == pytest.approx(0.0126)
-    assert nuscale.core.assembly.rod_diameter == pytest.approx(0.0095)
-    assert nuscale.core.assembly.guide_tube_diameter == pytest.approx(0.01224)
-    assert nuscale.core.assembly_pitch == pytest.approx(0.215036)
-    assert nuscale.core.assembly.guide_tube_positions == WESTINGHOUSE_17X17_GUIDE_TUBES
-    assert len(nuscale.spacer_grids.items) == 5
-    assert nuscale.operating.pressure_out == pytest.approx(12.76e6)
-    assert nuscale.operating.total_power == pytest.approx(160.0e6)
-    assert nuscale.operating.total_mass_flow == pytest.approx(587.0)
-
-    # Também funciona como `geometry.preset: nuscale` (herdando apenas geometria estrutural)
-    sim_ns_geom = SimulationInput.from_yaml(
+    # Disambiguation of `beavrs_17x17` as bundle vs core
+    b_bundle = SimulationInput.from_yaml(
         """
 geometry:
-  type: core
-  preset: nuscale
-  symmetry: quarter
+  type: bundle
+  preset: beavrs_17x17
   n_z: 8
 operating:
-  pressure_out: 12.76 MPa
-  t_inlet: 258.3 C
-  total_power: 160 MW
-  total_mass_flow: 587 kg/s
+  pressure_out: 15.513 MPa
+  total_mass_flow: 89.045 kg/s
+  t_inlet: 566.48 K
+  total_power: 17.6736 MW
 fluid:
   source: analytic
 """
     )
-    assert sim_ns_geom.core is not None
-    assert int(np.sum(np.asarray(sim_ns_geom.core.core_mask, dtype=np.bool_))) == 37
-    assert sim_ns_geom.core.assembly.height == pytest.approx(2.00)
+    assert b_bundle.bundle is not None
+    assert b_bundle.bundle.n_rods == 17
+    assert b_bundle.bundle.pitch == pytest.approx(12.5984e-3)
+    assert b_bundle.bundle.rod_diameter == pytest.approx(9.144e-3)
+    assert b_bundle.bundle.guide_tube_diameter == pytest.approx(12.0396e-3)
+    assert b_bundle.bundle.guide_tube_positions == BEAVRS_17X17_GUIDE_TUBES
 
-    # Aliases de templates continuam funcionando via arquivos reais
-    for alias in (
-        "bundle",
-        "core_beavrs",
-        "core_minicore",
-        "nuscale",
-        "nuscale_smr",
-        "npm160",
-        "heterogeneous_mixed",
-        "anomalous_fuel",
-        "custom_reactor",
-        "psbt_b5",
-        "psbt_s1",
+    b_core = SimulationInput.from_yaml(
+        """
+geometry:
+  type: core
+  preset: beavrs_17x17
+  symmetry: quarter
+  n_z: 8
+operating:
+  pressure_out: 15.513 MPa
+  total_mass_flow: 17185.6 kg/s
+  t_inlet: 566.48 K
+  total_power: 3411 MW
+fluid:
+  source: analytic
+"""
+    )
+    assert b_core.core is not None
+    assert np.array_equal(np.asarray(b_core.core.core_mask, dtype=np.bool_), build_beavrs_core_mask())
+    assert b_core.core.assembly.guide_tube_positions == BEAVRS_17X17_GUIDE_TUBES
+    assert b_core.core.assembly.rod_diameter == pytest.approx(9.144e-3)
+
+    beavrs = load_input(get_preset_path("full_core/core_beavrs_quarter_zooming"))
+    assert beavrs.core is not None
+    assert np.array_equal(np.asarray(beavrs.core.core_mask, dtype=np.bool_), build_beavrs_core_mask())
+    assert beavrs.core.assembly.guide_tube_positions == BEAVRS_17X17_GUIDE_TUBES
+    assert beavrs.core.assembly_pitch == pytest.approx(215.0364e-3)
+
+    # Removed presets must fail with InputValidationError
+    for removed in ("westinghouse_17x17", "kwu_16x16", "westinghouse_16x16", "santos_2012_cdtn_5x5"):
+        with pytest.raises(InputValidationError):
+            SimulationInput.from_yaml(
+                f"geometry:\n  type: bundle\n  preset: {removed}\n"
+                "operating:\n  pressure_out: 15.5 MPa\n  mass_flux: 3200\n  t_inlet: 290 C\n  q_rod_avg: 18 kW/m\n"
+            )
+    with pytest.raises(InputValidationError):
+        SimulationInput.from_yaml(
+            "geometry:\n  type: core\n  preset: nuscale\n"
+            "operating:\n  pressure_out: 12.76 MPa\n  total_mass_flow: 587 kg/s\n  t_inlet: 258 C\n  total_power: 160 MW\n"
+        )
+
+    # Canonical thematic IDs and stems resolve directly via real files
+    for ref in (
+        "bundles/pwr_3x3",
+        "vera_17x17",
+        "bundles/beavrs_17x17",
+        "grids_and_materials/chun_oh_grid_and_atf_materials",
+        "full_core/core_beavrs_quarter_zooming",
+        "full_core/core_minicore_3x3_zooming",
+        "full_core/core_heterogeneous_mixed",
+        "full_core/core_custom_reactor_7x7",
+        "benchmarks_psbt/psbt_b5_51121",
+        "benchmarks_psbt/psbt_s1_12223",
     ):
-        sim_al = SimulationInput.from_template(alias)
+        sim_al = SimulationInput.from_template(ref)
         assert sim_al.mode in ("bundle", "core", "psbt")
 
-    # Banana no seletor de templates/presets lista todos os arquivos de preset
+    # Banana in the template/preset selector lists all preset files
     with pytest.raises(InputValidationError) as exc_tpl:
         generate_template("banana")
     tmsg = str(exc_tpl.value)
-    assert "Ops! Isso não está certo" in tmsg
+    assert "Oops! That's not right" in tmsg
     for pname in list_templates():
         assert pname in tmsg
         assert ".yaml" in tmsg
 
 
 def test_top_level_preset_inheritance_user_file_and_banana(tmp_path: Path) -> None:
-    """Valida herança `preset:` de preset oficial, de arquivo YAML do usuário e modo banana."""
-    # 1. Herda `westinghouse_17x17` e troca q_rod_avg/mass_flux por total_power/total_mass_flow
+    """Validate `preset:` inheritance from official preset, user YAML file, and banana mode."""
+    # 1. Inherits `vera_17x17` and swaps q_rod_avg/mass_flux for total_power/total_mass_flow
     sim_inh = SimulationInput.from_yaml(
         """
-preset: westinghouse_17x17
+preset: vera_17x17
 geometry:
   n_z: 8
 operating:
@@ -871,13 +871,13 @@ fluid:
     assert sim_inh.bundle is not None
     assert sim_inh.bundle.n_rods == 17
     assert sim_inh.bundle.n_z == 8
-    assert sim_inh.bundle.guide_tube_positions == WESTINGHOUSE_17X17_GUIDE_TUBES
+    assert sim_inh.bundle.guide_tube_positions == VERA_17X17_GUIDE_TUBES
     assert sim_inh.operating.total_power == pytest.approx(17.5e6)
     assert sim_inh.operating.q_rod_avg is None
     assert sim_inh.operating.total_mass_flow == pytest.approx(85.0)
     assert sim_inh.operating.mass_flux is None
 
-    # 2. Herança a partir de um arquivo YAML criado pelo próprio usuário
+    # 2. Inheritance from a user-created YAML file
     base_file = tmp_path / "meu_elemento_base.yaml"
     base_file.write_text(
         """
@@ -915,16 +915,16 @@ operating:
     assert sim_child.operating.q_rod_avg == pytest.approx(22000.0)
     assert sim_child.operating.pressure_out == pytest.approx(15.5e6)
 
-    # 3. `preset: banana` no topo lista os exemplos legíveis em `examples/`
+    # 3. `preset: banana` at top level lists readable examples in `examples/`
     with pytest.raises(InputValidationError) as exc_b:
         SimulationInput.from_yaml("preset: banana\n")
     bmsg = str(exc_b.value)
-    assert "Ops! Isso não está certo em `preset`" in bmsg
-    assert "westinghouse_17x17" in bmsg
+    assert "Oops! That's not right at `preset`" in bmsg
+    assert "vera_17x17" in bmsg
     assert "core_custom_reactor" in bmsg
     assert "examples/" in bmsg
 
-    # 4. Referência circular entre arquivos de preset é bloqueada com diagnóstico claro
+    # 4. Circular reference between preset files is blocked with a clear diagnostic
     cyc_a = tmp_path / "cyc_a.yaml"
     cyc_b = tmp_path / "cyc_b.yaml"
     cyc_a.write_text("preset: ./cyc_b.yaml\n", encoding="utf-8")
@@ -937,96 +937,71 @@ operating:
 def test_cli_init_validate_run_schema_and_banana_exit_codes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Testa todos os subcomandos da CLI `pysubchannel` (incluindo presets, atalho direto e banana)."""
+    """Test all `pysubchannel` CLI subcommands (including presets, direct shortcut, and banana)."""
     out_yaml = tmp_path / "caso_cli.yaml"
 
-    # 0. examples (listar todos, inspecionar um, alias presets e banana)
+    # 0. examples (list all, inspect one, and banana)
     assert cli_main(["examples"]) == 0
     e_list = capsys.readouterr().out
-    assert "westinghouse_17x17" in e_list and "core_custom_reactor_7x7" in e_list
-    assert cli_main(["presets"]) == 0
-    p_list = capsys.readouterr().out
-    assert "westinghouse_17x17" in p_list
-    assert cli_main(["examples", "bundles/westinghouse_17x17"]) == 0
+    assert "vera_17x17" in e_list and "core_custom_reactor_7x7" in e_list
+    assert cli_main(["examples", "bundles/vera_17x17"]) == 0
     p_show = capsys.readouterr().out
-    assert "guide_tube_positions:" in p_show and "12.60 mm" in p_show
+    assert "guide_tube_arrangement: vera_17x17" in p_show and "12.60 mm" in p_show
     assert cli_main(["examples", "banana"]) == 2
-    assert "Ops! Isso não está certo" in capsys.readouterr().err
+    assert "Oops! That's not right" in capsys.readouterr().err
 
-    # 1. init (remove flag is_example automaticamente ao salvar em -o)
-    assert cli_main(["init", "bundle", "-o", str(out_yaml)]) == 0
+    # 1. init (automatically strips is_example flag when saving to -o)
+    assert cli_main(["init", "bundles/pwr_3x3", "-o", str(out_yaml)]) == 0
     assert out_yaml.is_file()
     assert not is_example_file(out_yaml.read_text(encoding="utf-8"), out_yaml)
 
-    # Ajusta para analytic + n_z pequeno para execução instantânea na CLI
+    # Switch to analytic + small n_z for instant CLI execution
     text = out_yaml.read_text(encoding="utf-8")
     text = text.replace("source: auto", "source: analytic").replace("n_z: 24", "n_z: 8")
     out_yaml.write_text(text, encoding="utf-8")
 
-    # 2. validate e validate --check-build
+    # 2. validate and validate --check-build
     assert cli_main(["validate", str(out_yaml)]) == 0
     assert "[OK]" in capsys.readouterr().out
     assert cli_main(["validate", "--check-build", str(out_yaml)]) == 0
-    assert "malha compilada" in capsys.readouterr().out
+    assert "mesh built successfully" in capsys.readouterr().out
 
-    # 3. run via atalho direto `pysubchannel <arquivo.yaml>`
+    # 3. run via direct shortcut `pysubchannel <file.yaml>`
     run_out = tmp_path / "cli_results"
     assert cli_main([str(out_yaml), "-o", str(run_out)]) == 0
     stdout = capsys.readouterr().out
-    assert "Resumo da Simulação" in stdout
+    assert "Simulation Summary" in stdout
     assert (run_out / "pwr_3x3_didatico_summary.json").is_file()
 
-    # 4. schema / banana no terminal
+    # 4. schema / banana in terminal
     assert cli_main(["schema", "solver.void_model"]) == 0
     s_out = capsys.readouterr().out
     assert "chexal_lellouche" in s_out and "drift_flux" in s_out and "hem" in s_out
 
-    assert "Ops! Isso não está certo" in describe_schema("solver.nao_existe")
+    assert "Oops! That's not right" in describe_schema("solver.nao_existe")
 
-    # 5. Arquivo com 'banana' retorna código 2 e mensagem amigável no stderr
+    # 5. File with 'banana' returns exit code 2 and friendly message on stderr
     bad_yaml = tmp_path / "bad_banana.yaml"
     bad_yaml.write_text("geometry:\n  type: banana\n", encoding="utf-8")
     assert cli_main(["validate", str(bad_yaml)]) == 2
     err_out = capsys.readouterr().err
-    assert "Ops! Isso não está certo" in err_out
-    assert "Esperamos por algo assim:" in err_out
+    assert "Oops! That's not right" in err_out
+    assert "We expected something like this:" in err_out
     assert "bundle" in err_out and "core" in err_out and "psbt" in err_out
 
 
 def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) -> None:
-    """Todos os exemplos em `examples/<tema>/*.yaml` validam, e NuScale/customizado/PSBT executam."""
+    """All examples in `examples/<theme>/*.yaml` validate, and custom reactor/PSBT execute."""
     examples_dir = REPO_ROOT / "examples"
     sim_entries = [e for e in list_examples() if e.kind == "simulation"]
-    assert len(sim_entries) >= 20
+    assert len(sim_entries) >= 15
 
     for entry in sim_entries:
         assert is_example_file(entry.path.read_text(encoding="utf-8"), None) is True
         sim = validate_input(entry.path)
         assert sim.mode in ("bundle", "core", "psbt")
 
-    # 1. Executa integralmente o reator SMR NuScale NPM-160 (37 elementos, 360° multi-escala)
-    nuscale_path = examples_dir / "full_core" / "core_nuscale_smr.yaml"
-    res_ns = run_input_file(nuscale_path, output_dir=tmp_path / "nuscale_out")
-    assert res_ns.core_model is not None
-    assert res_ns.core_model.n_assemblies == 37
-    ns_fidelities = {s.fidelity for s in res_ns.core_model.assembly_slots}
-    assert ns_fidelities == {"lumped_1ch", "lumped_4ch", "pin_by_pin"}
-    assert res_ns.report.converged
-    assert res_ns.report.mass_balance_error < 1e-12
-    assert res_ns.report.energy_balance_error < 1e-11
-    assert res_ns.report.all_constraints_satisfied
-    assert res_ns.report.min_dnbr > 1.80
-    assert res_ns.report.delta_p_core_pa < 50_000.0
-    assert res_ns.report.max_velocity_m_s < 2.5
-    ns_byp = res_ns.core_model.bypass_channel_id
-    assert ns_byp is not None
-    assert float(res_ns.session.state.void_fraction[:, ns_byp].max()) == 0.0
-    assert res_ns.session.fuel_state is not None
-    assert res_ns.exported_files["summary_json"].is_file()
-    assert res_ns.exported_files["assemblies_csv"].is_file()
-    assert res_ns.exported_files["axial_csv"].is_file()
-
-    # 2. Executa integralmente o reator 100% criado pelo usuário (sem presets ocultos)
+    # 1. Execute the 100% user-defined reactor end-to-end (no hidden presets)
     custom_path = examples_dir / "full_core" / "core_custom_reactor_7x7.yaml"
     res_custom = run_input_file(custom_path, output_dir=tmp_path / "custom_reactor_out")
     assert res_custom.core_model is not None
@@ -1041,7 +1016,7 @@ def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) 
     assert 0.0 < res_custom.report.max_void_fraction < 0.70
     byp_id = res_custom.core_model.bypass_channel_id
     assert byp_id is not None
-    # Aquecimento gama volumétrico no bypass (P_h = 0) eleva T_out sem ebulição de parede falsa
+    # Volumetric gamma heating in the bypass (P_h = 0) raises T_out without spurious wall boiling
     assert float(res_custom.session.state.temperature[-1, byp_id]) > (
         float(res_custom.session.state.temperature[0, byp_id]) + 5.0
     )
@@ -1052,7 +1027,7 @@ def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) 
     assert res_custom.exported_files["assemblies_csv"].is_file()
     assert res_custom.exported_files["axial_csv"].is_file()
 
-    # 3. Executa o exemplo PSBT B5 offline
+    # 3. Run the offline PSBT B5 example
     res_psbt = run_input_file(
         examples_dir / "benchmarks_psbt" / "psbt_b5_51121.yaml",
         output_dir=tmp_path / "psbt_out",
@@ -1063,14 +1038,14 @@ def test_repo_example_input_files_and_custom_reactor_end_to_end(tmp_path: Path) 
     assert res_psbt.benchmark_comparison is not None
 
 
-def test_grade_detalhada_materiais_preset_and_db_templates_cli(
+def test_chun_oh_grid_atf_preset_and_db_templates_cli(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Valida preset `grade_detalhada_materiais`, exemplo ATF Anexo A e templates `materials_db`/`grids_db`."""
+    """Validate `chun_oh_grid` preset, Karoutas AS + ATF (U3Si2/FeCrAl) example, and `materials_db`/`grids_db` templates."""
     from pysubchannel.core.database import MaterialDatabase, SpacerGridDatabase
 
-    # 1. Exemplo executável com Anexo A (Santos 2012) + decaimento Yang-Chung + ATF (U3Si2/FeCrAl)
-    atf_example = REPO_ROOT / "examples" / "grids_and_materials" / "grade_anexo_a_materiais_atf.yaml"
+    # 1. Runnable example with Chun & Oh / In model + Yang-Chung decay + ATF (U3Si2/FeCrAl)
+    atf_example = REPO_ROOT / "examples" / "grids_and_materials" / "chun_oh_grid_and_atf_materials.yaml"
     assert atf_example.is_file()
     res_atf = run_input_file(atf_example, output_dir=tmp_path / "atf_out")
     assert res_atf.report.converged
@@ -1080,14 +1055,14 @@ def test_grade_detalhada_materiais_preset_and_db_templates_cli(
     assert res_atf.session.geom.grid_chun_oh_params.shape[0] == res_atf.session.geom.n_z
     assert float(np.max(res_atf.session.geom.grid_chun_oh_params[:, :, 0])) > 0.0
 
-    # 2. Alias do preset oficial
-    sim_tpl = SimulationInput.from_template("santos2012_grid")
+    # 2. Official example template
+    sim_tpl = SimulationInput.from_template("grids_and_materials/chun_oh_grid_and_atf_materials")
     assert sim_tpl.mode == "bundle"
     assert sim_tpl.fuel.fuel_material == "u3si2"
     assert sim_tpl.fuel.clad_material == "fecral"
     assert len(sim_tpl.spacer_grids.items) == 3
 
-    # 3. `pysubchannel init materials_db` e `pysubchannel init grids_db` geram bancos válidos utilizáveis
+    # 3. `pysubchannel init materials_db` and `pysubchannel init grids_db` generate usable valid databases
     mat_db_path = tmp_path / "meus_materiais.yaml"
     grid_db_path = tmp_path / "minhas_grades.yaml"
     assert cli_main(["init", "materials_db", "-o", str(mat_db_path)]) == 0
@@ -1105,7 +1080,7 @@ def test_grade_detalhada_materiais_preset_and_db_templates_cli(
     assert "minha_grade_aletada_asc" in gdb.list_templates()
     assert "meu_banco_5_grades" in gdb.list_banks()
 
-    # 4. Execução ponta-a-ponta de um caso consumindo os dois templates de banco gerados
+    # 4. End-to-end run of a case consuming both generated database templates
     custom_case = tmp_path / "caso_bancos_custom.yaml"
     custom_case.write_text(
         f"""
@@ -1154,7 +1129,7 @@ solver:
 
 
 def test_coupling_yaml_demo_roundtrip_and_banana(tmp_path: Path) -> None:
-    """Valida YAML de acoplamento multifísico, round-trip, diagnóstico banana e CLI coupling."""
+    """Validate multiphysics coupling YAML, round-trip, banana diagnostics, and CLI coupling."""
     from pysubchannel.io.cli import main as cli_main
 
     demo_path = (
@@ -1171,7 +1146,7 @@ def test_coupling_yaml_demo_roundtrip_and_banana(tmp_path: Path) -> None:
     sim2 = SimulationInput.from_file(rt_path)
     assert sim2.coupling == sim.coupling
 
-    # Diagnóstico "banana" em campos de coupling:
+    # "banana" diagnostic on coupling fields:
     bad_yaml = """
 case:
   name: bad_coupling
@@ -1201,7 +1176,7 @@ coupling:
     assert "coupling.relaxation.scheme" in msg
     assert "coupling.precice.scenario" in msg
 
-    # CLI coupling subcomandos
+    # CLI coupling subcommands
     cli_main(["coupling", "status"])
     xml_out = tmp_path / "precice-config.xml"
     cli_main(
@@ -1225,7 +1200,7 @@ coupling:
 
 
 def test_default_paraview_and_csv_outputs_on_cli_run(tmp_path: Path) -> None:
-    """Sem bloco `outputs:`, CLI gera ParaView (.vtu/.vtm) + CSV/JSON por padrão; `--no-vtk` desativa."""
+    """Without an `outputs:` block, CLI writes ParaView (.vtu/.vtm) + CSV/JSON by default; `--no-vtk` disables it."""
     case_yaml = tmp_path / "padrao_pv.yaml"
     case_yaml.write_text(
         """
@@ -1267,7 +1242,7 @@ solver:
         "vtk/padrao_pv_fuel_rods.vtu",
         "vtk/padrao_pv_paraview.vtm",
     ):
-        assert (res_dir / rel).is_file(), f"Saída padrão ausente: {rel}"
+        assert (res_dir / rel).is_file(), f"Missing default output: {rel}"
 
     vtm_txt = (res_dir / "vtk" / "padrao_pv_paraview.vtm").read_text(encoding="utf-8")
     assert "vtkMultiBlockDataSet" in vtm_txt

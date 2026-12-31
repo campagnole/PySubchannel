@@ -1,7 +1,8 @@
 import numpy as np
 
 from pysubchannel.backends.base import SolverConfig
-from pysubchannel.backends.numba_cpu import NumbaCPUBackend, _darcy_friction
+from pysubchannel.backends.numba_cpu import NumbaCPUBackend
+from pysubchannel.closures.friction import darcy_friction_mcadams
 from pysubchannel.core.builders import build_pwr_square_bundle, map_rod_power_to_subchannels
 from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr
 from pysubchannel.core.properties import build_analytic_pwr_table
@@ -9,7 +10,7 @@ from pysubchannel.core.state import SubchannelState
 
 
 def test_1d_analytical_channel_drop_and_enthalpy():
-    """Verifica queda de pressão (atrito + gravidade) e aumento de entalpia exatos em 1D."""
+    """Verify exact 1D pressure drop (friction + gravity) and enthalpy rise."""
     n_z = 20
     height = 3.66
     area = np.array([8.8e-5], dtype=np.float64)
@@ -54,11 +55,11 @@ def test_1d_analytical_channel_drop_and_enthalpy():
     cfg = SolverConfig(max_outer_iter=150, tol_pressure=1e-11, tol_enthalpy=1e-11)
     NumbaCPUBackend().solve_steady_state(geom, state, fluid, cfg)
 
-    # Solução analítica exata (propriedades constantes: rho=710, mu=8.6e-5)
+    # Exact analytical solution (constant properties: rho=710, mu=8.6e-5)
     rho = 710.0
     mu = 8.6e-5
     re = m_in * dh[0] / (area[0] * mu)
-    f = _darcy_friction(re)
+    f = darcy_friction_mcadams(re)
     u = m_in / (rho * area[0])
     dp_exact = (f * height / dh[0]) * 0.5 * rho * u * u + rho * cfg.gravity * height
     h_out_exact = h_in + q_lin * height / m_in
@@ -69,7 +70,7 @@ def test_1d_analytical_channel_drop_and_enthalpy():
 
 
 def test_perfect_symmetry_2x2_rod_bundle():
-    """Em feixe 2x2 perfeitamente simétrico com potência uniforme, a solução preserva simetria."""
+    """In a perfectly symmetric 2x2 bundle with uniform power, the solution preserves symmetry."""
     geom = build_pwr_square_bundle(
         n_rods=2,
         pitch=12.6e-3,
@@ -91,7 +92,7 @@ def test_perfect_symmetry_2x2_rod_bundle():
     cfg = SolverConfig(max_outer_iter=150, tol_pressure=1e-10, tol_enthalpy=1e-10)
     NumbaCPUBackend().solve_steady_state(geom, state, fluid, cfg)
 
-    # Os 4 cantos (0, 2, 6, 8) devem ser idênticos entre si, e as 4 bordas (1, 3, 5, 7) idem
+    # The 4 corners (0, 2, 6, 8) must be identical to each other, and likewise the 4 edges (1, 3, 5, 7)
     corners = [0, 2, 6, 8]
     edges = [1, 3, 5, 7]
     for c in corners[1:]:
@@ -103,11 +104,11 @@ def test_perfect_symmetry_2x2_rod_bundle():
 
 
 def test_conservation_and_crossflow_asymmetric_3x3_bundle():
-    """Verifica conservação exata de massa/energia e cross-flow físico em feixe 3x3 assimétrico."""
+    """Verify exact mass/energy conservation and physical cross-flow in an asymmetric 3x3 bundle."""
     geom = build_pwr_square_bundle(
         n_rods=3, pitch=12.6e-3, rod_diameter=9.5e-3, height=3.66, n_z=16,
     )
-    geom.k_grid[8, 5] = 2.0  # Bloqueio parcial de grade no subcanal interno 5
+    geom.k_grid[8, 5] = 2.0  # Partial grid blockage in inner subchannel 5
 
     fluid = build_analytic_pwr_table(constant_properties=False)
     state = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
@@ -124,15 +125,15 @@ def test_conservation_and_crossflow_asymmetric_3x3_bundle():
     metrics = NumbaCPUBackend().solve_steady_state(geom, state, fluid, cfg)
     assert metrics["res_pressure"] < 1e-8
 
-    # Conservação global exata de massa em todos os planos axiais
+    # Exact global mass conservation at all axial planes
     m_in_tot = np.sum(state.mass_flow[0, :])
     assert np.allclose(np.sum(state.mass_flow, axis=1), m_in_tot, rtol=1e-12)
 
-    # Conservação global exata de energia
+    # Exact global energy conservation
     h_in_flux = np.sum(state.mass_flow[0, :] * state.enthalpy[0, :])
     h_out_flux = np.sum(state.mass_flow[-1, :] * state.enthalpy[-1, :])
     q_tot = np.sum(state.linear_power * geom.dz[:, None])
     assert np.isclose(h_out_flux - h_in_flux, q_tot, rtol=1e-11)
 
-    # Deve existir cross-flow não-nulo devido à assimetria de potência e bloqueio de grade
+    # Non-zero cross-flow must occur due to power asymmetry and grid blockage
     assert np.max(np.abs(state.cross_flow)) > 1e-3

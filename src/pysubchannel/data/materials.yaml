@@ -1,16 +1,16 @@
-# Banco de Dados Modular de Materiais Solidos e Presets de Vareta Combustivel — PySubchannel
-# Todas as grandezas estao estritamente em unidades SI (K, W/(m.K), kg/m^3, J/(kg.K), 1/K, m, W/(m^2.K)).
+# Modular Database of Solid Materials and Fuel Rod Presets — PySubchannel
+# All quantities are strictly in SI units (K, W/(m.K), kg/m^3, J/(kg.K), 1/K, m, W/(m^2.K)).
 #
-# Leis suportadas para condutividade termica k(T):
+# Supported laws for thermal conductivity k(T):
 #   - constant:            k(T) = k
-#   - polynomial:          k(T) = sum_{j=0}^{m} coeffs[j] * T^j  (com T truncado em [t_min, t_max])
+#   - polynomial:          k(T) = sum_{j=0}^{m} coeffs[j] * T^j  (with T clamped to [t_min, t_max])
 #   - fink_maxwell_eucken: k_100(T) = 100 / (a0 + a1*tau + a2*tau^2) + (b0 / tau^b1) * exp(-b2 / tau),
 #                          tau = T * 1e-3, k(T) = k_100(T) * (1 - p) / (1 + beta * p)
-#   - tabulated:           interpolacao linear por partes em (t_k, k_w_mk) com truncamento nas extremidades
+#   - tabulated:           piecewise linear interpolation in (t_k, k_w_mk) with endpoint clamping
 schema_version: 1
 
 materials:
-  # ==================== COMBUSTIVEIS NUCLEARES ====================
+  # ==================== NUCLEAR FUELS ====================
   uo2_95td:
     category: fuel
     display_name: "UO2 (95% TD)"
@@ -36,11 +36,23 @@ materials:
       b2: 16.35
       porosity: 0.05
       porosity_beta: 0.5
+    burnup_degradation:
+      model: nfi_frapcon4
+      citation: "Luscher, W. G. & Geelhood, K. J. (2015), Material Property Correlations: Comparisons between FRAPCON-4.0, FRAPTRAN-2.0, and MATPRO, PNNL-19418."
+      c_bu1: 0.187
+      c_bu2: 3.80
+      bu_exp: 0.28
+      c_h: 396.0
+      q_h_k: 6380.0
+      trans_amp: 0.9
+      trans_rate: 0.04
+    neutronics:
+      composition_kind: uo2_enriched
 
   uo2_100td:
     category: fuel
     display_name: "UO2 (100% TD)"
-    citation: "Fink, J. K. (2000), J. Nucl. Mater. 279, 1-18 (densidade teorica plena)."
+    citation: "Fink, J. K. (2000), J. Nucl. Mater. 279, 1-18 (full theoretical density)."
     density_ref: 10960.0
     cp_ref: 300.0
     alpha_linear: 1.0e-5
@@ -62,11 +74,23 @@ materials:
       b2: 16.35
       porosity: 0.0
       porosity_beta: 0.5
+    burnup_degradation:
+      model: nfi_frapcon4
+      citation: "Luscher, W. G. & Geelhood, K. J. (2015), Material Property Correlations: Comparisons between FRAPCON-4.0, FRAPTRAN-2.0, and MATPRO, PNNL-19418."
+      c_bu1: 0.187
+      c_bu2: 3.80
+      bu_exp: 0.28
+      c_h: 396.0
+      q_h_k: 6380.0
+      trans_amp: 0.9
+      trans_rate: 0.04
+    neutronics:
+      composition_kind: uo2_enriched
 
   uo2_94td:
     category: fuel
     display_name: "UO2 (94% TD)"
-    citation: "Fink, J. K. (2000), J. Nucl. Mater. 279, 1-18 com fator Maxwell-Eucken (p = 0.06)."
+    citation: "Fink, J. K. (2000), J. Nucl. Mater. 279, 1-18 with Maxwell-Eucken factor (p = 0.06)."
     density_ref: 10302.4
     cp_ref: 300.0
     alpha_linear: 1.0e-5
@@ -88,13 +112,25 @@ materials:
       b2: 16.35
       porosity: 0.06
       porosity_beta: 0.5
+    burnup_degradation:
+      model: nfi_frapcon4
+      citation: "Luscher, W. G. & Geelhood, K. J. (2015), Material Property Correlations: Comparisons between FRAPCON-4.0, FRAPTRAN-2.0, and MATPRO, PNNL-19418."
+      c_bu1: 0.187
+      c_bu2: 3.80
+      bu_exp: 0.28
+      c_h: 396.0
+      q_h_k: 6380.0
+      trans_amp: 0.9
+      trans_rate: 0.04
+    neutronics:
+      composition_kind: uo2_enriched
 
-  uo2_inb:
+  uo2_vera:
     category: fuel
-    display_name: "UO2 INB Angra 1/2 (10.55 g/cm3, 96.26% TD)"
-    citation: "Faria, E. F. & Sadde, L. M. (2011), INAC 2011, Tabela 1 (rho = 10.55 g/cm^3 para A1STD, A1NGF e A2); k(T) Fink (2000) com p = 0.0374."
-    density_ref: 10550.0
-    cp_ref: 300.0
+    display_name: "UO2 VERA 17x17 (10.257 g/cm3, 93.59% TD)"
+    citation: "Godfrey, A. T. (2014), VERA Specifications (CASL-U-2012-0131-004); k(T) Fink (2000), J. Nucl. Mater. 279, 1-18 with p = 0.06414."
+    density_ref: 10257.0
+    cp_ref: 320.0
     alpha_linear: 1.0e-5
     specific_heat:
       law: tabulated
@@ -112,8 +148,60 @@ materials:
       b0: 6400.0
       b1: 2.5
       b2: 16.35
-      porosity: 0.0374
+      porosity: 0.06414
       porosity_beta: 0.5
+    burnup_degradation:
+      model: nfi_frapcon4
+      citation: "Luscher, W. G. & Geelhood, K. J. (2015), Material Property Correlations: Comparisons between FRAPCON-4.0, FRAPTRAN-2.0, and MATPRO, PNNL-19418."
+      c_bu1: 0.187
+      c_bu2: 3.80
+      bu_exp: 0.28
+      c_h: 396.0
+      q_h_k: 6380.0
+      trans_amp: 0.9
+      trans_rate: 0.04
+    neutronics:
+      composition_kind: uo2_enriched
+      u234_to_u235: 0.0089
+      u236_to_u235: 0.0046
+
+  uo2_beavrs:
+    category: fuel
+    display_name: "UO2 BEAVRS 17x17 OFA (10.297 g/cm3, 93.95% TD)"
+    citation: "Horelik, N. et al. (2016), BEAVRS Rev. 2.0; k(T) Fink (2000), J. Nucl. Mater. 279, 1-18 with p = 0.06049."
+    density_ref: 10297.0
+    cp_ref: 319.0
+    alpha_linear: 1.0e-5
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 2800.0
+      t_k: [300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 2500.0, 2800.0]
+      cp_j_kgk: [235.0, 280.0, 298.0, 312.0, 330.0, 365.0, 445.0, 540.0]
+    thermal_conductivity:
+      law: fink_maxwell_eucken
+      t_min: 300.0
+      t_max: 3100.0
+      a0: 7.5408
+      a1: 17.692
+      a2: 3.6142
+      b0: 6400.0
+      b1: 2.5
+      b2: 16.35
+      porosity: 0.06049
+      porosity_beta: 0.5
+    burnup_degradation:
+      model: nfi_frapcon4
+      citation: "Luscher, W. G. & Geelhood, K. J. (2015), Material Property Correlations: Comparisons between FRAPCON-4.0, FRAPTRAN-2.0, and MATPRO, PNNL-19418."
+      c_bu1: 0.187
+      c_bu2: 3.80
+      bu_exp: 0.28
+      c_h: 396.0
+      q_h_k: 6380.0
+      trans_amp: 0.9
+      trans_rate: 0.04
+    neutronics:
+      composition_kind: uo2_enriched
 
   mox_95td:
     category: fuel
@@ -140,6 +228,16 @@ materials:
       b2: 16.35
       porosity: 0.05
       porosity_beta: 0.5
+    neutronics:
+      composition_kind: nuclides
+      nuclides:
+        - [U235, 0.0020, wo]
+        - [U238, 0.8355, wo]
+        - [Pu239, 0.0285, wo]
+        - [Pu240, 0.0110, wo]
+        - [Pu241, 0.0040, wo]
+        - [Pu242, 0.0010, wo]
+        - [O16, 0.1180, wo]
 
   u3si2:
     category: fuel
@@ -153,12 +251,17 @@ materials:
       t_min: 300.0
       t_max: 1773.0
       coeffs: [6.004, 1.175e-2]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [U, 3.0, ao]
+        - [Si, 2.0, ao]
 
-  # ==================== REVESTIMENTOS & MATERIAIS ESTRUTURAIS ====================
+  # ==================== CLADDING & STRUCTURAL MATERIALS ====================
   zircaloy_4:
     category: cladding
     display_name: "Zircaloy-4"
-    citation: "MATPRO / NUREG/CR-6150; IAEA-TECDOC-1496 (2006); dilatacao linear de Santos (2012), p. 66."
+    citation: "MATPRO / NUREG/CR-6150; Luscher & Geelhood (2010), NUREG/CR-7024; IAEA-TECDOC-1496 (2006)."
     density_ref: 6560.0
     cp_ref: 330.0
     alpha_linear: 5.6e-6
@@ -173,11 +276,47 @@ materials:
       t_min: 300.0
       t_max: 1800.0
       coeffs: [7.51, 2.09e-2, -1.45e-5, 7.67e-9]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Zr, 0.9823, wo]
+        - [Sn, 0.0145, wo]
+        - [Fe, 0.0021, wo]
+        - [Cr, 0.0010, wo]
+        - [Hf, 0.0001, wo]
+
+  zircaloy_2:
+    category: cladding
+    display_name: "Zircaloy-2"
+    citation: "MATPRO / NUREG/CR-6150; Xie et al. (2023) Test Case 2A PWR Bundle."
+    density_ref: 6500.0
+    cp_ref: 330.0
+    alpha_linear: 5.6e-6
+    specific_heat:
+      law: tabulated
+      t_min: 300.0
+      t_max: 1100.0
+      t_k: [300.0, 400.0, 600.0, 800.0, 1000.0, 1100.0]
+      cp_j_kgk: [281.0, 302.0, 325.0, 352.0, 368.0, 360.0]
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1800.0
+      coeffs: [7.51, 2.09e-2, -1.45e-5, 7.67e-9]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Zr, 0.98135, wo]
+        - [Sn, 0.01450, wo]
+        - [Fe, 0.00135, wo]
+        - [Cr, 0.00100, wo]
+        - [Ni, 0.00055, wo]
+        - [O, 0.00125, wo]
 
   zirlo:
     category: cladding
     display_name: "ZIRLO (Zr-1Nb-1Sn)"
-    citation: "IAEA-TECDOC-1496 (2006); FRAPCON-4 (PNNL-19418, 2015); Boone et al. (2004, Dubrovnik, Sec. 3.2-3.3 — revestimento, tubos guia e grades Mid/IFM do 16NGF Angra 1)."
+    citation: "IAEA-TECDOC-1496 (2006); FRAPCON-4 (PNNL-19418, 2015)."
     density_ref: 6550.0
     cp_ref: 330.0
     alpha_linear: 5.6e-6
@@ -192,6 +331,13 @@ materials:
       t_min: 300.0
       t_max: 1800.0
       coeffs: [8.20, 1.65e-2, -1.10e-5, 6.20e-9]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Zr, 0.9790, wo]
+        - [Nb, 0.0100, wo]
+        - [Sn, 0.0100, wo]
+        - [Fe, 0.0010, wo]
 
   m5:
     category: cladding
@@ -211,6 +357,12 @@ materials:
       t_min: 300.0
       t_max: 1800.0
       coeffs: [12.767, -5.4348e-4, 8.9818e-6]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Zr, 0.9885, wo]
+        - [Nb, 0.0100, wo]
+        - [O, 0.0015, wo]
 
   fecral:
     category: cladding
@@ -225,11 +377,18 @@ materials:
       t_max: 1400.0
       t_k: [300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 1000.0, 1200.0, 1400.0]
       k_w_mk: [11.0, 13.0, 15.0, 16.9, 18.7, 20.4, 23.6, 26.8, 29.8]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Fe, 0.8000, wo]
+        - [Cr, 0.1200, wo]
+        - [Al, 0.0600, wo]
+        - [Mo, 0.0200, wo]
 
   ss316:
     category: structural
-    display_name: "Aco Inoxidavel AISI 316L"
-    citation: "ASME BPVC Sec. II-D; dilatacao linear de Santos (2012), Sec. 3.1.3.1, p. 66."
+    display_name: "AISI 316L Stainless Steel"
+    citation: "ASME BPVC Sec. II-D; Incropera & DeWitt."
     density_ref: 7950.0
     cp_ref: 500.0
     alpha_linear: 1.7e-5
@@ -238,11 +397,20 @@ materials:
       t_min: 300.0
       t_max: 1500.0
       coeffs: [9.248, 1.571e-2]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Fe, 0.6550, wo]
+        - [Cr, 0.1700, wo]
+        - [Ni, 0.1200, wo]
+        - [Mo, 0.0250, wo]
+        - [Mn, 0.0200, wo]
+        - [Si, 0.0100, wo]
 
   ss304:
     category: structural
-    display_name: "Aco Inoxidavel AISI 304"
-    citation: "ASME BPVC Sec. II-D; Incropera & DeWitt; dilatacao linear de Santos (2012), p. 66."
+    display_name: "AISI 304 Stainless Steel"
+    citation: "ASME BPVC Sec. II-D; Incropera & DeWitt."
     density_ref: 7900.0
     cp_ref: 500.0
     alpha_linear: 1.7e-5
@@ -251,10 +419,18 @@ materials:
       t_min: 300.0
       t_max: 1500.0
       coeffs: [10.33, 1.54e-2]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Fe, 0.7000, wo]
+        - [Cr, 0.1900, wo]
+        - [Ni, 0.0925, wo]
+        - [Mn, 0.0100, wo]
+        - [Si, 0.0075, wo]
 
   inconel_718:
     category: structural
-    display_name: "Inconel-718 (Grades Espacadoras)"
+    display_name: "Inconel-718 (Spacer Grids)"
     citation: "Special Metals / ASME BPVC Sec. II-D."
     density_ref: 8190.0
     cp_ref: 435.0
@@ -264,11 +440,22 @@ materials:
       t_min: 300.0
       t_max: 1300.0
       coeffs: [6.40, 1.65e-2]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Ni, 0.5250, wo]
+        - [Cr, 0.1900, wo]
+        - [Fe, 0.1850, wo]
+        - [Nb, 0.0510, wo]
+        - [Mo, 0.0300, wo]
+        - [Ti, 0.0090, wo]
+        - [Al, 0.0050, wo]
+        - [Si, 0.0050, wo]
 
   inconel_600:
     category: structural
-    display_name: "Inconel-600 (Tubos Aquecedores PSBT)"
-    citation: "Special Metals Corporation (2008), INCONEL alloy 600 Technical Bulletin SMC-027; OECD/NEA PSBT Vol. I (2012)."
+    display_name: "Inconel-600 (PSBT Heater Tubes)"
+    citation: "Special Metals Corporation (2008), INCONEL alloy 600 Technical Bulletin SMC-027; Rubin et al. (2010), NUPEC PSBT Vol. I."
     density_ref: 8470.0
     cp_ref: 444.0
     alpha_linear: 1.33e-5
@@ -284,11 +471,21 @@ materials:
       t_max: 1273.0
       t_k: [293.0, 373.0, 473.0, 573.0, 700.0, 873.0, 1073.0, 1273.0]
       k_w_mk: [14.9, 15.9, 17.5, 19.2, 20.9, 23.9, 27.5, 30.5]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Ni, 0.7200, wo]
+        - [Cr, 0.1550, wo]
+        - [Fe, 0.0800, wo]
+        - [Mn, 0.0100, wo]
+        - [Si, 0.0050, wo]
+        - [C, 0.0015, wo]
+        - [Cu, 0.0050, wo]
 
   boron_nitride:
     category: insulator
-    display_name: "Nitreto de Boro (Isolante Interno PSBT)"
-    citation: "Incropera & DeWitt; Momentive PolarTherm / OECD/NEA PSBT Vol. I (2012)."
+    display_name: "Boron Nitride (PSBT Internal Insulator)"
+    citation: "Incropera & DeWitt; Rubin et al. (2010), NUPEC PSBT Vol. I."
     density_ref: 2100.0
     cp_ref: 1050.0
     alpha_linear: 3.0e-6
@@ -307,7 +504,7 @@ materials:
 
   alumina:
     category: insulator
-    display_name: "Alumina Al2O3 (Isolante Ceramico)"
+    display_name: "Alumina Al2O3 (Ceramic Insulator)"
     citation: "NIST / Incropera & DeWitt, Fundamentals of Heat and Mass Transfer."
     density_ref: 3900.0
     cp_ref: 880.0
@@ -325,49 +522,10 @@ materials:
       t_k: [300.0, 500.0, 700.0, 900.0, 1200.0]
       k_w_mk: [30.0, 20.0, 14.0, 11.0, 9.0]
 
-  housing_steel:
-    category: structural
-    display_name: "Aco Carbono da Carcaca Experimental (CDTN)"
-    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Sec. 3.1.3.1, p. 66."
-    density_ref: 7850.0
-    cp_ref: 470.0
-    alpha_linear: 1.2e-5
-    thermal_conductivity:
-      law: constant
-      t_min: 273.15
-      t_max: 600.0
-      k: 50.0
-
-  acrylic_pmma:
-    category: structural
-    display_name: "Acrilico PMMA (Janela Optica LDV)"
-    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Sec. 3.1.3.1, p. 66."
-    density_ref: 1180.0
-    cp_ref: 1470.0
-    alpha_linear: 7.0e-5
-    thermal_conductivity:
-      law: constant
-      t_min: 273.15
-      t_max: 360.0
-      k: 0.19
-
-  pvc:
-    category: structural
-    display_name: "PVC (Tubulacao Experimental)"
-    citation: "Santos, A. A. C. (2012), Tese de Doutorado UFMG/CDTN, Sec. 3.1.3.1, p. 66."
-    density_ref: 1380.0
-    cp_ref: 900.0
-    alpha_linear: 6.7e-5
-    thermal_conductivity:
-      law: constant
-      t_min: 273.15
-      t_max: 340.0
-      k: 0.16
-
-  # ==================== GAS DE GAP ====================
+  # ==================== GAP GAS ====================
   helium:
     category: gap_gas
-    display_name: "Helio (Gas de Preenchimento do Gap)"
+    display_name: "Helium (Gap Fill Gas)"
     citation: "MATPRO / NUREG/CR-6150 (k_He = 2.639e-3 * T^0.7085)."
     density_ref: 0.164
     cp_ref: 5193.0
@@ -378,55 +536,75 @@ materials:
       t_max: 2000.0
       t_k: [300.0, 500.0, 700.0, 900.0, 1100.0, 1400.0, 1700.0, 2000.0]
       k_w_mk: [0.1502, 0.2157, 0.2737, 0.3270, 0.3769, 0.4470, 0.5129, 0.5754]
+    neutronics:
+      composition_kind: nuclides
+      nuclides:
+        - [He4, 1.0, ao]
 
-# Presets geometricos e de materiais de varetas combustiveis PWR (SI)
+  # ==================== CONTROL ROD ABSORBERS ====================
+  ag_in_cd:
+    category: absorber
+    display_name: "Ag-In-Cd (80/15/5 wt% PWR RCCA Absorber)"
+    citation: "Godfrey, A. T. (2014), VERA Core Physics Benchmark Progression Problem Specifications, CASL-U-2012-0131-004; Horelik et al. (2016), BEAVRS Rev. 2.0."
+    density_ref: 10170.0
+    cp_ref: 234.0
+    alpha_linear: 1.9e-5
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1100.0
+      coeffs: [48.0, 2.0e-2]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [Ag, 0.80, wo]
+        - [In, 0.15, wo]
+        - [Cd, 0.05, wo]
+
+  b4c:
+    category: absorber
+    display_name: "Boron Carbide (B4C, 70% TD Control Rod Absorber)"
+    citation: "Godfrey, A. T. (2014), VERA Core Physics Benchmark Progression Problem Specifications, CASL-U-2012-0131-004."
+    density_ref: 1760.0
+    cp_ref: 960.0
+    alpha_linear: 5.5e-6
+    thermal_conductivity:
+      law: polynomial
+      t_min: 300.0
+      t_max: 1500.0
+      coeffs: [30.0, -1.5e-2]
+    neutronics:
+      composition_kind: elements
+      elements:
+        - [B, 4.0, ao]
+        - [C, 1.0, ao]
+
+# Fuel rod geometric and material presets (SI)
 fuel_rod_presets:
-  westinghouse_17x17:
-    description: "Vareta padrao Westinghouse 17x17 (VERA/BEAVRS)"
-    r_fuel: 4.095e-3
+  vera_17x17:
+    description: "VERA 17x17 Westinghouse Standard rod (Godfrey 2014, CASL-U-2012-0131-004)"
+    r_fuel: 4.096e-3
     r_clad_inner: 4.180e-3
     r_clad_outer: 4.750e-3
-    h_gap: 10000.0
+    h_gap: 5678.3
     n_fuel_rings: 10
     n_clad_rings: 3
-    fuel_material: uo2_95td
+    fuel_material: uo2_vera
     clad_material: zircaloy_4
 
-  kwu_16x16:
-    description: "Vareta padrao Siemens/KWU 16x16-20 Angra 2 / A2 (Faria & Sadde 2011, INAC 2011, Tabela 1)"
-    r_fuel: 4.555e-3
-    r_clad_inner: 4.650e-3
-    r_clad_outer: 5.375e-3
+  beavrs_17x17:
+    description: "BEAVRS 17x17 Westinghouse OFA rod (Horelik et al. 2016, Rev. 2.0)"
+    r_fuel: 3.9218e-3
+    r_clad_inner: 4.0005e-3
+    r_clad_outer: 4.5720e-3
     h_gap: 10000.0
     n_fuel_rings: 10
     n_clad_rings: 3
-    fuel_material: uo2_inb
+    fuel_material: uo2_beavrs
     clad_material: zircaloy_4
-
-  westinghouse_16x16_std:
-    description: "Vareta Westinghouse 16STD Angra 1 / A1STD (Boone et al. 2004; Faria & Sadde 2011, Tabela 1)"
-    r_fuel: 4.096e-3
-    r_clad_inner: 4.178e-3
-    r_clad_outer: 4.750e-3
-    h_gap: 10000.0
-    n_fuel_rings: 10
-    n_clad_rings: 3
-    fuel_material: uo2_inb
-    clad_material: zircaloy_4
-
-  westinghouse_16x16_ngf:
-    description: "Vareta Westinghouse 16NGF Angra 1 / A1NGF (Boone et al. 2004, D=9.144 mm ZIRLO; Faria & Sadde 2011, Tabela 1)"
-    r_fuel: 3.922e-3
-    r_clad_inner: 4.001e-3
-    r_clad_outer: 4.572e-3
-    h_gap: 10000.0
-    n_fuel_rings: 10
-    n_clad_rings: 3
-    fuel_material: uo2_inb
-    clad_material: zirlo
 
   psbt_heater_uniform:
-    description: "Tubo aquecedor eletrico Inconel-600 uniforme OECD/NEA PSBT (OD=9.50 mm, espessura 0.65 mm)"
+    description: "Uniform Inconel-600 electric heater tube OECD/NRC PSBT (Rubin et al. 2010)"
     rod_type: heater_tube
     r_fuel: 0.0
     r_clad_inner: 4.100e-3

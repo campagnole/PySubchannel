@@ -6,23 +6,23 @@ description: >-
   batch evaluation, and safe FAIL handling.
 ---
 
-# Módulo de Desempenho e Drivers de Otimização com Dakota
+# Performance Module and Dakota Optimization Drivers
 
-Use este procedimento ao implementar ou estender métricas de desempenho (`performance/`) e drivers Dakota (`optimization/`).
+Use this procedure when implementing or extending performance metrics (`performance/`) and Dakota drivers (`optimization/`).
 
-## 1. Separação de Camadas
-1. **KPIs de Engenharia (`src/pysubchannel/performance/`, Anel 2):** funções puras sobre `(SubchannelGeometry, SubchannelState, FuelRodState | None, metrics)` retornando escalares finitos no SI (`min_dnbr`, `max_t_fuel_centerline`, `max_t_clad_outer`, `delta_p_core`, `pumping_power_w`, `f_delta_h`, `f_q`, `converged`).
-2. **Driver Dakota (`src/pysubchannel/optimization/`, Anel 3):** parsing de `params.in`, escrita de `results.out` e orquestração de campanhas paramétricas/otimização/UQ.
+## 1. Separation of Layers
+1. **Engineering KPIs (`src/pysubchannel/performance/`, Ring 2):** pure functions over `(SubchannelGeometry, SubchannelState, FuelRodState | None, metrics)` returning finite scalars in SI (`min_dnbr`, `max_t_fuel_centerline`, `max_t_clad_outer`, `delta_p_core`, `pumping_power_w`, `f_delta_h`, `f_q`, `converged`).
+2. **Dakota Driver (`src/pysubchannel/optimization/`, Ring 3):** parsing of `params.in`, writing of `results.out`, and orchestration of parametric/optimization/UQ campaigns.
 
-## 2. Requisitos de Desempenho para Milhares de Avaliações
-1. **Cache Binário da Tabela Termodinâmica:** carregue `FluidTable2D` via `FluidTable2D.load_npz(...)` ou `build_or_load_iapws_table(...)` (evitando ~2–4 s de reconstrução no CoolProp por avaliação).
-2. **Cache Numba:** assegure que todos os kernels invocados possuem `@njit(cache=True)`.
-3. **Modo Batch / Persistente:** prefira processar múltiplos pontos de projeto no mesmo processo Python reutilizando `FluidTable2D` e aproveitando *warm-start* da `SubchannelSession` quando a topologia não mudar.
+## 2. Performance Requirements for Thousands of Evaluations
+1. **Binary Thermodynamic Table Cache:** load `FluidTable2D` via `FluidTable2D.load_npz(...)` or `build_or_load_iapws_table(...)` (avoiding ~2–4 s of CoolProp reconstruction per evaluation).
+2. **Numba Cache:** ensure all invoked kernels have `@njit(cache=True)`.
+3. **Batch / Persistent Mode:** prefer processing multiple design points in the same Python process reusing `FluidTable2D` and taking advantage of `SubchannelSession` *warm-start* when topology does not change.
 
-## 3. Robustez de Otimização (`FAIL`)
-1. Se uma combinação de variáveis candidatas gerar geometria inválida (`s_g <= 0`, `A_i <= 0`) ou falha de convergência (`res_pressure` / `res_enthalpy` acima da tolerância ou `NaN`), **nunca** encerre com traceback não tratado silencioso: registre o motivo e grave exatamente `FAIL` no arquivo `results.out` conforme a especificação do Dakota.
+## 3. Optimization Robustness (`FAIL`)
+1. If a combination of candidate variables produces invalid geometry (`s_g <= 0`, `A_i <= 0`) or convergence failure (`res_pressure` / `res_enthalpy` above tolerance or `NaN`), **never** exit with a silent unhandled traceback: log the reason and write exactly `FAIL` to `results.out` per the Dakota specification.
 
-## 4. Gates Finais
+## 4. Final Gates
 ```bash
 ruff check src tests
 mypy src/pysubchannel

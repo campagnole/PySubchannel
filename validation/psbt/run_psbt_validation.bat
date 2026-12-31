@@ -2,36 +2,34 @@
 setlocal EnableExtensions
 
 REM ============================================================================
-REM PySubchannel - Executor Local da Validacao OECD/NEA PSBT
-REM Modelo de referencia: Imke & Sanchez (2012) - SUBCHANFLOW vs. PSBT
+REM PySubchannel - Local OECD/NEA PSBT Validation Runner
+REM Reference model: Imke & Sanchez (2012) - SUBCHANFLOW vs. PSBT
 REM ============================================================================
 REM
-REM Modos de uso (Prompt de Comando, PowerShell ou duplo clique):
-REM   run_psbt_validation.bat               -> Executa TODAS as secoes (3.1 a 3.6) + graficos
-REM   run_psbt_validation.bat quick         -> Execucao rapida (~45 s: secoes 3.1, 3.3, 3.4 e 3.6)
-REM   run_psbt_validation.bat 3.1,3.3       -> Executa apenas as secoes informadas
-REM   run_psbt_validation.bat plots-only    -> Regera apenas os graficos (SVG/PNG)
-REM   run_psbt_validation.bat help          -> Exibe esta ajuda
+REM Usage modes (Command Prompt, PowerShell, or double-click):
+REM   run_psbt_validation.bat               -> Runs ALL sections (3.1 to 3.6) + plots
+REM   run_psbt_validation.bat quick         -> Quick run (~45 s: sections 3.1, 3.3, 3.4, and 3.6)
+REM   run_psbt_validation.bat 3.1,3.3       -> Runs only the specified sections
+REM   run_psbt_validation.bat plots-only    -> Regenerates plots only (SVG/PNG)
+REM   run_psbt_validation.bat help          -> Displays this help message
 REM
-REM Opcoes extras podem ser passadas apos o modo, por exemplo:
+REM Extra options can be passed after the mode, for example:
 REM   run_psbt_validation.bat all --beta 0.06 --workers 4 --no-png
 REM   run_psbt_validation.bat all --overwrite-baseline
 REM
-REM Nota de versionamento:
-REM   - A linha de base da versao 0.2.0 esta congelada em results\v0.2.0\.
-REM   - Ao rodar na propria v0.2.0, a saida vai para results\local_run\ para
-REM     proteger a baseline oficial. Em versoes futuras (v0.3.0+), a saida e
-REM     salva automaticamente em results\v<versao>\ e comparada com a v0.2.0.
+REM Versioning note:
+REM   - The reference baseline is frozen in results\v0.4.0\.
+REM   - Results from local runs are compared against results\v0.4.0\summary.json.
 REM ============================================================================
 
 chcp 65001 >nul 2>&1
 
-REM Resolve caminhos relativos a este script (funciona de qualquer pasta)
+REM Resolve paths relative to this script (works from any directory)
 set "PSBT_DIR=%~dp0"
 if "%PSBT_DIR:~-1%"=="\" set "PSBT_DIR=%PSBT_DIR:~0,-1%"
 for %%I in ("%PSBT_DIR%\..\..") do set "REPO_ROOT=%%~fI"
 
-REM 1. Selecionar o interpretador Python (.venv do projeto ou Python do PATH)
+REM 1. Select the Python interpreter (project .venv or Python from PATH)
 set "PYTHON_EXE="
 if exist "%REPO_ROOT%\.venv\Scripts\python.exe" (
     set "PYTHON_EXE=%REPO_ROOT%\.venv\Scripts\python.exe"
@@ -42,15 +40,15 @@ if exist "%REPO_ROOT%\.venv\Scripts\python.exe" (
 )
 
 if not defined PYTHON_EXE (
-    echo [ERRO] Interpretador Python nao encontrado.
-    echo        Crie o ambiente virtual na raiz do repositorio:
-    echo          python -m venv .venv
-    echo          .venv\Scripts\pip install -e ".[dev]"
+    echo [ERROR] Python interpreter not found.
+    echo         Create the virtual environment at the repository root:
+    echo           python -m venv .venv
+    echo           .venv\Scripts\pip install -e ".[dev]"
     set "EXIT_CODE=1"
     goto :finish
 )
 
-REM 2. Interpretar modo de execucao (primeiro argumento)
+REM 2. Parse execution mode (first argument)
 set "HAD_ARGS=1"
 set "MODE=%~1"
 if "%MODE%"=="" (
@@ -62,7 +60,7 @@ if /i "%MODE%"=="help" goto :show_help
 if /i "%MODE%"=="-h" goto :show_help
 if /i "%MODE%"=="--help" goto :show_help
 
-REM Coleta argumentos opcionais adicionais (%2 em diante)
+REM Collect additional optional arguments (%2 onward)
 set "EXTRA_ARGS="
 if not "%~1"=="" shift
 :collect_args
@@ -74,19 +72,19 @@ goto :collect_args
 
 echo.
 echo ============================================================================
-echo  PySubchannel - Campanha de Validacao OECD/NEA PSBT
-echo  Repositorio : %REPO_ROOT%
-echo  Python      : %PYTHON_EXE%
-echo  Modo        : %MODE%
+echo  PySubchannel - OECD/NEA PSBT Validation Campaign
+echo  Repository : %REPO_ROOT%
+echo  Python     : %PYTHON_EXE%
+echo  Mode       : %MODE%
 echo ============================================================================
 echo.
 
-REM 3. Executar modo escolhido
+REM 3. Execute selected mode
 if /i "%MODE%"=="plots-only" (
-    echo [ETAPA] Regenerando graficos comparativos a partir dos resultados salvos...
+    echo [STEP] Regenerating comparison plots from saved results...
     set "TARGET_RESULTS=%PSBT_DIR%\results\local_run\validation_results.json"
     if not exist "%PSBT_DIR%\results\local_run\validation_results.json" (
-        set "TARGET_RESULTS=%PSBT_DIR%\results\v0.2.0\validation_results.json"
+        set "TARGET_RESULTS=%PSBT_DIR%\results\v0.4.0\validation_results.json"
     )
     "%PYTHON_EXE%" -u "%PSBT_DIR%\scripts\plot_validation.py" ^
         --results "%TARGET_RESULTS%" ^
@@ -96,51 +94,51 @@ if /i "%MODE%"=="plots-only" (
     goto :finish
 )
 
-echo [ETAPA 1/2] Executando simulacoes PSBT (secoes: %MODE%)...
-echo             Tabela IAPWS-IF97 carregada diretamente de data\iapws_psbt_full.npz
-echo             (execucao offline sem exigir CoolProp instalado).
+echo [STEP 1/2] Running PSBT simulations (sections: %MODE%)...
+echo            IAPWS-IF97 table loaded directly from data\iapws_psbt_full.npz
+echo            (offline execution without requiring CoolProp installed).
 echo.
 "%PYTHON_EXE%" -u "%PSBT_DIR%\scripts\run_validation.py" ^
     --sections "%MODE%" ^
     --dataset "%PSBT_DIR%\data\psbt_reference_dataset.json" ^
     --fluid-table "%PSBT_DIR%\data\iapws_psbt_full.npz" ^
-    --compare-baseline "%PSBT_DIR%\results\v0.2.0\summary.json" ^
+    --compare-baseline "%PSBT_DIR%\results\v0.4.0\summary.json" ^
     %EXTRA_ARGS%
 set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.
 if "%EXIT_CODE%"=="0" (
-    echo [CONCLUIDO] Validacao e graficos gerados com sucesso!
-    echo             Baseline oficial v0.2.0 : %PSBT_DIR%\results\v0.2.0\
-    echo             Resultados desta rodada : %PSBT_DIR%\results\
+    echo [DONE] Validation and plots generated successfully!
+    echo        Reference baseline       : %PSBT_DIR%\results\v0.4.0\
+    echo        Results from this run    : %PSBT_DIR%\results\
 ) else (
-    echo [ERRO] A validacao terminou com codigo de erro %EXIT_CODE%.
+    echo [ERROR] Validation terminated with exit code %EXIT_CODE%.
 )
 goto :finish
 
 :show_help
 echo.
-echo Uso: run_psbt_validation.bat [MODO] [OPCOES EXTRAS]
+echo Usage: run_psbt_validation.bat [MODE] [EXTRA OPTIONS]
 echo.
-echo Modos disponiveis:
-echo   all         Executa todas as secoes (3.1 a 3.6) + graficos + comparativo (~6-10 min)
-echo   quick       Executa subconjunto rapido (3.1, 3.3, 3.4 e 3.6) (~45 s)
-echo   3.1,3.3     Lista personalizada de secoes separadas por virgula (3.1..3.6)
-echo   plots-only  Regera apenas os graficos SVG/PNG sem reexecutar simulacoes
-echo   help        Mostra esta mensagem
+echo Available modes:
+echo   all         Runs all sections (3.1 to 3.6) + plots + comparison (~6-10 min)
+echo   quick       Runs quick subset (3.1, 3.3, 3.4, and 3.6) (~45 s)
+echo   3.1,3.3     Custom comma-separated list of sections (3.1..3.6)
+echo   plots-only  Regenerates SVG/PNG plots only without rerunning simulations
+echo   help        Shows this message
 echo.
-echo Opcoes extras uteis:
-echo   --beta 0.06             Coeficiente de mistura turbulenta (padrao: 0.06)
-echo   --workers 4             Processos paralelos na Secao 3.5 DNB (0 = auto)
-echo   --output-dir PASTA      Salva saidas em uma pasta especifica
-echo   --skip-plots            Nao gera graficos ao final
-echo   --no-png                Gera apenas SVGs (sem converter para PNG)
-echo   --rebuild-fluid-table   Regera tabela IAPWS-IF97 via CoolProp
+echo Useful extra options:
+echo   --beta 0.06             Turbulent mixing coefficient (default: 0.06)
+echo   --workers 4             Parallel processes in Section 3.5 DNB (0 = auto)
+echo   --output-dir FOLDER     Saves outputs to a specific folder
+echo   --skip-plots            Skips plot generation at the end
+echo   --no-png                Generates SVGs only (without converting to PNG)
+echo   --rebuild-fluid-table   Rebuilds IAPWS-IF97 table via CoolProp
 echo.
 set "EXIT_CODE=0"
 
 :finish
-REM Pausa apenas se aberto sem argumentos via duplo clique no Windows Explorer
+REM Pause only when launched without arguments via double-click in Windows Explorer
 if "%HAD_ARGS%"=="0" (
     echo %cmdcmdline% | find /i "%~f0" >nul 2>&1
     if not errorlevel 1 (

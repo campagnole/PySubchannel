@@ -25,7 +25,7 @@ from pysubchannel.session import SubchannelSession
 
 
 def test_transient_yaml_parsing_banana_and_roundtrip(tmp_path: Path) -> None:
-    # 1. Round-trip válido com unidades (pcm, $, min, yr)
+    # 1. Valid round-trip with units (pcm, $, min, yr)
     yaml_ok = """
 case:
   name: test_tr_ok
@@ -80,12 +80,12 @@ transient:
     assert sim2.transient.kinetics.enabled is True
     assert sim2.transient.decay_heat.enabled is True
 
-    # 2. Exclusividade mútua: kinetics.enabled vs power_factor
+    # 2. Mutual exclusivity: kinetics.enabled vs power_factor
     bad_kin = yaml_ok.replace("  decay_heat:", "  power_factor: [[0.0, 1.0], [1.0, 0.5]]\n  decay_heat:")
-    with pytest.raises(InputValidationError, match="Exclusividade mútua"):
+    with pytest.raises(InputValidationError, match="Mutual exclusivity"):
         SimulationInput.from_yaml(bad_kin)
 
-    # 3. Exclusividade mútua: decay_heat (sem PKE) vs power_3d_file
+    # 3. Mutual exclusivity: decay_heat (without PKE) vs power_3d_file
     bad_dh = """
 geometry: {type: bundle, n_rods: 2, pitch: 12.6 mm, rod_diameter: 9.5 mm, height: 1.0 m, n_z: 4}
 operating: {pressure_out: 15.5 MPa, mass_flux: 2500.0, t_inlet: 295 C, q_rod_avg: 15 kW/m}
@@ -99,7 +99,7 @@ transient:
     with pytest.raises(InputValidationError, match="power_3d_file"):
         SimulationInput.from_yaml(bad_dh)
 
-    # 4. spider_position sem core/spider
+    # 4. spider_position without core/spider
     bad_sp = """
 geometry: {type: bundle, n_rods: 2, pitch: 12.6 mm, rod_diameter: 9.5 mm, height: 1.0 m, n_z: 4}
 operating: {pressure_out: 15.5 MPa, mass_flux: 2500.0, t_inlet: 295 C, q_rod_avg: 15 kW/m}
@@ -112,7 +112,7 @@ transient:
     with pytest.raises(InputValidationError, match="spider"):
         SimulationInput.from_yaml(bad_sp)
 
-    # 5. heater_tube com n_insulator_rings > 0 sem insulator_material
+    # 5. heater_tube with n_insulator_rings > 0 without insulator_material
     bad_ht = """
 geometry: {type: bundle, n_rods: 2, pitch: 12.6 mm, rod_diameter: 9.5 mm, height: 1.0 m, n_z: 4}
 operating: {pressure_out: 15.5 MPa, mass_flux: 2500.0, t_inlet: 295 C, q_rod_avg: 15 kW/m}
@@ -152,10 +152,10 @@ def test_schedules_and_power_field_3d(tmp_path: Path) -> None:
     # mismatch shape
     bad_npz = tmp_path / "bad_p3d.npz"
     np.savez(bad_npz, times=np.array([0.0, 1.0, 2.0]), power=p_arr)
-    with pytest.raises(ValueError, match="instantes"):
+    with pytest.raises(ValueError, match="time steps"):
         PowerField3DSchedule(bad_npz)
 
-    # .h5 fatiado (skip se h5py ausente)
+    # Chunked .h5 (skip if h5py is unavailable)
     h5py = pytest.importorskip("h5py")
     h5_p = tmp_path / "p3d.h5"
     with h5py.File(h5_p, "w") as hf:
@@ -227,7 +227,7 @@ outputs:
     assert cli_main(["db", "kinetics"]) == 0
     assert cli_main(["db", "kinetics", "ans73_11g"]) == 0
 
-    # Rollback em não-convergência termina imediatamente (sem loop infinito)
+    # Rollback on non-convergence terminates immediately (no infinite loop)
     geom = build_pwr_square_bundle(n_rods=2, pitch=12.6e-3, rod_diameter=9.5e-3, height=1.0, n_z=4)
     fluid = build_analytic_pwr_table()
     cfg = SolverConfig(
@@ -259,7 +259,7 @@ outputs:
         q_rod_base=q_rod,
     )
     assert rb_res.converged_all is False
-    assert len(rb_res.records) == 2  # t=0 e apenas 1 tentativa falha
+    assert len(rb_res.records) == 2  # t=0 and only 1 failed attempt
 
 
 def _http_json(url: str, *, method: str = "GET", body: dict | None = None) -> tuple[int, dict]:
@@ -282,7 +282,7 @@ def _read_sse_final_event(url: str, timeout: float = 60.0) -> dict:
             ev = json.loads(line.removeprefix("data:").strip())
             if ev.get("type") in ("done", "error", "cancelled"):
                 return ev
-    raise AssertionError("Stream SSE encerrou sem evento final.")
+    raise AssertionError("SSE stream ended without a final event.")
 
 
 def test_gui_transient_endpoints_and_roundtrip(tmp_path: Path) -> None:
@@ -374,7 +374,7 @@ outputs:
         fl_cl = np.asarray(frame_last["fuel"]["t_fuel_centerline_K"], dtype=np.float64)
         assert float(np.max(np.abs(fl_cl - f0_cl))) > 1.0
 
-        # Transiente não convergido (ex.: PKE extremo) reporta erro ou converged=False com failure_reason
+        # Unconverged transient (e.g., extreme PKE) reports error or converged=False with failure_reason
         bad_yaml = good_yaml.replace(
             "  power_factor:\n    - [0.0, 1.0]\n    - [1.0, 1.1]",
             "  dt_min: 0.5\n  kinetics:\n    enabled: true\n    preset: pwr_uo2_boc\n"
@@ -390,9 +390,9 @@ outputs:
             assert res_bad["transient"]["summary"]["failure_reason"]
         else:
             assert bad_ev["type"] == "error"
-            assert "cinética pontual" in bad_ev["error"]
+            assert "point kinetics" in bad_ev["error"]
 
-        # Recarrega o resultado salvo em tr_http_test_RES e valida playback + exportação CSV/.pvd
+        # Reload saved result in tr_http_test_RES and validate playback + CSV/.pvd export
         st, loaded = _http_json(
             f"{base}/api/results/load",
             method="POST",
@@ -422,7 +422,7 @@ outputs:
             assert any(n.endswith(".pvd") for n in names)
             assert any(n.endswith(".vtu") for n in names)
 
-        # Proteção contra path traversal em /api/download-artifact
+        # Path traversal guard on /api/download-artifact
         st_bad, _ = _http_json(f"{base}/api/download-artifact?path=..%2Fsecret.csv")
         assert st_bad in (400, 403, 404)
     finally:

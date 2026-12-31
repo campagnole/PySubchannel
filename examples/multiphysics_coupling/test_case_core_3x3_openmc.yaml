@@ -1,0 +1,184 @@
+# ==============================================================================
+# PySubchannel — Example: Single-File OpenMC Coupled 3x3 Zooming Mini-Core
+# ==============================================================================
+# Prepare OpenMC files:   pysubchannel-openmc examples/multiphysics_coupling/test_case_core_3x3_openmc.yaml
+# Run surrogate coupled:  pysubchannel-openmc examples/multiphysics_coupling/test_case_core_3x3_openmc.yaml --run --backend surrogate
+# Standalone TH only:     pysubchannel run examples/multiphysics_coupling/test_case_core_3x3_openmc.yaml
+
+case:
+  is_example: true
+  name: test_case_core_3x3_openmc
+  description: "Single-file 3x3 PWR zooming mini-core coupled with OpenMC (baffle, radial reflector, RCCA)"
+  schema_version: 1
+
+geometry:
+  type: core
+  name: test_case_core_3x3_openmc
+  core_mask:
+    - "XXX"
+    - "XXX"
+    - "XXX"
+  assembly_pitch: 215.0 mm
+  n_z: 12
+  symmetry: full
+  default_fidelity: lumped_1ch
+  zoom_assemblies:
+    - [1, 1]
+  boundary_mode: shared
+  include_baffle_wall_friction: true
+  assembly:
+    preset: vera_17x17
+    n_z: 12
+    boundary_condition: symmetry
+  bypass:
+    enabled: true
+    area_fraction: 0.06
+    dh: 20 mm
+    flow_fraction: 0.05
+    gamma_heating_fraction: 0.01
+  nozzles:
+    lower:
+      k_base: 1.8
+    upper:
+      k_base: 1.4
+      spider:
+        k_seated: 2.0
+        blockage_seated: 0.25
+        decay_fraction: 0.20
+        spatial_mode: guide_tube_channels
+        default_insertion: 0.0
+        insertions:
+          "1,1": 0.0
+
+spacer_grids:
+  preset: vera_17x17
+  loss_model: rehme
+  vane_pattern: checkerboard_swirl
+  decay_superposition: max
+
+operating:
+  pressure_out: 15.513 MPa
+  t_inlet: 565.0 K
+  total_power: 160 MW
+  total_mass_flow: 810 kg/s
+  is_full_core_power: true
+  is_full_core_flow: true
+  radial_profile: cosine
+  radial_peaking_factor: 1.25
+  axial_profile: sine
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_vera
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 5678.3 W/(m^2*K)
+  n_fuel_rings: 6
+  n_clad_rings: 2
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  inlet_bc_mode: uniform_pressure
+  linear_solver: auto
+  max_outer_iter: 100
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  vtk: true
+  vtk_binary: true
+  print_summary: true
+
+neutronics:
+  cross_sections: null
+  batches: 100
+  inactive: 25
+  particles: 20000
+  axial_mesh: match_th
+  temperature_method: interpolation
+  temperature_range: [500.0, 2200.0]
+  temperature_tolerance: 1000.0
+  entropy_mesh_enabled: true
+  boundary_conditions:
+    x_min: vacuum
+    x_max: vacuum
+    y_min: vacuum
+    y_max: vacuum
+    z_min: vacuum
+    z_max: vacuum
+  materials:
+    fuel:
+      enrichment_wt: 3.1
+      assembly_enrichment_map:
+        - [2.1, 2.6, 2.1]
+        - [2.6, 3.1, 2.6]
+        - [2.1, 2.6, 2.1]
+    coolant:
+      boron_ppm: 1000.0
+      s_alpha_beta: c_H_in_H2O
+    gap: helium
+    spacer_grid_default: zircaloy_4
+    spacer_grid_end: inconel_718
+    nozzle: ss304
+    core_plate: ss304
+  core:
+    coupling_granularity: match_th
+    baffle_thickness: 2.22 cm
+    baffle_material: ss304
+    radial_reflector_thickness: 20 cm
+  control_rods:
+    enabled: true
+    sync_with_spider: true
+    absorber_material: ag_in_cd
+    absorber_radius: 4.33 mm
+    default_insertion: 0.0
+  axial_structures:
+    bottom_reflector: 20 cm
+    top_reflector: 20 cm
+    include_spacer_grids: true
+  tallies:
+    power_score: heating-local
+    fuel_flux_2g: true
+    energy_cutoff_ev: 0.625 eV
+  depletion:
+    enabled: false
+    chain_file: null
+    timesteps: []
+    timestep_units: MWd/kg
+    integrator: predictor
+    th_coupling: per_step
+    burnup_k_degradation: true
+
+coupling:
+  mode: openmc
+  relaxation:
+    scheme: aitken
+    omega: 0.5
+    omega_min: 0.1
+    omega_max: 1.0
+  openmc:
+    backend: auto
+    run_immediately: false
+    run_mode: coupled
+    docker_image: openmc/openmc:latest
+    doppler_formula: arnold_dannels
+    convergence_mode: hierarchical
+    max_iterations: 15
+    tol_power: 5.0e-3
+    tol_t_fuel_k: 1.0
+    tol_rho_kg_m3: 1.0
+    tol_keff_pcm: 25.0
+    tol_rms_t_cool_k: 0.2
+    use_mc_sigma: true
+    plateau_enabled: true
+    plateau_window: 3
+    bypass_fraction: 0.0
+    keep_statepoints: false

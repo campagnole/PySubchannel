@@ -1,0 +1,85 @@
+# ==============================================================================
+# PySubchannel — Primary Benchmark: BEAVRS 17x17 Westinghouse OFA (Assembly)
+# Reference: Horelik, N., Herman, B., Forget, B., & Smith, K. (2016),
+#            MIT BEAVRS Benchmark, Version 2.0.
+# ==============================================================================
+#   • 289 positions (17 x 17) = 264 UO2 OFA rods (OD = 9.144 mm) + 24 guide
+#     tubes (OD = 12.0396 mm) + 1 central instrumentation tube at [8, 8].
+#   • Pin pitch P = 12.5984 mm (0.496 in), P_assy = 215.0364 mm (8.466 in),
+#     wall_distance = 6.7310 mm.
+#   • Active length H = 3.6576 m (144.0 in), 7 active grids (1 bottom Inconel-718
+#     of 33.5788 mm + 6 Zircaloy-4 MV of 57.15 mm; Grid 8 in upper plenum).
+#   • Cycle 1 average HFP conditions: 17.6736 MW, 89.045 kg/s, 15.513 MPa, 566.48 K.
+
+case:
+  is_example: true
+  name: beavrs_17x17
+  description: "BEAVRS 17x17 Westinghouse OFA — Average HFP assembly (Horelik et al. 2016, Rev. 2.0)"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 17
+  pitch: 12.5984 mm
+  rod_diameter: 9.144 mm
+  guide_tube_diameter: 12.0396 mm
+  wall_distance: 6.7310 mm
+  height: 3.6576 m
+  n_z: 24
+  boundary_condition: symmetry
+  guide_tube_arrangement: beavrs_17x17
+
+spacer_grids:
+  preset: beavrs_17x17
+  loss_model: direct
+  vane_pattern: checkerboard_swirl
+  decay_superposition: max
+
+operating:
+  pressure_out: 15.513 MPa
+  total_mass_flow: 89.045 kg/s
+  t_inlet: 566.48 K
+  total_power: 17.6736 MW
+  axial_profile: sine
+  radial_profile: cosine
+  radial_peaking_factor: 1.30
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_beavrs
+  clad_material: zircaloy_4
+  r_fuel: 3.9218 mm
+  r_clad_inner: 4.0005 mm
+  r_clad_outer: 4.5720 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  chf_model: epri
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  vtk: true
+  print_summary: true

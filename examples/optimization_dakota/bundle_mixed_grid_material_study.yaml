@@ -1,0 +1,94 @@
+# pysubchannel-example: true
+# Embedded Universal Dakota Study — PWR 3x3 Bundle with Stepped + Linked Dict + DB Preset Variables
+case:
+  name: bundle_mixed_grid_material_study
+  description: "3x3 PWR bundle optimizing stepped mass flux, linked spacer grid design, and cladding material."
+  is_example: true
+
+geometry:
+  type: bundle
+  n_rods: 3
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 3.66 m
+  n_z: 12
+  boundary_condition: symmetry
+
+spacer_grids:
+  preset: uniform_mv
+  loss_model: direct
+  vane_pattern: checkerboard_swirl
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3200.0
+  t_inlet: 296 C
+  q_rod_avg: 22 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.35
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
+  h_gap: 10000.0
+  n_fuel_rings: 6
+  n_clad_rings: 2
+
+dakota:
+  name: bundle_mixed_grid_mat_opt
+  pareto_selection: utopia
+  variables:
+    - name: mass_flux
+      type: stepped
+      target: operating.mass_flux
+      lower: 2600.0
+      upper: 3800.0
+      step: 400.0
+    - name: spacer_grid_type
+      type: dict
+      options:
+        standard_nmv:
+          spacer_grids.items.*.grid_type: nmv
+          spacer_grids.items.*.k_loss: 0.70
+          spacer_grids.items.*.delta_beta_mv: 0.0
+          spacer_grids.items.*.vane_angle_deg: 0.0
+        high_swirl_mv:
+          spacer_grids.items.*.grid_type: mv
+          spacer_grids.items.*.k_loss: 1.05
+          spacer_grids.items.*.delta_beta_mv: 0.025
+          spacer_grids.items.*.vane_angle_deg: 30.0
+    - name: clad_material
+      type: dict
+      db_source: materials.clad
+      values: [zircaloy_4, zirlo, fecral]
+  responses:
+    - name: min_dnbr
+      metric: min_dnbr
+      kind: objective
+      sense: maximize
+      weight: 1.0
+    - name: delta_p_core_pa
+      metric: delta_p_core_pa
+      kind: objective
+      sense: minimize
+      weight: 1.0
+    - name: dnbr_per_kpa
+      kind: response
+      expression: "min_dnbr / max(delta_p_core_pa * 1e-3, 1e-6)"
+  algorithm:
+    method: nsga2
+    dakota_method: moga
+    samples: 18
+    population_size: 8
+    seed: 42
+  execution:
+    engine: native
+    n_workers: 1
+    warm_start: true
+    artifact_policy: minimal
+    resume: false

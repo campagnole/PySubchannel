@@ -5,7 +5,7 @@ converts SVG figures to high-DPI PNG using any available local renderer
 (Microsoft Edge, Chrome/Chromium, rsvg-convert, or Inkscape).
 
 Usage:
-    python validation/psbt/scripts/plot_validation.py --results validation/psbt/results/v0.2.0/validation_results.json
+    python validation/psbt/scripts/plot_validation.py --results validation/psbt/results/v0.4.0/validation_results.json
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 PSBT_ROOT = SCRIPT_DIR.parent
 DEFAULT_DATASET = PSBT_ROOT / "data" / "psbt_reference_dataset.json"
-DEFAULT_RESULTS = PSBT_ROOT / "results" / "v0.2.5" / "validation_results.json"
+DEFAULT_RESULTS = PSBT_ROOT / "results" / "v0.4.0" / "validation_results.json"
 
 FONT = "'Segoe UI', Arial, Helvetica, sans-serif"
 
@@ -39,7 +39,7 @@ C_DARK = "#0F172A"
 
 
 def pt_fmt(v: float, dec: int = 2) -> str:
-    return f"{v:.{dec}f}".replace(".", ",")
+    return f"{v:.{dec}f}"
 
 
 class SVGCanvas:
@@ -154,7 +154,7 @@ def draw_axes(
         if x0 + 0.5 < xp < x0 + pw - 0.5:
             svg.line(xp, y0, xp, y0 + ph, stroke=C_GRID, stroke_width="0.9")
         svg.line(xp, y0 + ph, xp, y0 + ph + 4.5, stroke="#475569", stroke_width="1.0")
-        lbl = f"{xt:.{x_dec}f}".replace(".", ",") if x_dec > 0 else f"{int(round(xt))}"
+        lbl = f"{xt:.{x_dec}f}" if x_dec > 0 else f"{int(round(xt))}"
         svg.text(xp, y0 + ph + 17.5, lbl, text_anchor="middle", font_size=f"{tick_size}", fill="#334155")
 
     for yt in yticks:
@@ -162,7 +162,7 @@ def draw_axes(
         if y0 + 0.5 < yp < y0 + ph - 0.5:
             svg.line(x0, yp, x0 + pw, yp, stroke=C_GRID, stroke_width="0.9")
         svg.line(x0 - 4.5, yp, x0, yp, stroke="#475569", stroke_width="1.0")
-        lbl = f"{yt:.{y_dec}f}".replace(".", ",") if y_dec > 0 else f"{int(round(yt))}"
+        lbl = f"{yt:.{y_dec}f}" if y_dec > 0 else f"{int(round(yt))}"
         svg.text(x0 - 8.5, yp + 4.0, lbl, text_anchor="end", font_size=f"{tick_size}", fill="#334155")
 
     if title:
@@ -297,7 +297,7 @@ def save_figure(
             print(f"  Saved {stem}.svg + .png", flush=True)
             return
 
-    print(f"  Saved {stem}.svg (PNG render indisponível)", flush=True)
+    print(f"  Saved {stem}.svg (PNG render unavailable)", flush=True)
 
 
 def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str, str] | None) -> None:
@@ -309,8 +309,8 @@ def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg = SVGCanvas(1320, 1020)
     draw_header(
         svg,
-        f"Seção 3.1 — Fração de Vazio em Subcanais Individuais (PSBT Séries S1–S4 | PySubchannel v{ver})",
-        f"Reprodução das Figs. 1–4 de Imke & Sanchez (2012): PySubchannel ({py_lbl} e HEM) vs. SUBCHANFLOW (Chexal-Lellouche + Bowring)",
+        f"Section 3.1 — Single-Subchannel Void Fraction (PSBT Series S1–S4 | PySubchannel v{ver})",
+        f"Reproduction of Figs. 1–4 of Imke & Sanchez (2012): PySubchannel ({py_lbl} and HEM) vs. SUBCHANFLOW (Chexal-Lellouche + Bowring)",
     )
     ly, lx = 74, 195
     svg.circle(lx, ly, 5.0, fill=C_PY, stroke="#FFFFFF", stroke_width="1.0")
@@ -323,13 +323,13 @@ def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg.text(lx + 11, ly + 4, "PySubchannel (HEM)", font_size="12", font_weight="500", fill="#475569")
     lx += 175
     svg.rect(lx - 8, ly - 5, 22, 10, fill=C_BAND, stroke="#94A3B8", stroke_width="0.9", stroke_dasharray="3,2")
-    svg.text(lx + 20, ly + 4, "Faixa de incerteza ±0,05", font_size="12", font_weight="500", fill="#475569")
+    svg.text(lx + 20, ly + 4, "±0.05 uncertainty band", font_size="12", font_weight="500", fill="#475569")
 
     panels = [
-        ("S1", "S1 — Subcanal Central Típico (N = 43)", 0, 0),
-        ("S2", "S2 — Subcanal Central com Tubo Guia (N = 43)", 0, 1),
-        ("S3", "S3 — Subcanal Lateral (N = 18; 2 pontos > 0,8)", 1, 0),
-        ("S4", "S4 — Subcanal de Canto (N = 20)", 1, 1),
+        ("S1", "S1 — Typical Central Subchannel (N = 43)", 0, 0),
+        ("S2", "S2 — Central Subchannel with Guide Tube (N = 43)", 0, 1),
+        ("S3", "S3 — Side Subchannel (N = 18; 2 points > 0.8)", 1, 0),
+        ("S4", "S4 — Corner Subchannel (N = 20)", 1, 1),
     ]
     pw, ph = 530, 365
     xs, ys = [95, 725], [125, 575]
@@ -339,8 +339,8 @@ def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         x0, y0 = xs[col], ys[row]
         sx, sy, cid = draw_axes(
             svg, x0, y0, pw, ph, 0.0, 0.85, 0.0, 0.85, ticks, ticks,
-            xlabel="Fração de Vazio Experimental — PSBT [-]" if row == 1 else "",
-            ylabel="Fração de Vazio Calculada [-]" if col == 0 else "",
+            xlabel="Experimental Void Fraction — PSBT [-]" if row == 1 else "",
+            ylabel="Calculated Void Fraction [-]" if col == 0 else "",
             title=title, x_dec=1, y_dec=1,
         )
         svg.add(f'<g clip-path="url(#{cid})">')
@@ -367,9 +367,9 @@ def make_fig1(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         draw_stats_box(
             svg, x0 + pw - 246, y0 + ph - 72, 236,
             [
-                (f"PySub ({py_short}): viés {sd['mean_err']:+.3f} | RMSE {sd['rmse_nm1']:.3f} ({sd['within_005_pct']:.0f}%)".replace(".", ","), C_PY, True),
-                (f"SUBCHANFLOW: viés {ss['mean_err']:+.3f} | RMSE {ss['rmse_nm1']:.3f} ({ss['within_005_pct']:.0f}%)".replace(".", ","), C_SCF, True),
-                (f"PySub (HEM): RMSE {sh['rmse_nm1']:.3f} | ±0,05: {sh['within_005_pct']:.0f}%".replace(".", ","), "#64748B", False),
+                (f"PySub ({py_short}): bias {sd['mean_err']:+.3f} | RMSE {sd['rmse_nm1']:.3f} ({sd['within_005_pct']:.0f}%)", C_PY, True),
+                (f"SUBCHANFLOW: bias {ss['mean_err']:+.3f} | RMSE {ss['rmse_nm1']:.3f} ({ss['within_005_pct']:.0f}%)", C_SCF, True),
+                (f"PySub (HEM): RMSE {sh['rmse_nm1']:.3f} | ±0.05: {sh['within_005_pct']:.0f}%", "#64748B", False),
             ],
             font_size=10.0,
         )
@@ -380,17 +380,17 @@ def make_fig2(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg = SVGCanvas(1380, 620)
     draw_header(
         svg,
-        f"Seção 3.2 — Validação de Mistura Monofásica e Calibração de β (Conjunto A1 | PySubchannel v{ver})",
-        "Reprodução da Fig. 5 e Tabela 4 de Imke & Sanchez (2012): 59 testes × 36 subcanais (2.124 termopares na saída, z = 4,115 m)",
+        f"Section 3.2 — Single-Phase Mixing Validation and β Calibration (Bundle A1 | PySubchannel v{ver})",
+        "Reproduction of Fig. 5 and Table 4 of Imke & Sanchez (2012): 59 tests × 36 subchannels (2,124 exit thermocouples, z = 4.115 m)",
     )
     sec = res["sec_32_mixing_a1"]
     x0, y0, pw, ph = 90, 118, 540, 425
     ticks = [160.0, 200.0, 240.0, 280.0, 320.0, 360.0]
     sx, sy, cid = draw_axes(
         svg, x0, y0, pw, ph, 160.0, 360.0, 160.0, 360.0, ticks, ticks,
-        xlabel="Temperatura Experimental na Saída — PSBT [°C]",
-        ylabel="Temperatura Calculada [°C]",
-        title="(a) Temperatura de Saída (2.124 pontos, β = 0,06)",
+        xlabel="Experimental Exit Temperature — PSBT [°C]",
+        ylabel="Calculated Temperature [°C]",
+        title="(a) Exit Temperature (2,124 points, β = 0.06)",
         x_dec=0, y_dec=0,
     )
     svg.add(f'<g clip-path="url(#{cid})">')
@@ -414,11 +414,11 @@ def make_fig2(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
 
     svg.rect(x0 + 12, y0 + 12, 232, 74, rx="5", ry="5", fill="#FFFFFF", fill_opacity="0.94", stroke="#CBD5E1", stroke_width="1.0")
     svg.circle(x0 + 26, y0 + 28, 4.2, fill=C_PY)
-    svg.text(x0 + 37, y0 + 32, "PySubchannel (β = 0,06)", font_size="11.2", font_weight="700", fill=C_PY)
+    svg.text(x0 + 37, y0 + 32, "PySubchannel (β = 0.06)", font_size="11.2", font_weight="700", fill=C_PY)
     svg.circle(x0 + 26, y0 + 48, 4.2, fill=C_SCF)
-    svg.text(x0 + 37, y0 + 52, "SUBCHANFLOW (β = 0,06)", font_size="11.2", font_weight="700", fill=C_SCF)
+    svg.text(x0 + 37, y0 + 52, "SUBCHANFLOW (β = 0.06)", font_size="11.2", font_weight="700", fill=C_SCF)
     svg.rect(x0 + 20, y0 + 63, 14, 9, fill=C_BAND, stroke="#64748B", stroke_width="0.9", stroke_dasharray="3,2")
-    svg.text(x0 + 37, y0 + 71, "Envoltória ±10 °C (Fig. 5)", font_size="10.8", font_weight="500", fill="#475569")
+    svg.text(x0 + 37, y0 + 71, "±10 °C envelope (Fig. 5)", font_size="10.8", font_weight="500", fill="#475569")
 
     b06 = [s for s in sec["sweep"] if s["label"] == "beta_0.06"][0]
     b05 = [s for s in sec["sweep"] if s["label"] == "beta_0.05"][0]
@@ -426,9 +426,9 @@ def make_fig2(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     draw_stats_box(
         svg, x0 + pw - 266, y0 + ph - 72, 256,
         [
-            (f"PySub ({b06['n_conv_tests']}/59): viés {b06['mean_err_c']:+.2f} °C | RMSE {b06['rmse_c']:.2f} °C".replace(".", ","), C_PY, True),
-            (f"  Desvio σ = {b06['std_c']:.2f} °C | ±10 °C: {b06['within_10c_pct']:.1f}%".replace(".", ","), C_PY, False),
-            (f"SCF (Fig. 5): viés {scf_s['mean_err_c']:+.2f} °C | RMSE {scf_s['rmse_c']:.2f} °C ({scf_s['within_10c_pct']:.1f}%)".replace(".", ","), C_SCF, True),
+            (f"PySub ({b06['n_conv_tests']}/59): bias {b06['mean_err_c']:+.2f} °C | RMSE {b06['rmse_c']:.2f} °C", C_PY, True),
+            (f"  Std dev σ = {b06['std_c']:.2f} °C | ±10 °C: {b06['within_10c_pct']:.1f}%", C_PY, False),
+            (f"SCF (Fig. 5): bias {scf_s['mean_err_c']:+.2f} °C | RMSE {scf_s['rmse_c']:.2f} °C ({scf_s['within_10c_pct']:.1f}%)", C_SCF, True),
         ],
         font_size=10.2,
     )
@@ -437,9 +437,9 @@ def make_fig2(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     sx1, sy1, cid1 = draw_axes(
         svg, x1, y1, pw1, ph1, 0.0, 0.11, 0.0, 15.0,
         [0.0, 0.02, 0.04, 0.06, 0.08, 0.10], [0.0, 3.0, 6.0, 9.0, 12.0, 15.0],
-        xlabel="Coeficiente de Mistura Turbulenta β [-]",
-        ylabel="Erro Quadrático Médio (RMSE) de Temperatura [°C]",
-        title="(b) Calibração de β e Efeito das Grades MV (PySubchannel vs. SCF)",
+        xlabel="Turbulent Mixing Coefficient β [-]",
+        ylabel="Temperature Root-Mean-Square Error (RMSE) [°C]",
+        title="(b) β Calibration and MV Grid Effect (PySubchannel vs. SCF)",
         x_dec=2, y_dec=0,
     )
     svg.add(f'<g clip-path="url(#{cid1})">')
@@ -461,23 +461,23 @@ def make_fig2(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     if mv02:
         v_mv = mv02[0]["rmse_c"]
         svg.line(sx1(0.020), sy1(v_mv) - 7, sx1(0.036), sy1(9.35), stroke=C_GREEN, stroke_width="1.0", stroke_dasharray="2,2")
-        svg.text(sx1(0.037), sy1(9.55), f"Grades MV nativas: β=0,02 → {pt_fmt(v_mv, 2)} °C", font_size="10.2", font_weight="700", fill=C_GREEN)
+        svg.text(sx1(0.037), sy1(9.55), f"Native MV grids: β=0.02 → {pt_fmt(v_mv, 2)} °C", font_size="10.2", font_weight="700", fill=C_GREEN)
     svg.line(sx1(0.050), sy1(b05["rmse_c"]) - 7, sx1(0.054), sy1(6.85), stroke=C_PY, stroke_width="1.0")
-    svg.text(sx1(0.055), sy1(7.05), f"Ótimo β = 0,05 ({pt_fmt(b05['rmse_c'], 2)} °C)", text_anchor="middle", font_size="10.4", font_weight="700", fill=C_PY)
+    svg.text(sx1(0.055), sy1(7.05), f"Optimal β = 0.05 ({pt_fmt(b05['rmse_c'], 2)} °C)", text_anchor="middle", font_size="10.4", font_weight="700", fill=C_PY)
     svg.line(sx1(0.060), sy1(b06["rmse_c"]) + 7, sx1(0.060), sy1(2.75), stroke=C_PY, stroke_width="1.0")
-    svg.text(sx1(0.060), sy1(2.25), f"β = 0,06 ({pt_fmt(b06['rmse_c'], 2)} °C)", text_anchor="middle", font_size="10.4", font_weight="700", fill=C_PY)
+    svg.text(sx1(0.060), sy1(2.25), f"β = 0.06 ({pt_fmt(b06['rmse_c'], 2)} °C)", text_anchor="middle", font_size="10.4", font_weight="700", fill=C_PY)
     svg.text(sx1(0.107), sy1(scf_s["rmse_c"]) - 6, f"SUBCHANFLOW Fig. 5 ({pt_fmt(scf_s['rmse_c'], 2)} °C)", text_anchor="end", font_size="10.0", font_weight="600", fill=C_SCF)
-    svg.text(sx1(0.107), sy1(3.9) - 5, "SUBCHANFLOW Tabela 4 (σ = 3,9 °C)", text_anchor="end", font_size="9.7", font_weight="500", fill="#9A3412")
+    svg.text(sx1(0.107), sy1(3.9) - 5, "SUBCHANFLOW Table 4 (σ = 3.9 °C)", text_anchor="end", font_size="9.7", font_weight="500", fill="#9A3412")
 
     svg.rect(x1 + pw1 - 262, y1 + 12, 250, 96, rx="5", ry="5", fill="#FFFFFF", fill_opacity="0.95", stroke="#CBD5E1", stroke_width="1.0")
     svg.line(x1 + pw1 - 250, y1 + 30, x1 + pw1 - 226, y1 + 30, stroke=C_PY, stroke_width="2.5")
     svg.circle(x1 + pw1 - 238, y1 + 30, 4.2, fill=C_PY)
-    svg.text(x1 + pw1 - 218, y1 + 34, "PySubchannel (β constante)", font_size="10.8", font_weight="600", fill=C_DARK)
+    svg.text(x1 + pw1 - 218, y1 + 34, "PySubchannel (constant β)", font_size="10.8", font_weight="600", fill=C_DARK)
     svg.triangle(x1 + pw1 - 238, y1 + 52, 5.2, fill=C_GREEN, stroke="#FFFFFF", stroke_width="0.9")
-    svg.text(x1 + pw1 - 218, y1 + 56, "PySubchannel (MV swirl nativo)", font_size="10.8", font_weight="600", fill=C_GREEN)
+    svg.text(x1 + pw1 - 218, y1 + 56, "PySubchannel (native MV swirl)", font_size="10.8", font_weight="600", fill=C_GREEN)
     svg.line(x1 + pw1 - 250, y1 + 74, x1 + pw1 - 226, y1 + 74, stroke=C_SCF, stroke_width="1.8", stroke_dasharray="6,3")
-    svg.text(x1 + pw1 - 218, y1 + 78, "SUBCHANFLOW (β = 0,06)", font_size="10.8", font_weight="600", fill=C_SCF)
-    svg.text(x1 + pw1 - 250, y1 + 98, "Conservação: Δm/m < 10⁻¹⁵ | ΔE/E < 10⁻¹²", font_size="9.6", font_weight="500", fill="#475569")
+    svg.text(x1 + pw1 - 218, y1 + 78, "SUBCHANFLOW (β = 0.06)", font_size="10.8", font_weight="600", fill=C_SCF)
+    svg.text(x1 + pw1 - 250, y1 + 98, "Conservation: Δm/m < 10⁻¹⁵ | ΔE/E < 10⁻¹²", font_size="9.6", font_weight="500", fill="#475569")
 
     save_figure(svg, out_dir, "fig2_mixing_a1_calibration", renderer)
 
@@ -492,8 +492,8 @@ def make_fig3(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg = SVGCanvas(1440, 560)
     draw_header(
         svg,
-        f"Seção 3.3 — Fração de Vazio Estacionária em Feixe 5×5 (Conjunto B5, N = 73 | PySubchannel v{ver})",
-        "Reprodução das Figs. 6–8 de Imke & Sanchez (2012): Média dos 4 subcanais centrais nas cotas Inferior, Média e Superior",
+        f"Section 3.3 — Steady-State Void Fraction in 5×5 Bundle (Bundle B5, N = 73 | PySubchannel v{ver})",
+        "Reproduction of Figs. 6–8 of Imke & Sanchez (2012): Average of 4 central subchannels at Lower, Middle, and Upper elevations",
     )
     ly, lx = 74, 330
     svg.circle(lx, ly, 5.0, fill=C_PY, stroke="#FFFFFF", stroke_width="1.0")
@@ -503,14 +503,14 @@ def make_fig3(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg.text(lx + 11, ly + 4, "SUBCHANFLOW (Chexal-Lellouche + Beus)", font_size="12", font_weight="600", fill=C_DARK)
     lx += 305
     svg.rect(lx - 8, ly - 5, 22, 10, fill=C_BAND, stroke="#94A3B8", stroke_width="0.9", stroke_dasharray="3,2")
-    svg.text(lx + 20, ly + 4, "Faixa ±0,05", font_size="12", font_weight="500", fill="#475569")
+    svg.text(lx + 20, ly + 4, "±0.05 band", font_size="12", font_weight="500", fill="#475569")
 
     sec = res["sec_33_bundle_void"]
     cases, stats = sec["b5_cases"], sec["b5_stats"]
     panels = [
-        ("lower", "Cota Inferior (z = 2,216 m) — Fig. 6", 82),
-        ("middle", "Cota Média (z = 2,669 m) — Fig. 7", 542),
-        ("upper", "Cota Superior (z = 3,177 m) — Fig. 8", 1002),
+        ("lower", "Lower Elevation (z = 2.216 m) — Fig. 6", 82),
+        ("middle", "Middle Elevation (z = 2.669 m) — Fig. 7", 542),
+        ("upper", "Upper Elevation (z = 3.177 m) — Fig. 8", 1002),
     ]
     pw, ph, y0 = 390, 365, 122
     ticks = [0.0, 0.2, 0.4, 0.6, 0.8]
@@ -518,8 +518,8 @@ def make_fig3(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     for lvl, title, x0 in panels:
         sx, sy, cid = draw_axes(
             svg, x0, y0, pw, ph, 0.0, 0.85, 0.0, 0.85, ticks, ticks,
-            xlabel="Fração de Vazio Experimental — PSBT [-]",
-            ylabel="Fração de Vazio Calculada [-]" if lvl == "lower" else "",
+            xlabel="Experimental Void Fraction — PSBT [-]",
+            ylabel="Calculated Void Fraction [-]" if lvl == "lower" else "",
             title=title, x_dec=1, y_dec=1, title_size=13.5,
         )
         svg.add(f'<g clip-path="url(#{cid})">')
@@ -541,8 +541,8 @@ def make_fig3(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         draw_stats_box(
             svg, x0 + pw - 224, y0 + ph - 58, 215,
             [
-                (f"PySub: viés {st['py_mean']:+.3f} | RMSE {st['py_rmse']:.3f} ({st['py_within_005_pct']:.0f}%)".replace(".", ","), C_PY, True),
-                (f"SCF:   viés {st['scf_mean']:+.3f} | RMSE {st['scf_rmse']:.3f} ({st['scf_within_005_pct']:.0f}%)".replace(".", ","), C_SCF, True),
+                (f"PySub: bias {st['py_mean']:+.3f} | RMSE {st['py_rmse']:.3f} ({st['py_within_005_pct']:.0f}%)", C_PY, True),
+                (f"SCF:   bias {st['scf_mean']:+.3f} | RMSE {st['scf_rmse']:.3f} ({st['scf_within_005_pct']:.0f}%)", C_SCF, True),
             ],
             font_size=9.9,
         )
@@ -555,17 +555,17 @@ def make_fig4(
     svg = SVGCanvas(1380, 1040)
     has_tr4 = any("py_trans" in res["sec_34_transient_b7"].get(k, {}) for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI"))
     subtitle_txt = (
-        "Reprodução das Figs. 13–16 de Imke & Sanchez (2012): PSBT Experimental vs. SUBCHANFLOW (Trans.) vs. PySubchannel (Transiente Implícito & QS)"
+        "Reproduction of Figs. 13–16 of Imke & Sanchez (2012): Experimental PSBT vs. SUBCHANFLOW (Trans.) vs. PySubchannel (Implicit Transient & QS)"
         if has_tr4
-        else "Reprodução das Figs. 13–16 de Imke & Sanchez (2012): PSBT Experimental vs. SUBCHANFLOW (Transiente) vs. PySubchannel (Avaliação Quase-Estacionária*)"
+        else "Reproduction of Figs. 13–16 of Imke & Sanchez (2012): Experimental PSBT vs. SUBCHANFLOW (Transient) vs. PySubchannel (Quasi-Steady Evaluation*)"
     )
     draw_header(
         svg,
-        f"Seção 3.4 — Transientes de Fração de Vazio no Feixe B7 (Série 7T | PySubchannel v{ver})",
+        f"Section 3.4 — Void Fraction Transients in Bundle B7 (Series 7T | PySubchannel v{ver})",
         subtitle_txt,
     )
     ly, lx = 74, 80 if has_tr4 else 135
-    for name, col in [("Cota Superior (3,177 m)", C_PY), ("Cota Média (2,669 m)", C_GREEN), ("Cota Inferior (2,216 m)", C_WARN)]:
+    for name, col in [("Upper Elevation (3.177 m)", C_PY), ("Middle Elevation (2.669 m)", C_GREEN), ("Lower Elevation (2.216 m)", C_WARN)]:
         svg.rect(lx, ly - 5, 16, 10, rx="2", fill=col)
         svg.text(lx + 22, ly + 4, name, font_size="11.5", font_weight="700", fill=col)
         lx += 190 if has_tr4 else 195
@@ -577,7 +577,7 @@ def make_fig4(
     svg.text(
         lx + 30,
         ly + 4,
-        "PySubchannel (Trans.)" if has_tr4 else "PySubchannel (Quase-Estac.)",
+        "PySubchannel (Trans.)" if has_tr4 else "PySubchannel (Quasi-Steady)",
         font_size="11.5",
         font_weight="600",
         fill=C_DARK,
@@ -593,10 +593,10 @@ def make_fig4(
     svg.text(lx + 30, ly + 4, "SUBCHANFLOW (Trans.)", font_size="11.5", font_weight="600", fill=C_DARK)
 
     panels = [
-        ("7T_PI", "7T-PI — Aumento de Potência (Fig. 13, janela 30–44 s)", 0, 0, 30, 44, [30, 32, 34, 36, 38, 40, 42, 44], 0.55, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5], "tl"),
-        ("7T_FR", "7T-FR — Redução de Vazão (Fig. 14, janela 156–168 s)", 0, 1, 156, 168, [156, 158, 160, 162, 164, 166, 168], 0.70, [0.0, 0.2, 0.4, 0.6], "tr"),
-        ("7T_DP", "7T-DP — Despressurização (Fig. 15, janela 0–165 s)", 1, 0, 0, 165, [0, 30, 60, 90, 120, 150], 0.70, [0.0, 0.2, 0.4, 0.6], "tl"),
-        ("7T_TI", "7T-TI — Aumento de Temperatura na Entrada (Fig. 16, janela 45–155 s)", 1, 1, 45, 155, [50, 70, 90, 110, 130, 150], 0.60, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6], "tl"),
+        ("7T_PI", "7T-PI — Power Increase (Fig. 13, window 30–44 s)", 0, 0, 30, 44, [30, 32, 34, 36, 38, 40, 42, 44], 0.55, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5], "tl"),
+        ("7T_FR", "7T-FR — Flow Reduction (Fig. 14, window 156–168 s)", 0, 1, 156, 168, [156, 158, 160, 162, 164, 166, 168], 0.70, [0.0, 0.2, 0.4, 0.6], "tr"),
+        ("7T_DP", "7T-DP — Depressurization (Fig. 15, window 0–165 s)", 1, 0, 0, 165, [0, 30, 60, 90, 120, 150], 0.70, [0.0, 0.2, 0.4, 0.6], "tl"),
+        ("7T_TI", "7T-TI — Inlet Temperature Increase (Fig. 16, window 45–155 s)", 1, 1, 45, 155, [50, 70, 90, 110, 130, 150], 0.60, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6], "tl"),
     ]
     pw, ph = 560, 360
     xs, ys = [90, 740], [125, 575]
@@ -607,8 +607,8 @@ def make_fig4(
         sx, sy, cid = draw_axes(
             svg, x0, y0, pw, ph, float(xmin), float(xmax), 0.0, ymax,
             [float(v) for v in xticks], yticks,
-            xlabel="Tempo [s]",
-            ylabel="Fração de Vazio (4 Subcanais Centrais) [-]" if col == 0 else "",
+            xlabel="Time [s]",
+            ylabel="Void Fraction (4 Central Subchannels) [-]" if col == 0 else "",
             title=title, x_dec=0, y_dec=1, title_size=13.5,
         )
         svg_tr = ds["transient_b7_svg"][key]
@@ -641,23 +641,23 @@ def make_fig4(
         st = py_tr["stats"]
         bx = x0 + 12 if box_pos == "tl" else (x0 + pw - 278)
         stats_lines = [
-            ("RMSE (Inf / Méd / Sup):", C_DARK, True),
-            (f"PySub (QS): {st['lower']['py_rmse']:.3f} / {st['middle']['py_rmse']:.3f} / {st['upper']['py_rmse']:.3f}".replace(".", ","), C_PY, False if "py_trans" in py_tr else True),
+            ("RMSE (Low / Mid / Up):", C_DARK, True),
+            (f"PySub (QS): {st['lower']['py_rmse']:.3f} / {st['middle']['py_rmse']:.3f} / {st['upper']['py_rmse']:.3f}", C_PY, False if "py_trans" in py_tr else True),
         ]
         if "py_trans_rmse" in st["lower"]:
             stats_lines.append(
-                (f"PySub (Trans): {st['lower']['py_trans_rmse']:.3f} / {st['middle']['py_trans_rmse']:.3f} / {st['upper']['py_trans_rmse']:.3f}".replace(".", ","), "#0F766E", True)
+                (f"PySub (Trans): {st['lower']['py_trans_rmse']:.3f} / {st['middle']['py_trans_rmse']:.3f} / {st['upper']['py_trans_rmse']:.3f}", "#0F766E", True)
             )
         stats_lines.append(
-            (f"SCF (Trans): {st['lower']['scf_rmse']:.3f} / {st['middle']['scf_rmse']:.3f} / {st['upper']['scf_rmse']:.3f}".replace(".", ","), C_SCF, True)
+            (f"SCF (Trans): {st['lower']['scf_rmse']:.3f} / {st['middle']['scf_rmse']:.3f} / {st['upper']['scf_rmse']:.3f}", C_SCF, True)
         )
         draw_stats_box(svg, bx, y0 + 10, 266, stats_lines, font_size=10.0)
 
     has_tr4 = any("py_trans" in res["sec_34_transient_b7"].get(k, {}) for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI"))
     note_txt = (
-        "Curvas sólidas: PySubchannel Transiente Implícito (dt > 0, Inconel-600 + BN). Pontilhadas finas: QS. Tracejadas longas: SUBCHANFLOW."
+        "Solid curves: PySubchannel Implicit Transient (dt > 0, Inconel-600 + BN). Fine dotted: QS. Long dashed: SUBCHANFLOW."
         if has_tr4
-        else "*Nota: Quando o solver transiente (dt > 0) ainda não está ativo, curvas sólidas representam sequência quase-estacionária nas condições de contorno instantâneas."
+        else "*Note: When the transient solver (dt > 0) is not active, solid curves represent a quasi-steady sequence at the instantaneous boundary conditions."
     )
     svg.text(
         svg.w * 0.5, svg.h - 14,
@@ -673,29 +673,29 @@ def make_fig5(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg = SVGCanvas(1440, 990)
     draw_header(
         svg,
-        f"Seção 3.5 — Fluxo Crítico de Calor / Potência Crítica Estacionária (A0–A13, N = 422 | PySubchannel v{ver})",
-        f"Reprodução das Figs. 17–22 de Imke & Sanchez (2012): PySubchannel ({chf_lbl}) vs. SUBCHANFLOW (EPRI)",
+        f"Section 3.5 — Critical Heat Flux / Steady-State Critical Power (A0–A13, N = 422 | PySubchannel v{ver})",
+        f"Reproduction of Figs. 17–22 of Imke & Sanchez (2012): PySubchannel ({chf_lbl}) vs. SUBCHANFLOW (EPRI)",
     )
     ly, lx = 74, 155
     svg.circle(lx, ly, 4.8, fill=C_PY, stroke="#FFFFFF", stroke_width="0.9")
-    svg.text(lx + 11, ly + 4, f"PySubchannel {chf_lbl} (P ≥ 6,9 MPa)", font_size="11.8", font_weight="600", fill=C_DARK)
+    svg.text(lx + 11, ly + 4, f"PySubchannel {chf_lbl} (P ≥ 6.9 MPa)", font_size="11.8", font_weight="600", fill=C_DARK)
     lx += 265
     svg.square(lx, ly, 4.4, fill=C_WARN, stroke="#FFFFFF", stroke_width="0.9")
-    svg.text(lx + 11, ly + 4, f"PySubchannel {chf_lbl} (P < 6,9 MPa)", font_size="11.8", font_weight="600", fill=C_WARN)
+    svg.text(lx + 11, ly + 4, f"PySubchannel {chf_lbl} (P < 6.9 MPa)", font_size="11.8", font_weight="600", fill=C_WARN)
     lx += 265
     svg.diamond(lx, ly, 5.2, fill="none", stroke=C_SCF, stroke_width="1.85")
     svg.text(lx + 11, ly + 4, "SUBCHANFLOW (EPRI)", font_size="11.8", font_weight="600", fill=C_DARK)
     lx += 185
     svg.rect(lx - 6, ly - 5, 22, 10, fill=C_BAND, stroke="#94A3B8", stroke_width="0.9", stroke_dasharray="3,2")
-    svg.text(lx + 22, ly + 4, "Faixa ±10%", font_size="11.8", font_weight="500", fill="#475569")
+    svg.text(lx + 22, ly + 4, "±10% band", font_size="11.8", font_weight="500", fill="#475569")
 
     configs = [
-        ("A0", "A0 — 5×5, 5 MV, Uniforme (Fig. 17, N=70)", 0, 0, 7.0, [0, 1, 2, 3, 4, 5, 6, 7]),
-        ("A2", "A2 — 5×5, 7 MV, Uniforme (Fig. 18, N=76)", 0, 1, 8.0, [0, 2, 4, 6, 8]),
-        ("A3", "A3 — 6×6, 7 MV, Uniforme (Fig. 19, N=47)", 0, 2, 9.0, [0, 2, 4, 6, 8]),
-        ("A4", "A4 — 5×5, 7 MV, Cosseno (Fig. 20, N=76)", 1, 0, 6.0, [0, 1, 2, 3, 4, 5, 6]),
-        ("A8", "A8 — 5×5 Tubo Guia, Cosseno (Fig. 21, N=93)", 1, 1, 6.0, [0, 1, 2, 3, 4, 5, 6]),
-        ("A13", "A13 — 5×5, Cosseno Alta P (Fig. 22, N=60)", 1, 2, 6.0, [0, 1, 2, 3, 4, 5, 6]),
+        ("A0", "A0 — 5×5, 5 MV, Uniform (Fig. 17, N=70)", 0, 0, 7.0, [0, 1, 2, 3, 4, 5, 6, 7]),
+        ("A2", "A2 — 5×5, 7 MV, Uniform (Fig. 18, N=76)", 0, 1, 8.0, [0, 2, 4, 6, 8]),
+        ("A3", "A3 — 6×6, 7 MV, Uniform (Fig. 19, N=47)", 0, 2, 9.0, [0, 2, 4, 6, 8]),
+        ("A4", "A4 — 5×5, 7 MV, Cosine (Fig. 20, N=76)", 1, 0, 6.0, [0, 1, 2, 3, 4, 5, 6]),
+        ("A8", "A8 — 5×5 Guide Tube, Cosine (Fig. 21, N=93)", 1, 1, 6.0, [0, 1, 2, 3, 4, 5, 6]),
+        ("A13", "A13 — 5×5, Cosine High P (Fig. 22, N=60)", 1, 2, 6.0, [0, 1, 2, 3, 4, 5, 6]),
     ]
     pw, ph = 395, 355
     xs, ys = [82, 540, 998], [125, 565]
@@ -705,8 +705,8 @@ def make_fig5(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         sx, sy, cid = draw_axes(
             svg, x0, y0, pw, ph, 0.0, vmax, 0.0, vmax,
             [float(t) for t in ticks], [float(t) for t in ticks],
-            xlabel="Potência Crítica Experimental — PSBT [MW]" if row == 1 else "",
-            ylabel="Potência Crítica Calculada [MW]" if col == 0 else "",
+            xlabel="Experimental Critical Power — PSBT [MW]" if row == 1 else "",
+            ylabel="Calculated Critical Power [MW]" if col == 0 else "",
             title=title, x_dec=0, y_dec=0, title_size=13.2,
         )
         svg.add(f'<g clip-path="url(#{cid})">')
@@ -734,14 +734,14 @@ def make_fig5(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
 
         st = sec["stats"]
         lines = [
-            (f"PySub (todos): viés {st['py_rel_bias_pct']:+.1f}% | RMSE {st['py_rel_rmse_pct']:.1f}% (±10%: {st['py_within_10pct']:.0f}%)".replace(".", ","), C_PY, True),
+            (f"PySub (all): bias {st['py_rel_bias_pct']:+.1f}% | RMSE {st['py_rel_rmse_pct']:.1f}% (±10%: {st['py_within_10pct']:.0f}%)", C_PY, True),
         ]
         if st["py_w3range_n"] < st["n"]:
             lines.append(
-                (f"  P≥6,9 MPa (N={st['py_w3range_n']}): RMSE {st['py_w3range_rel_rmse_pct']:.1f}% (±10%: {st['py_w3range_within_10pct']:.0f}%)".replace(".", ","), "#1E40AF", False)
+                (f"  P≥6.9 MPa (N={st['py_w3range_n']}): RMSE {st['py_w3range_rel_rmse_pct']:.1f}% (±10%: {st['py_w3range_within_10pct']:.0f}%)", "#1E40AF", False)
             )
         lines.append(
-            (f"SCF (EPRI): viés {st['scf_rel_bias_pct']:+.1f}% | RMSE {st['scf_rel_rmse_pct']:.1f}% (±10%: {st['scf_within_10pct']:.0f}%)".replace(".", ","), C_SCF, True)
+            (f"SCF (EPRI): bias {st['scf_rel_bias_pct']:+.1f}% | RMSE {st['scf_rel_rmse_pct']:.1f}% (±10%: {st['scf_within_10pct']:.0f}%)", C_SCF, True)
         )
         bh = len(lines) * 14.8 + 11.0
         draw_stats_box(svg, x0 + pw - 266, y0 + ph - bh - 7, 258, lines, font_size=9.5)
@@ -752,8 +752,8 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     svg = SVGCanvas(1420, 640)
     draw_header(
         svg,
-        f"Seção 3.6 & Síntese Global — DNB Transiente (Tabela 10), Queda de Pressão e Resumo (PySubchannel v{ver})",
-        "Comparação direta entre PSBT Experimental, SUBCHANFLOW (Imke & Sanchez, 2012) e PySubchannel",
+        f"Section 3.6 & Global Summary — Transient DNB (Table 10), Pressure Drop, and Metrics (PySubchannel v{ver})",
+        "Direct comparison between Experimental PSBT, SUBCHANFLOW (Imke & Sanchez, 2012), and PySubchannel",
     )
     x0, y0, pw, ph = 80, 120, 640, 425
     tr_dnb = res["sec_36_transient_dnb"]
@@ -771,16 +771,16 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         if yt > 0:
             svg.line(x0, yp, x0 + pw, yp, stroke=C_GRID, stroke_width="0.9")
         svg.line(x0 - 4.5, yp, x0, yp, stroke="#475569", stroke_width="1.0")
-        svg.text(x0 - 8.5, yp + 4, f"{yt:.1f}".replace(".", ","), text_anchor="end", font_size="11", fill="#334155")
-    svg.text(x0 + pw * 0.5, y0 - 11, "(a) DNB Transiente — Séries 11T (A4) e 12T (A8) (Tabela 10)", text_anchor="middle", font_size="14", font_weight="700", fill=C_DARK)
+        svg.text(x0 - 8.5, yp + 4, f"{yt:.1f}", text_anchor="end", font_size="11", fill="#334155")
+    svg.text(x0 + pw * 0.5, y0 - 11, "(a) Transient DNB — Series 11T (A4) and 12T (A8) (Table 10)", text_anchor="middle", font_size="14", font_weight="700", fill=C_DARK)
     cx_l, cy_l = x0 - 44, y0 + ph * 0.5
     svg.add(
         f'<text x="{cx_l:.1f}" y="{cy_l:.1f}" transform="rotate(-90 {cx_l:.1f} {cy_l:.1f})" '
-        f'text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">Potência Crítica no DNB [MW]</text>'
+        f'text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">Critical Power at DNB [MW]</text>'
     )
     svg.line(x0 + pw * 0.5, y0, x0 + pw * 0.5, y0 + ph, stroke="#CBD5E1", stroke_width="1.2", stroke_dasharray="4,3")
-    svg.text(x0 + pw * 0.25, y0 + 18, "Conjunto A4 (Série 11T — Típico)", text_anchor="middle", font_size="11", font_weight="700", fill="#475569")
-    svg.text(x0 + pw * 0.75, y0 + 18, "Conjunto A8 (Série 12T — Tubo Guia)", text_anchor="middle", font_size="11", font_weight="700", fill="#475569")
+    svg.text(x0 + pw * 0.25, y0 + 18, "Bundle A4 (Series 11T — Typical)", text_anchor="middle", font_size="11", font_weight="700", fill="#475569")
+    svg.text(x0 + pw * 0.75, y0 + 18, "Bundle A8 (Series 12T — Guide Tube)", text_anchor="middle", font_size="11", font_weight="700", fill="#475569")
 
     has_tr6 = bool(tr_dnb and "py_trans_power_mw" in tr_dnb[0])
     bw = 13.0 if has_tr6 else 18.0
@@ -802,8 +802,8 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         svg.text(xc, y0 + ph + 17, r["case"].replace("_", "-"), text_anchor="middle", font_size="10.8", font_weight="600", fill=C_DARK)
         p_ref = r["py_trans_power_mw"] if has_tr6 else r["py_qs_power_mw"]
         dpct = 100.0 * (p_ref - r["exp_power_mw"]) / r["exp_power_mw"]
-        svg.text(xc, y0 + ph + 32, f"{dpct:+.1f}%".replace(".", ","), text_anchor="middle", font_size="9.5", font_weight="600", fill="#0F766E" if has_tr6 else C_PY)
-    svg.text(x0 + pw * 0.5, y0 + ph + 50, "Caso Transiente (rótulo no topo = tempo de DNB [s]; abaixo = desvio relativo de potência PySub vs. Exp)", text_anchor="middle", font_size="10.2", fill="#475569")
+        svg.text(xc, y0 + ph + 32, f"{dpct:+.1f}%", text_anchor="middle", font_size="9.5", font_weight="600", fill="#0F766E" if has_tr6 else C_PY)
+    svg.text(x0 + pw * 0.5, y0 + ph + 50, "Transient Case (top label = DNB time [s]; bottom = relative power deviation PySub vs. Exp)", text_anchor="middle", font_size="10.2", fill="#475569")
 
     lx0, ly0 = x0 + 14, y0 + 28
     leg_items = [("PSBT Exp.", "#334155"), ("SCF (Trans.)", C_SCF), (f"PySub v{ver} (QS)", C_PY)]
@@ -817,13 +817,13 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     # Panel (b) top: Ex I-4 Delta-P
     x1, y1, pw1, ph1_top = 805, 118, 565, 126
     svg.rect(x1, y1, pw1, ph1_top, fill="#FFFFFF", stroke="#94A3B8", stroke_width="1.1")
-    svg.text(x1 + pw1 * 0.5, y1 - 11, "(b) Queda de Pressão — Exercício I-4 (7T-PI, t = 0 s)", text_anchor="middle", font_size="13.5", font_weight="700", fill=C_DARK)
+    svg.text(x1 + pw1 * 0.5, y1 - 11, "(b) Pressure Drop — Exercise I-4 (7T-PI, t = 0 s)", text_anchor="middle", font_size="13.5", font_weight="700", fill=C_DARK)
     dp_py = res.get("sec_34_transient_b7", {}).get("dp_7t_initial_kgcm2", 1.65)
     dp_err = 100.0 * (dp_py - 1.60) / 1.60
     dp_items = [
-        ("Referência OECD/PSBT", 1.60, "#334155", "Ref."),
-        (f"PySubchannel v{ver} (MSH)", dp_py, C_PY, f"{dp_err:+.1f}%".replace(".", ",")),
-        ("SUBCHANFLOW (Armand)", 2.02, C_SCF, "+26,3%"),
+        ("OECD/PSBT Reference", 1.60, "#334155", "Ref."),
+        (f"PySubchannel v{ver} (MSH)", dp_py, C_PY, f"{dp_err:+.1f}%"),
+        ("SUBCHANFLOW (Armand)", 2.02, C_SCF, "+26.3%"),
     ]
 
     def sx_dp(v: float) -> float:
@@ -832,34 +832,34 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
     for vt in (0.0, 0.5, 1.0, 1.5, 2.0):
         xp = sx_dp(vt)
         svg.line(xp, y1 + 10, xp, y1 + ph1_top - 22, stroke=C_GRID, stroke_width="0.9")
-        svg.text(xp, y1 + ph1_top - 7, f"{vt:.1f}".replace(".", ","), text_anchor="middle", font_size="10.2", fill="#475569")
-    svg.text(x1 + 198 + (pw1 - 245) * 0.5, y1 + ph1_top + 15, "Queda de Pressão Total ΔP [kg/cm²]", text_anchor="middle", font_size="10.4", font_weight="600", fill="#334155")
+        svg.text(xp, y1 + ph1_top - 7, f"{vt:.1f}", text_anchor="middle", font_size="10.2", fill="#475569")
+    svg.text(x1 + 198 + (pw1 - 245) * 0.5, y1 + ph1_top + 15, "Total Pressure Drop ΔP [kg/cm²]", text_anchor="middle", font_size="10.4", font_weight="600", fill="#334155")
     for idx, (lbl, val, col, tag) in enumerate(dp_items):
         by = y1 + 18 + idx * 29
         svg.text(x1 + 190, by + 13, lbl, text_anchor="end", font_size="10.6", font_weight="600", fill=col)
         svg.rect(sx_dp(0.0), by, sx_dp(val) - sx_dp(0.0), 18, rx="3", fill=col, fill_opacity="0.90")
-        svg.text(sx_dp(val) + 6, by + 13, f"{val:.2f} ({tag})".replace(".", ","), font_size="10.4", font_weight="700", fill=col)
+        svg.text(sx_dp(val) + 6, by + 13, f"{val:.2f} ({tag})", font_size="10.4", font_weight="700", fill=col)
 
     # Panel (c): Global RMSE summary for available sections
     y2, ph2 = 312, 233
     svg.rect(x1, y2, pw1, ph2, fill="#FFFFFF", stroke="#94A3B8", stroke_width="1.1")
-    svg.text(x1 + pw1 * 0.5, y2 - 11, "(c) Painel Comparativo Global de Métricas (RMSE)", text_anchor="middle", font_size="13.5", font_weight="700", fill=C_DARK)
+    svg.text(x1 + pw1 * 0.5, y2 - 11, "(c) Global Metrics Comparison Panel (RMSE)", text_anchor="middle", font_size="13.5", font_weight="700", fill=C_DARK)
 
     rows_cmp: list[tuple[str, float, float, float, str, str]] = []
     if "sec_31_single_channels" in res:
         s31 = res["sec_31_single_channels"]
         vp = float(np.mean([s31[k]["stats_py_df"]["rmse_nm1"] for k in ("S1", "S2", "S3", "S4")]))
         vs = float(np.mean([s31[k]["stats_scf"]["rmse_nm1"] for k in ("S1", "S2", "S3", "S4")]))
-        rows_cmp.append(("3.1 Subcanais S1–S4 (α)", vp, vs, 0.12, f"{vp:.3f}", f"{vs:.3f}"))
+        rows_cmp.append(("3.1 Subchannels S1–S4 (α)", vp, vs, 0.12, f"{vp:.3f}", f"{vs:.3f}"))
     if "sec_32_mixing_a1" in res:
         vp = [s for s in res["sec_32_mixing_a1"]["sweep"] if s["label"] == "beta_0.06"][0]["rmse_c"]
         vs = res["sec_32_mixing_a1"]["scf_stats"]["rmse_c"]
-        rows_cmp.append(("3.2 Mistura A1 (T [°C])", vp, vs, 8.0, f"{vp:.2f} °C", f"{vs:.2f} °C"))
+        rows_cmp.append(("3.2 Mixing A1 (T [°C])", vp, vs, 8.0, f"{vp:.2f} °C", f"{vs:.2f} °C"))
     if "sec_33_bundle_void" in res:
         bs = res["sec_33_bundle_void"]["b5_stats"]
         vp = float(np.mean([bs[lvl]["py_rmse"] for lvl in ("lower", "middle", "upper")]))
         vs = float(np.mean([bs[lvl]["scf_rmse"] for lvl in ("lower", "middle", "upper")]))
-        rows_cmp.append(("3.3 Feixe B5 (α)", vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
+        rows_cmp.append(("3.3 Bundle B5 (α)", vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
     if "sec_34_transient_b7" in res:
         s34 = res["sec_34_transient_b7"]
         if "py_trans_rmse" in s34["7T_PI"]["stats"]["lower"]:
@@ -867,7 +867,7 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
             lbl34 = "3.4 Trans. 7T (Trans.) (α)"
         else:
             vp = float(np.mean([s34[k]["stats"][lvl]["py_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
-            lbl34 = "3.4 Transiente 7T (α)"
+            lbl34 = "3.4 Transient 7T (α)"
         vs = float(np.mean([s34[k]["stats"][lvl]["scf_rmse"] for k in ("7T_PI", "7T_FR", "7T_DP", "7T_TI") for lvl in ("lower", "middle", "upper")]))
         rows_cmp.append((lbl34, vp, vs, 0.10, f"{vp:.3f}", f"{vs:.3f}"))
     if "sec_35_steady_dnb" in res:
@@ -884,14 +884,14 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         vs = 100.0 * float(np.sqrt(np.mean(np.square(es_all))))
         if chf_key == "epri":
             vp = 100.0 * float(np.sqrt(np.mean(np.square(ep_all))))
-            rows_cmp.append(("3.5 DNB Estac. Todos (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
+            rows_cmp.append(("3.5 Steady DNB All (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
         else:
             vp = 100.0 * float(np.sqrt(np.mean(np.square(ep_hi))))
-            rows_cmp.append(("3.5 DNB Estac. P≥6,9 (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
+            rows_cmp.append(("3.5 Steady DNB P≥6.9 (%)", vp, vs, 22.0, f"{vp:.1f}%", f"{vs:.1f}%"))
     q_key = "py_trans_power_mw" if has_tr6 else "py_qs_power_mw"
     tr_py_q = 100.0 * float(np.sqrt(np.mean([((r[q_key] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
     tr_scf_q = 100.0 * float(np.sqrt(np.mean([((r["scf_power_mw"] - r["exp_power_mw"]) / r["exp_power_mw"]) ** 2 for r in tr_dnb])))
-    lbl36 = "3.6 DNB Trans. (Tr.) (%)" if has_tr6 else "3.6 DNB Trans. Q_crit (%)"
+    lbl36 = "3.6 Trans. DNB (Tr.) (%)" if has_tr6 else "3.6 Trans. DNB Q_crit (%)"
     rows_cmp.append((lbl36, tr_py_q, tr_scf_q, 10.0, f"{tr_py_q:.2f}%", f"{tr_scf_q:.2f}%"))
 
     bar_x0 = x1 + 178
@@ -902,9 +902,9 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
         wp = min(bar_max, (vp / vmax) * bar_max)
         ws = min(bar_max, (vs / vmax) * bar_max)
         svg.rect(bar_x0, ry, wp, 11.5, rx="2", fill=C_PY, fill_opacity="0.90")
-        svg.text(bar_x0 + wp + 5, ry + 9.5, lp.replace(".", ","), font_size="9.6", font_weight="700", fill=C_PY)
+        svg.text(bar_x0 + wp + 5, ry + 9.5, lp, font_size="9.6", font_weight="700", fill=C_PY)
         svg.rect(bar_x0, ry + 13.5, ws, 11.5, rx="2", fill=C_SCF, fill_opacity="0.88")
-        svg.text(bar_x0 + ws + 5, ry + 23.0, ls.replace(".", ","), font_size="9.6", font_weight="700", fill=C_SCF)
+        svg.text(bar_x0 + ws + 5, ry + 23.0, ls, font_size="9.6", font_weight="700", fill=C_SCF)
 
     svg.rect(x1 + pw1 - 122, y2 + ph2 - 44, 112, 36, rx="4", fill="#F8FAFC", stroke="#CBD5E1", stroke_width="0.9")
     svg.rect(x1 + pw1 - 114, y2 + ph2 - 36, 10, 9, rx="2", fill=C_PY)
@@ -917,12 +917,12 @@ def make_fig6(res: dict[str, Any], ver: str, out_dir: Path, renderer: tuple[str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gera os gráficos comparativos (SVG/PNG) da validação PSBT do PySubchannel."
+        description="Generate comparative plots (SVG/PNG) for PySubchannel PSBT validation."
     )
-    parser.add_argument("--results", default=str(DEFAULT_RESULTS), help="Arquivo validation_results.json.")
-    parser.add_argument("--dataset", default=str(DEFAULT_DATASET), help="Arquivo psbt_reference_dataset.json.")
-    parser.add_argument("--output-dir", default=None, help="Diretório de saída das figuras (padrão: <results_dir>/figures).")
-    parser.add_argument("--no-png", action="store_true", help="Salva apenas arquivos SVG.")
+    parser.add_argument("--results", default=str(DEFAULT_RESULTS), help="Path to validation_results.json.")
+    parser.add_argument("--dataset", default=str(DEFAULT_DATASET), help="Path to psbt_reference_dataset.json.")
+    parser.add_argument("--output-dir", default=None, help="Output directory for figures (default: <results_dir>/figures).")
+    parser.add_argument("--no-png", action="store_true", help="Save SVG files only.")
     args = parser.parse_args(argv)
 
     res_path = Path(args.results).resolve()
@@ -934,7 +934,7 @@ def main(argv: list[str] | None = None) -> int:
     ver = str(res.get("meta", {}).get("pysubchannel_version", "dev"))
     renderer = None if args.no_png else _find_png_renderer()
 
-    print(f"\nGerando gráficos comparativos PSBT (v{ver}) em {out_dir}...", flush=True)
+    print(f"\nGenerating PSBT comparative plots (v{ver}) in {out_dir}...", flush=True)
     if "sec_31_single_channels" in res:
         make_fig1(res, ver, out_dir, renderer)
     if "sec_32_mixing_a1" in res:
@@ -947,7 +947,7 @@ def main(argv: list[str] | None = None) -> int:
         make_fig5(res, ver, out_dir, renderer)
     if "sec_36_transient_dnb" in res:
         make_fig6(res, ver, out_dir, renderer)
-    print("Gráficos gerados com sucesso.", flush=True)
+    print("Plots generated successfully.", flush=True)
     return 0
 
 

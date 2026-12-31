@@ -1,4 +1,4 @@
-"""Permite executar a CLI do PySubchannel via ``python -m pysubchannel ...``."""
+"""Allows running the PySubchannel CLI via ``python -m pysubchannel ...``."""
 
 from __future__ import annotations
 

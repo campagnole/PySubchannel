@@ -1,0 +1,35 @@
+# pysubchannel-example: true
+# Standalone Universal Dakota Study — Multi-Scale Mini-Core
+name: core_multiscale_study
+reference_case: ../full_core/core_minicore_3x3_zooming.yaml
+pareto_selection: utopia
+
+variables:
+  - name: total_mass_flow
+    type: continuous
+    target: operating.total_mass_flow
+    lower: 260.0
+    upper: 360.0
+    initial: 310.0
+
+responses:
+  - name: core.hot_assembly_min_dnbr
+    metric: core.hot_assembly_min_dnbr
+    kind: objective
+    sense: maximize
+  - name: delta_p_core_pa
+    metric: delta_p_core_pa
+    kind: objective
+    sense: minimize
+
+algorithm:
+  method: lhs
+  dakota_method: sampling
+  samples: 6
+  seed: 42
+
+execution:
+  engine: native
+  n_workers: 1
+  warm_start: true
+  artifact_policy: minimal

@@ -1,4 +1,4 @@
-"""Validação comparativa OECD/NEA PSBT Fase I: Drift-Flux (Zuber-Findlay + Saha-Zuber) vs HEM."""
+"""OECD/NEA PSBT Phase I comparative validation: Drift-Flux (Zuber-Findlay + Saha-Zuber) vs HEM."""
 
 from pathlib import Path
 import numpy as np
@@ -21,10 +21,10 @@ from pysubchannel.io.vtk_export import export_subchannels_vtu
 def _load_fluid_table():
     try:
         fluid = build_iapws_table(p_min=13.0e6, p_max=17.5e6, n_p=25, h_min=1.05e6, h_max=2.70e6, n_h=166)
-        print("[Thermo] Usando propriedades reais IAPWS-IF97 (CoolProp).")
+        print("[Thermo] Using real IAPWS-IF97 properties (CoolProp).")
         return fluid
     except ImportError:
-        print("[Thermo] CoolProp não instalado — usando tabela analítica PWR calibrada.")
+        print("[Thermo] CoolProp not installed — using calibrated analytic PWR table.")
         return build_analytic_pwr_table(p_min=13.0e6, p_max=17.5e6, n_p=25, h_min=1.05e6, h_max=2.70e6, n_h=166)
 
 
@@ -32,7 +32,7 @@ def main() -> None:
     fluid = _load_fluid_table()
     backend = NumbaCPUBackend()
 
-    print("\n=== OECD/NEA PSBT Fase I — Exercício 1 (Subcanal Central S1, z = 1.400 m) ===")
+    print("\n=== OECD/NEA PSBT Phase I — Exercise 1 (Central Subchannel S1, z = 1.400 m) ===")
     print(f"{'Run':<8} {'Regime':<10} {'Exp':>8} {'DriftFlux':>10} {'Err_DF':>9} {'HEM':>10} {'Err_HEM':>9}")
 
     geom_s1 = build_psbt_s1_geometry(n_z=32)
@@ -76,12 +76,12 @@ def main() -> None:
     rmse_hem = float(np.sqrt(np.mean(np.square(errs_hem))))
     print(f"RMSE S1 -> Drift-Flux: {rmse_df:.4f} | HEM: {rmse_hem:.4f}")
 
-    print("\n=== OECD/NEA PSBT Fase I — Exercício 2 (Feixe 5x5 B5, Run 5.1121, z = 3.177 m) ===")
+    print("\n=== OECD/NEA PSBT Phase I — Exercise 2 (5x5 Bundle B5, Run 5.1121, z = 3.177 m) ===")
     geom_b5 = build_psbt_b5_geometry(n_z=36)
     _, q_ch = build_psbt_b5_power_type_a(geom_b5.n_z, PSBT_B5_RUN_5_1121.power_w)
     h_in_b5 = enthalpy_from_pt(fluid, PSBT_B5_RUN_5_1121.pressure_pa, PSBT_B5_RUN_5_1121.t_inlet_k)
 
-    # 4 subcanais centrais da grade 6x6: (2,2)=14, (2,3)=15, (3,2)=20, (3,3)=21
+    # 4 central subchannels of the 6x6 grid: (2,2)=14, (2,3)=15, (3,2)=20, (3,3)=21
     central4 = [14, 15, 20, 21]
     for model in ("drift_flux", "hem"):
         st = SubchannelState.allocate(geom_b5.n_z, geom_b5.n_ch, geom_b5.n_gap)
@@ -116,7 +116,7 @@ def main() -> None:
             export_subchannels_vtu(
                 out_path, geom_b5, st, n_rods=5, pitch=12.60e-3, wall_distance=7.25e-3
             )
-            print(f"  Arquivo ParaView salvo em: {out_path.resolve()}")
+            print(f"  ParaView file saved to: {out_path.resolve()}")
 
 
 if __name__ == "__main__":

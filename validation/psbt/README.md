@@ -1,82 +1,83 @@
-# Suíte de Validação OECD/NEA NUPEC PSBT — PySubchannel
+# OECD/NEA NUPEC PSBT Validation Suite — PySubchannel
 
-Esta pasta incorpora ao repositório a campanha completa de validação do **PySubchannel** baseada nos testes **OECD/NEA NUPEC PWR Sub-channel and Bundle Tests (PSBT)** (Volumes I, II e III), reproduzindo o roteiro metodológico de **Imke & Sanchez (2012)** (*Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, STNI 2012, Art. ID 465059).
+> **Versão em Português:** [README_pt.md](README_pt.md)
 
-Os dados experimentais, as curvas de referência do SUBCHANFLOW e a tabela termodinâmica IAPWS-IF97 comprimida estão armazenados localmente para que **qualquer usuário ou atualização futura do código possa reexecutar exatamente a mesma validação** de forma reprodutível, sem necessidade de reprocessar PDFs nem de instalar o `CoolProp`.
+This folder embeds the complete **PySubchannel** validation campaign based on the **OECD/NEA NUPEC PWR Sub-channel and Bundle Tests (PSBT)** (Volumes I, II, and III), reproducing the methodological workflow of **Imke & Sanchez (2012)** (*Validation of the Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, STNI 2012, Art. ID 465059).
+
+The experimental data, SUBCHANFLOW reference curves, and compressed IAPWS-IF97 thermodynamic table are stored locally so that **any user or future code update can re-run the exact same validation** reproducibly, without reprocessing PDFs or installing `CoolProp`.
 
 ---
 
-## Estrutura da Suíte
+## Suite Structure
 
 ```text
 validation/psbt/
-├── README.md                              # Este guia
-├── run_psbt_validation.bat                # Executor legível para Windows (duplo clique ou terminal)
-├── run_psbt_validation.sh                 # Executor equivalente para Linux / macOS
+├── README.md                              # This guide
+├── run_psbt_validation.bat                # Human-readable runner for Windows (double-click or terminal)
+├── run_psbt_validation.sh                 # Equivalent runner for Linux / macOS
 ├── data/
-│   ├── psbt_reference_dataset.json        # Base completa PSBT (Vols. I–III) + SUBCHANFLOW (447 KB)
-│   └── iapws_psbt_full.npz                # Tabela IAPWS-IF97 (4,5–17,5 MPa; 0,30–2,90 MJ/kg) comprimida (286 KB)
+│   ├── psbt_reference_dataset.json        # Full PSBT database (Vols. I–III) + SUBCHANFLOW
+│   └── iapws_psbt_full.npz                # Compressed IAPWS-IF97 table (4.5–17.5 MPa; 0.30–2.90 MJ/kg)
 ├── scripts/
-│   ├── run_validation.py                  # Executor CLI das Seções 3.1 a 3.6 + comparativo automático
-│   └── plot_validation.py                 # Gerador de gráficos comparativos (SVG puro + PNG opcional)
+│   ├── run_validation.py                  # CLI runner for Sections 3.1 to 3.6 + automatic comparison
+│   └── plot_validation.py                 # Comparative plot generator (pure SVG + optional PNG)
 └── results/
-    ├── v0.2.0/                            # Linha de base histórica congelada da versão 0.2.0
-    └── v0.2.5/                            # Linha de base oficial CONGELADA da versão 0.2.5
-        ├── REPORT.md                      # Relatório completo da v0.2.5 (com comparativo vs. v0.2.0 e SCF)
-        ├── summary.json                   # KPIs resumidos da v0.2.5 (usados no comparativo de regressão)
-        ├── validation_results.json        # Resultados detalhados caso a caso (~1.300 simulações)
-        └── figures/                       # 6 painéis comparativos (PNG alta resolução + SVG vetorial)
+    └── v0.4.0/                            # Official frozen reference baseline (steady + dynamic transients)
+        ├── REPORT.md                      # Full v0.4.0 report (steady-state & dynamic 7T/11T/12T vs. SCF)
+        ├── summary.json                   # Summarized KPIs (used in regression comparison)
+        ├── validation_results.json        # Detailed case-by-case results (~1,300 simulations)
+        └── figures/                       # Comparative panels (high-resolution PNG + vector SVG)
 ```
 
 ---
 
-## Como Executar Localmente
+## How to Run Locally
 
-### Windows (Batch legível)
+### Windows (Batch Script)
 
-Na raiz do repositório ou dando duplo clique em `validation\psbt\run_psbt_validation.bat`:
+From the repository root or by double-clicking `validation\psbt\run_psbt_validation.bat`:
 
 ```bat
-:: Campanha completa (Seções 3.1 a 3.6 + 6 gráficos + comparativo vs. v0.2.0) — ~6 a 10 min
+:: Full campaign (Sections 3.1 to 3.6 + plots + comparison vs. v0.4.0 baseline)
 validation\psbt\run_psbt_validation.bat
 
-:: Execução rápida (Seções 3.1, 3.3, 3.4 e 3.6) — ~45 s
+:: Quick run (Sections 3.1, 3.3, 3.4, and 3.6) — ~45 s
 validation\psbt\run_psbt_validation.bat quick
 
-:: Apenas seções selecionadas (ex.: subcanais S1–S4 e feixe B5)
+:: Selected sections only (e.g., single subchannels S1–S4 and bundle B5)
 validation\psbt\run_psbt_validation.bat 3.1,3.3
 
-:: Regenerar apenas os gráficos SVG/PNG
+:: Regenerate SVG/PNG plots only
 validation\psbt\run_psbt_validation.bat plots-only
 ```
 
-### Linux / macOS ou Python direto
+### Linux / macOS or Direct Python
 
 ```bash
 ./validation/psbt/run_psbt_validation.sh all
-# ou diretamente via CLI Python:
+# or directly via Python CLI:
 python validation/psbt/scripts/run_validation.py --sections all --beta 0.06
 ```
 
-Opções CLI úteis em `scripts/run_validation.py`:
-- `--sections all|quick|3.1,3.3`: seleciona quais seções executar.
-- `--beta 0.06`: define o coeficiente de mistura turbulenta $\beta$ para as Seções 3.3–3.6.
-- `--void-model chexal_lellouche|drift_flux|hem`: modelo de fração de vazio (padrão: `chexal_lellouche`).
-- `--subcooled-model bowring|saha_zuber`: modelo de ebulição sub-resfriada (padrão: `bowring`).
-- `--two-phase-mixing beus|none` e `--beus-theta-m 5.0`: multiplicador bifásico de mistura (padrão: `beus`, $\Theta_M = 5{,}0$).
-- `--void-drift none|lahey_moody` e `--void-drift-km 1.4`: ativa EMVD de Lahey & Moody (1977) (padrão: `none` [EM puro]).
-- `--chf-model epri|w3`: correlação de CHF para DNB nas Seções 3.5–3.6 (padrão: `epri`).
-- `--workers 4`: controla o paralelismo na Seção 3.5 (DNB estacionário, 432 casos).
-- `--no-png`: gera apenas gráficos vetoriais `.svg` (zero dependência de navegador headless).
-- `--rebuild-fluid-table`: reconstrói a tabela IAPWS-IF97 via `CoolProp` (se instalado).
-- `--compare-baseline <summary.json>`: compara automaticamente todas as métricas com uma versão anterior (padrão: `results/v0.2.5/summary.json`).
+Useful CLI options in `scripts/run_validation.py`:
+- `--sections all|quick|3.1,3.3`: selects which sections to run.
+- `--beta 0.06`: sets the turbulent mixing coefficient $\beta$ for Sections 3.3–3.6.
+- `--void-model <name>`: any model registered in `ModelRegistry` category `void_fraction` (default: `chexal_lellouche`).
+- `--subcooled-model <name>`: any model registered in `subcooled_boiling` (default: `bowring`).
+- `--two-phase-mixing <name>` and `--beus-theta-m 5.0`: two-phase mixing multiplier (default: `beus`, $\Theta_M = 5.0$).
+- `--void-drift <name>` and `--void-drift-km 1.4`: void drift model (default: `none`).
+- `--chf-model <name>`: CHF correlation for DNB in Sections 3.5–3.6 (default: `epri`).
+- `--workers 4`: controls parallelism in Section 3.5 (steady-state DNB, 432 cases).
+- `--no-png`: generates `.svg` vector plots only.
+- `--rebuild-fluid-table`: rebuilds the IAPWS-IF97 table via `CoolProp` (if installed).
+- `--compare-baseline <summary.json>`: automatically compares all metrics against a reference baseline (default: `results/v0.4.0/summary.json`).
 
 ---
 
-## Política de Versionamento e Linhas de Base Congeladas (`v0.2.0` e `v0.2.5`)
+## Versioning Policy and Reference Baseline (`v0.4.0`)
 
-- As pastas **`results/v0.2.0/`** e **`results/v0.2.5/`** definem as **fronteiras oficiais congeladas** das versões `0.2.0` e `0.2.5`.
-- Se o script for executado na versão atual já congelada (`0.2.5`), os arquivos são salvos em `results/local_run/` (ignorado pelo Git) para proteger a linha de base oficial (use `--overwrite-baseline` apenas se desejar sobrescrevê-la intencionalmente).
-- **Qualquer aprimoramento futuro** (ex.: solver transiente da Onda 4) **deve avançar a versão** em `pyproject.toml` e `src/pysubchannel/__init__.py` (ex.: `0.3.0`) e executar `run_psbt_validation.bat` para gerar e arquivar `results/v0.3.0/` junto com a tabela de ganho sobre `v0.2.5`.
+- **`results/v0.4.0/`** is the official frozen steady-state and dynamic transient validation baseline.
+- Local runs write to `results/local_run/` (git-ignored) by default unless archiving a new release baseline.
+- Any future physical or numerical enhancement that changes default closure/solver behavior must bump the version in `pyproject.toml` and `src/pysubchannel/__init__.py` and record a comparison against `results/v0.4.0/summary.json`.
 
-Consulte o relatório completo da versão atual em **[results/v0.2.5/REPORT.md](results/v0.2.5/REPORT.md)** (e o histórico anterior em **[results/v0.2.0/REPORT.md](results/v0.2.0/REPORT.md)**).
+See the complete reference report in **[results/v0.4.0/REPORT.md](results/v0.4.0/REPORT.md)**.

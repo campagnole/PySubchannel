@@ -119,7 +119,7 @@ def _interp_axis0(
     *,
     preserve_inf: bool = False,
 ) -> NDArray[np.float64]:
-    """Interpola linearmente ao longo do eixo 0 preservando dimensões extras e finitude."""
+    """Linearly interpolate along axis 0 while preserving trailing dimensions and finiteness."""
     src = np.ascontiguousarray(arr, dtype=np.float64)
     orig_tail = src.shape[1:]
     flat = src.reshape(src.shape[0], -1)
@@ -145,13 +145,13 @@ def _interp_radial_last_axis(
     arr: NDArray[np.float64],
     target_n_r: int,
 ) -> NDArray[np.float64]:
-    """Remapeia linearmente o perfil radial `t_radial(n_z, n_rods, n_r)` preservando extremos."""
+    """Linearly remap the radial profile `t_radial(n_z, n_rods, n_r)` while preserving endpoints."""
     src_n_r = int(arr.shape[2])
     if src_n_r == target_n_r:
         return np.ascontiguousarray(arr, dtype=np.float64).copy()
     if src_n_r < 2 or target_n_r < 2:
         raise ValueError(
-            f"Remapeamento radial inválido: src_n_r={src_n_r}, target_n_r={target_n_r}."
+            f"Invalid radial remapping: src_n_r={src_n_r}, target_n_r={target_n_r}."
         )
     eta_src = np.linspace(0.0, 1.0, src_n_r, dtype=np.float64)
     eta_dst = np.linspace(0.0, 1.0, target_n_r, dtype=np.float64)
@@ -165,7 +165,7 @@ def _interp_radial_last_axis(
 
 @dataclass(frozen=True)
 class SessionCheckpoint:
-    """Snapshot imutável do estado completo da `SubchannelSession` para rollback/restart/FMI."""
+    """Immutable snapshot of the full `SubchannelSession` state for rollback/restart/FMI."""
 
     n_z: int
     n_ch: int
@@ -186,7 +186,7 @@ class SessionCheckpoint:
     rho_ext: float
     fission_power_factor: float
     last_metrics: dict[str, float]
-    # Extensoes opcionais de deformacao axial 2D e acoplamento externo (v0.5.0)
+    # Optional 2D axial deformation and external coupling extensions (v0.5.0)
     geom_area_z: NDArray[np.float64] | None = None
     geom_wetted_perim_z: NDArray[np.float64] | None = None
     geom_heated_perim_z: NDArray[np.float64] | None = None
@@ -196,11 +196,12 @@ class SessionCheckpoint:
     external_q_wall_rod: NDArray[np.float64] | None = None
     external_t_fuel_doppler: NDArray[np.float64] | None = None
     external_t_clad_outer: NDArray[np.float64] | None = None
-    # Elevações nodais axiais (n_z + 1,) [m] para remapeamento exato entre malhas (v0.5.3)
+    # Axial nodal elevations (n_z + 1,) [m] for exact remapping between meshes (v0.5.3)
     z_nodes: NDArray[np.float64] | None = None
+    fuel_burnup_j_kg: NDArray[np.float64] | None = None
 
     def save_npz(self, path: str | Path, *, compressed: bool = True) -> Path:
-        """Serializa o checkpoint em `.npz` (`allow_pickle=False`) com escrita atômica."""
+        """Serialize the checkpoint to `.npz` (`allow_pickle=False`) with atomic write."""
         target = Path(path)
         if target.suffix.lower() != ".npz":
             target = target.with_suffix(".npz")
@@ -244,6 +245,7 @@ class SessionCheckpoint:
             ("external_t_fuel_doppler", self.external_t_fuel_doppler),
             ("external_t_clad_outer", self.external_t_clad_outer),
             ("geom_z_nodes", self.z_nodes),
+            ("fuel_burnup_j_kg", self.fuel_burnup_j_kg),
         ):
             if arr is not None:
                 payload[opt_name] = np.ascontiguousarray(arr, dtype=np.float64)
@@ -267,6 +269,10 @@ class SessionCheckpoint:
             if fs.wall_linear_power is not None:
                 payload["fuel_wall_linear_power"] = np.ascontiguousarray(
                     fs.wall_linear_power, dtype=np.float64
+                )
+            if fs.burnup_j_kg is not None:
+                payload["fuel_state_burnup_j_kg"] = np.ascontiguousarray(
+                    fs.burnup_j_kg, dtype=np.float64
                 )
 
         if self.kinetics_state is not None:
@@ -309,18 +315,18 @@ class SessionCheckpoint:
 
     @classmethod
     def load_npz(cls, path: str | Path) -> SessionCheckpoint:
-        """Carrega um `SessionCheckpoint` a partir de arquivo `.npz` (`allow_pickle=False`)."""
+        """Load a `SessionCheckpoint` from an `.npz` file (`allow_pickle=False`)."""
         src = Path(path)
         if not src.exists():
-            raise FileNotFoundError(f"Checkpoint não encontrado: {src}")
+            raise FileNotFoundError(f"Checkpoint not found: {src}")
         with np.load(src, allow_pickle=False) as data:
             if "meta_json" not in data:
-                raise ValueError(f"Checkpoint `.npz` inválido (sem meta_json): {src}")
+                raise ValueError(f"Invalid `.npz` checkpoint (missing meta_json): {src}")
             meta = json.loads(str(data["meta_json"].item()))
             ver = int(meta.get("format_version", -1))
             if ver != _CHECKPOINT_FORMAT_VERSION:
                 raise ValueError(
-                    f"Versão de checkpoint não suportada: {ver} (esperado {_CHECKPOINT_FORMAT_VERSION})."
+                    f"Unsupported checkpoint version: {ver} (expected {_CHECKPOINT_FORMAT_VERSION})."
                 )
             st_kwargs = {
                 name: np.ascontiguousarray(data[f"state_{name}"], dtype=np.float64)
@@ -354,6 +360,11 @@ class SessionCheckpoint:
                     wall_linear_power=(
                         np.ascontiguousarray(data["fuel_wall_linear_power"], dtype=np.float64)
                         if "fuel_wall_linear_power" in data
+                        else None
+                    ),
+                    burnup_j_kg=(
+                        np.ascontiguousarray(data["fuel_state_burnup_j_kg"], dtype=np.float64)
+                        if "fuel_state_burnup_j_kg" in data
                         else None
                     ),
                 )
@@ -418,6 +429,7 @@ class SessionCheckpoint:
                 external_t_fuel_doppler=_opt_f64("external_t_fuel_doppler"),
                 external_t_clad_outer=_opt_f64("external_t_clad_outer"),
                 z_nodes=_opt_f64("geom_z_nodes"),
+                fuel_burnup_j_kg=_opt_f64("fuel_burnup_j_kg"),
             )
 
 
@@ -427,16 +439,16 @@ def remap_checkpoint_axial(
     *,
     target_fuel_spec: FuelRodSpec | None = None,
 ) -> SessionCheckpoint:
-    """Remapeia axialmente um `SessionCheckpoint` para `target_geom` em coordenada normalizada ξ ∈ [0, 1].
+    """Axially remap a `SessionCheckpoint` onto `target_geom` in normalized coordinate ξ ∈ [0, 1].
 
-    Exige topologia transversal idêntica `(n_ch, n_gap)`. Se `n_z` e `ξ` coincidirem
-    dentro de `1e-12`, retorna uma cópia exata sem erro de interpolação.
+    Requires identical transverse topology `(n_ch, n_gap)`. If `n_z` and `ξ` match
+    within `1e-12`, returns an exact copy with no interpolation error.
     """
     if (checkpoint.n_ch, checkpoint.n_gap) != (target_geom.n_ch, target_geom.n_gap):
         raise ValueError(
-            f"Topologia transversal incompatível para condição inicial/checkpoint: "
-            f"origem tem (n_ch={checkpoint.n_ch}, n_gap={checkpoint.n_gap}), "
-            f"destino exige (n_ch={target_geom.n_ch}, n_gap={target_geom.n_gap})."
+            f"Incompatible transverse topology for initial condition/checkpoint: "
+            f"source has (n_ch={checkpoint.n_ch}, n_gap={checkpoint.n_gap}), "
+            f"target requires (n_ch={target_geom.n_ch}, n_gap={target_geom.n_gap})."
         )
 
     xi_src_node = _norm_axial_coords(checkpoint.z_nodes, checkpoint.n_z)
@@ -510,6 +522,11 @@ def remap_checkpoint_axial(
                 else None
             ),
             z_nodes=target_geom.z_nodes.copy(),
+            fuel_burnup_j_kg=(
+                checkpoint.fuel_burnup_j_kg.copy()
+                if checkpoint.fuel_burnup_j_kg is not None
+                else None
+            ),
         )
 
     xi_src_cell = 0.5 * (xi_src_node[:-1] + xi_src_node[1:])
@@ -529,7 +546,7 @@ def remap_checkpoint_axial(
         )
     st_kwargs["f_radial"] = np.ascontiguousarray(checkpoint.state.f_radial, dtype=np.float64).copy()
 
-    # Limites físicos pós-interpolação (Seção 12.7 do PHYSICS_SPEC.md)
+    # Post-interpolation physical bounds (Section 12.7 of PHYSICS_SPEC.md)
     st_kwargs["void_fraction"] = np.clip(st_kwargs["void_fraction"], 0.0, 1.0)
     st_kwargs["quality_flow"] = np.maximum(st_kwargs["quality_flow"], 0.0)
     st_kwargs["density"] = np.maximum(st_kwargs["density"], 1.0e-3)
@@ -568,6 +585,11 @@ def remap_checkpoint_axial(
                 if fs.wall_linear_power is not None
                 else None
             ),
+            burnup_j_kg=(
+                _interp_axis0(fs.burnup_j_kg, xi_src_cell, xi_dst_cell)
+                if fs.burnup_j_kg is not None
+                else None
+            ),
         )
 
     return SessionCheckpoint(
@@ -602,15 +624,16 @@ def remap_checkpoint_axial(
         external_t_fuel_doppler=_opt_cell(checkpoint.external_t_fuel_doppler),
         external_t_clad_outer=_opt_cell(checkpoint.external_t_clad_outer),
         z_nodes=target_geom.z_nodes.copy(),
+        fuel_burnup_j_kg=_opt_cell(checkpoint.fuel_burnup_j_kg),
     )
 
 
 class SubchannelSession:
-    """Sessão de execução que implementa o contrato `CouplableThermalHydraulics`.
+    """Execution session implementing the `CouplableThermalHydraulics` contract.
 
-    Encapsula geometria SoA, estado termohidráulico, tabela de propriedades,
-    backend numérico, solver radial 1D de varetas (estacionário e transiente) e,
-    opcionalmente, cinética pontual 0D e calor de decaimento ANSI/ANS-5.1.
+    Encapsulates SoA geometry, thermal-hydraulic state, fluid property table,
+    numerical backend, 1D radial fuel-rod solver (steady-state and transient), and
+    optionally 0D point kinetics and ANSI/ANS-5.1 decay heat.
     """
 
     def __init__(
@@ -640,7 +663,7 @@ class SubchannelSession:
 
         if guide_tube_mask is not None:
             if n_rods_side is None:
-                raise ValueError("guide_tube_mask requer n_rods_side informado.")
+                raise ValueError("guide_tube_mask requires n_rods_side to be provided.")
             self.guide_tube_mask: NDArray[np.bool_] | None = build_guide_tube_mask(
                 n_rods_side, guide_tube_mask=guide_tube_mask
             )
@@ -666,6 +689,39 @@ class SubchannelSession:
         self._external_q_wall_rod: NDArray[np.float64] | None = None
         self._external_t_fuel_doppler: NDArray[np.float64] | None = None
         self._external_t_clad_outer: NDArray[np.float64] | None = None
+        self._fuel_burnup_j_kg: NDArray[np.float64] | None = None
+
+    def set_fuel_burnup(
+        self,
+        burnup_j_kg: float | NDArray[np.float64] | None,
+    ) -> None:
+        """Set local fuel burnup in SI [J/kgHM] for burnup-degraded conductivity k(T, B)."""
+        if burnup_j_kg is None:
+            self._fuel_burnup_j_kg = None
+            return
+        n_z = self.geom.n_z
+        if self.core_model is not None:
+            n_rods_tot = int(self.core_model.rod_topology.n_rods)
+        elif self.n_rods_side is not None:
+            n_rods_tot = int(self.n_rods_side) * int(self.n_rods_side)
+        else:
+            raise ValueError("set_fuel_burnup requires a bundle or core session with fuel rods.")
+
+        arr = np.asarray(burnup_j_kg, dtype=np.float64)
+        if arr.ndim == 0 or arr.size == 1:
+            val = float(arr.ravel()[0])
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"burnup_j_kg must be finite and >= 0, got {val}.")
+            self._fuel_burnup_j_kg = np.full((n_z, n_rods_tot), val, dtype=np.float64)
+            return
+        if arr.size != n_z * n_rods_tot:
+            raise ValueError(
+                f"burnup_j_kg shape {arr.shape} incompatible with (n_z={n_z}, n_rods_tot={n_rods_tot})."
+            )
+        out = np.ascontiguousarray(arr.reshape((n_z, n_rods_tot)), dtype=np.float64)
+        if not np.all(np.isfinite(out)) or np.any(out < 0.0):
+            raise ValueError("burnup_j_kg must contain only finite non-negative values.")
+        self._fuel_burnup_j_kg = out
 
     @classmethod
     def from_assembly(
@@ -678,7 +734,7 @@ class SubchannelSession:
         fuel_spec: FuelRodSpec | None = None,
         kinetics_spec: KineticsSpec | None = None,
     ) -> SubchannelSession:
-        """Constrói uma sessão a partir de um `PWRAssembly` de alto nível."""
+        """Build a session from a high-level `PWRAssembly`."""
         geom = assembly.build_geometry()
         return cls(
             geom=geom,
@@ -703,7 +759,7 @@ class SubchannelSession:
         fuel_spec: FuelRodSpec | None = None,
         kinetics_spec: KineticsSpec | None = None,
     ) -> SubchannelSession:
-        """Constrói uma sessão a partir de um `CoreModel` multi-escala (Onda 3)."""
+        """Build a session from a multi-scale `CoreModel` (Wave 3)."""
         return cls(
             geom=core_model.geometry,
             fluid=fluid,
@@ -715,7 +771,7 @@ class SubchannelSession:
         )
 
     def reset_state(self) -> None:
-        """Reinicializa os campos SoA da sessão para partida a frio."""
+        """Reset session SoA fields to a cold start."""
         self.state = SubchannelState.allocate(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)
         self.fuel_state = None
         self.kinetics_state = None
@@ -738,7 +794,7 @@ class SubchannelSession:
         self.geom = self._base_geom
 
     def save_checkpoint(self) -> SessionCheckpoint:
-        """Captura um `SessionCheckpoint` imutável em memória para rollback/restart/FMI."""
+        """Capture an immutable in-memory `SessionCheckpoint` for rollback/restart/FMI."""
         has_def = self.geom.has_axial_deformation
         return SessionCheckpoint(
             n_z=self.geom.n_z,
@@ -786,6 +842,15 @@ class SubchannelSession:
                 else None
             ),
             z_nodes=self.geom.z_nodes.copy(),
+            fuel_burnup_j_kg=(
+                self._fuel_burnup_j_kg.copy()
+                if self._fuel_burnup_j_kg is not None
+                else (
+                    self.fuel_state.burnup_j_kg.copy()
+                    if (self.fuel_state is not None and self.fuel_state.burnup_j_kg is not None)
+                    else None
+                )
+            ),
         )
 
     def restore_checkpoint(
@@ -794,17 +859,17 @@ class SubchannelSession:
         *,
         allow_axial_interpolation: bool = False,
     ) -> None:
-        """Restaura integralmente a sessão a partir de um `SessionCheckpoint` compatível."""
+        """Fully restore the session from a compatible `SessionCheckpoint`."""
         if (checkpoint.n_ch, checkpoint.n_gap) != (self.geom.n_ch, self.geom.n_gap):
             raise ValueError(
-                f"Dimensões do checkpoint {(checkpoint.n_z, checkpoint.n_ch, checkpoint.n_gap)} "
-                f"incompatíveis com a sessão {(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)}."
+                f"Checkpoint dimensions {(checkpoint.n_z, checkpoint.n_ch, checkpoint.n_gap)} "
+                f"are incompatible with session {(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)}."
             )
         if checkpoint.n_z != self.geom.n_z:
             if not allow_axial_interpolation:
                 raise ValueError(
-                    f"Dimensões do checkpoint {(checkpoint.n_z, checkpoint.n_ch, checkpoint.n_gap)} "
-                    f"incompatíveis com a sessão {(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)}."
+                    f"Checkpoint dimensions {(checkpoint.n_z, checkpoint.n_ch, checkpoint.n_gap)} "
+                    f"are incompatible with session {(self.geom.n_z, self.geom.n_ch, self.geom.n_gap)}."
                 )
             checkpoint = remap_checkpoint_axial(
                 checkpoint, self.geom, target_fuel_spec=self.fuel_spec
@@ -873,10 +938,15 @@ class SubchannelSession:
             if checkpoint.external_t_clad_outer is not None
             else None
         )
+        self._fuel_burnup_j_kg = (
+            checkpoint.fuel_burnup_j_kg.copy()
+            if checkpoint.fuel_burnup_j_kg is not None
+            else None
+        )
         self.last_metrics = dict(checkpoint.last_metrics)
 
     def _compute_steady_fuel_state(self) -> FuelRodState | None:
-        """Resolve condução radial estacionária 1D sobre o estado atual da sessão."""
+        """Solve 1D steady-state radial conduction on the current session state."""
         if self._external_fuel_solver or self.fuel_spec is None:
             return None
         if self.core_model is not None and self._q_rod is not None:
@@ -907,6 +977,9 @@ class SubchannelSession:
                 rod_clad_mat_id=rod_c_mid,
                 parallel=self.config.parallel,
                 two_phase=self.config.two_phase,
+                burnup_j_kg=self._fuel_burnup_j_kg,
+                heat_transfer_model=self.config.heat_transfer_model,
+                boiling_htc_model=self.config.boiling_htc_model,
             )
         if self.n_rods_side is not None and self._q_rod is not None:
             return solve_bundle_fuel_rods(
@@ -918,6 +991,9 @@ class SubchannelSession:
                 n_rods_side=self.n_rods_side,
                 guide_tube_mask=self.guide_tube_mask,
                 two_phase=self.config.two_phase,
+                burnup_j_kg=self._fuel_burnup_j_kg,
+                heat_transfer_model=self.config.heat_transfer_model,
+                boiling_htc_model=self.config.boiling_htc_model,
             )
         return None
 
@@ -929,20 +1005,20 @@ class SubchannelSession:
         reset_time: bool = False,
         for_transient: bool = False,
     ) -> dict[str, Any]:
-        """Aplica um `SessionCheckpoint` como condição inicial estacionária (*warm-start*) ou transiente.
+        """Apply a `SessionCheckpoint` as a steady-state (*warm-start*) or transient initial condition.
 
-        Se `n_z` ou `z_nodes` diferirem e `allow_axial_interpolation=True`, interpola axialmente
-        em coordenada normalizada `ξ ∈ [0, 1]`. Em modo transiente, inicializa automaticamente
-        `fuel_state` e/ou `kinetics_state` de equilíbrio quando ausentes no checkpoint de origem.
+        If `n_z` or `z_nodes` differ and `allow_axial_interpolation=True`, interpolates axially
+        in normalized coordinate `ξ ∈ [0, 1]`. In transient mode, automatically initializes
+        equilibrium `fuel_state` and/or `kinetics_state` when absent from the source checkpoint.
         """
         src_n_z = int(checkpoint.n_z)
         src_n_ch = int(checkpoint.n_ch)
         src_n_gap = int(checkpoint.n_gap)
         if (src_n_ch, src_n_gap) != (self.geom.n_ch, self.geom.n_gap):
             raise ValueError(
-                f"Topologia transversal incompatível para condição inicial: "
-                f"origem=(n_ch={src_n_ch}, n_gap={src_n_gap}), "
-                f"destino=(n_ch={self.geom.n_ch}, n_gap={self.geom.n_gap})."
+                f"Incompatible transverse topology for initial condition: "
+                f"source=(n_ch={src_n_ch}, n_gap={src_n_gap}), "
+                f"target=(n_ch={self.geom.n_ch}, n_gap={self.geom.n_gap})."
             )
 
         xi_src = _norm_axial_coords(checkpoint.z_nodes, src_n_z)
@@ -952,11 +1028,11 @@ class SubchannelSession:
         )
         if needs_interp and not allow_axial_interpolation:
             raise ValueError(
-                f"Malha axial do checkpoint (n_z={src_n_z}) difere da sessão (n_z={self.geom.n_z}) "
-                "e `allow_axial_interpolation` está desativado."
+                f"Checkpoint axial mesh (n_z={src_n_z}) differs from session (n_z={self.geom.n_z}) "
+                "and `allow_axial_interpolation` is disabled."
             )
 
-        # Valida número de varetas se houver FuelRodState
+        # Validate rod count if FuelRodState is present
         if checkpoint.fuel_state is not None:
             src_n_rods = int(checkpoint.fuel_state.t_radial.shape[1])
             dst_n_rods: int | None = None
@@ -966,12 +1042,12 @@ class SubchannelSession:
                 dst_n_rods = int(self.n_rods_side * self.n_rods_side)
             if dst_n_rods is not None and src_n_rods != dst_n_rods:
                 raise ValueError(
-                    f"Número de varetas no checkpoint ({src_n_rods}) incompatível com a sessão ({dst_n_rods})."
+                    f"Number of rods in checkpoint ({src_n_rods}) is incompatible with session ({dst_n_rods})."
                 )
 
         cp = remap_checkpoint_axial(checkpoint, self.geom, target_fuel_spec=self.fuel_spec)
 
-        # Preserva condições de contorno e potência já configuradas no novo caso
+        # Preserve boundary conditions and power already configured on the new case
         m_in_cur = self.state.mass_flow[0, :].copy()
         h_in_cur = self.state.enthalpy[0, :].copy()
         p_out_cur = self.state.pressure[-1, :].copy()
@@ -982,7 +1058,7 @@ class SubchannelSession:
 
         self.state = cp.state.copy()
 
-        # Restaura deformação axial 2D apenas se a nova sessão não tiver deformação própria
+        # Restore 2D axial deformation only if the new session does not have its own deformation
         if (
             not self.geom.has_axial_deformation
             and cp.geom_area_z is not None
@@ -1003,7 +1079,7 @@ class SubchannelSession:
         initialized_kinetics = False
 
         if not for_transient:
-            # Warm-start estacionário: reaplica BCs e potência do novo caso
+            # Steady-state warm-start: reapply BCs and power of the new case
             if has_new_bc:
                 self.state.mass_flow[0, :] = m_in_cur
                 self.state.enthalpy[0, :] = h_in_cur
@@ -1028,7 +1104,7 @@ class SubchannelSession:
                 "initialized_kinetics": False,
             }
 
-        # Modo transiente (restart / continuação)
+        # Transient mode (restart / continuation)
         self._q_ch_gen = cp.q_ch_gen.copy()
         self._q_gamma = cp.q_gamma.copy()
         self._q_rod = cp.q_rod.copy() if cp.q_rod is not None else (q_rod_cur.copy() if q_rod_cur is not None else None)
@@ -1088,32 +1164,32 @@ class SubchannelSession:
         }
 
     def set_reactivity_external(self, rho_ext: float) -> None:
-        """Define reatividade externa `rho_ext` [dk/k] para cinética pontual 0D."""
+        """Set external reactivity `rho_ext` [dk/k] for 0D point kinetics."""
         val = float(rho_ext)
         if not np.isfinite(val):
-            raise ValueError(f"rho_ext deve ser finito, recebido {rho_ext}.")
+            raise ValueError(f"rho_ext must be finite, got {rho_ext}.")
         self._rho_ext = val
 
     def set_fission_power_factor(self, factor: float) -> None:
-        """Define fator multiplicativo de potência de fissão imediata (quando PKE desligada)."""
+        """Set multiplicative factor for prompt fission power (when PKE is disabled)."""
         val = float(factor)
         if not np.isfinite(val) or val < 0.0:
-            raise ValueError(f"fission_power_factor deve ser finito e >= 0, recebido {factor}.")
+            raise ValueError(f"fission_power_factor must be finite and >= 0, got {factor}.")
         self._fission_power_factor = val
 
     def set_spider_insertion(self, insertion: float | Mapping[tuple[int, int], float]) -> None:
-        """Atualiza dinamicamente a inserção da aranha RCCA no bocal superior do núcleo."""
+        """Dynamically update RCCA spider insertion at the core upper nozzle."""
         if self.core_model is None:
-            raise ValueError("set_spider_insertion requer sessão criada via `from_core(...)`.")
+            raise ValueError("set_spider_insertion requires a session created via `from_core(...)`.")
         self.geom = self.core_model.with_spider_insertion(insertion)
 
     def set_linear_power(self, q_prime: NDArray[np.float64]) -> None:
-        """Define potência linear [W/m] por subcanal `(n_z, n_ch)` ou por vareta `(n_z, n, n)`."""
+        """Set linear power [W/m] per subchannel `(n_z, n_ch)` or per rod `(n_z, n, n)`."""
         arr = np.asarray(q_prime, dtype=np.float64)
         if not np.all(np.isfinite(arr)):
-            raise ValueError("q_prime contém valores não finitos (NaN ou Inf).")
+            raise ValueError("q_prime contains non-finite values (NaN or Inf).")
         if np.any(arr < 0.0):
-            raise ValueError("q_prime deve ser não negativo (>= 0 W/m).")
+            raise ValueError("q_prime must be non-negative (>= 0 W/m).")
 
         if (
             self.core_model is not None
@@ -1159,31 +1235,33 @@ class SubchannelSession:
 
         expected = f"({self.geom.n_z}, {self.geom.n_ch})"
         if self.core_model is not None:
-            expected += f" ou ({self.geom.n_z}, {self.core_model.rod_topology.n_rods})"
+            expected += f" or ({self.geom.n_z}, {self.core_model.rod_topology.n_rods})"
         elif self.n_rods_side is not None:
-            expected += f" ou ({self.geom.n_z}, {self.n_rods_side}, {self.n_rods_side})"
-        raise ValueError(f"Shape inválido para q_prime: recebido {arr.shape}, esperado {expected}.")
+            expected += f" or ({self.geom.n_z}, {self.n_rods_side}, {self.n_rods_side})"
+        raise ValueError(f"Invalid shape for q_prime: got {arr.shape}, expected {expected}.")
 
     def set_core_power(
         self,
         q_ch: NDArray[np.float64],
         q_rod_physical: NDArray[np.float64] | None = None,
+        *,
+        allow_negative_net: bool = False,
     ) -> None:
-        """Define explicitamente potência por subcanal `(n_z, n_ch)` e por vareta `(n_z, n_rods)`."""
+        """Explicitly set power per subchannel `(n_z, n_ch)` and per rod `(n_z, n_rods)`."""
         arr_ch = np.asarray(q_ch, dtype=np.float64)
         if arr_ch.shape != (self.geom.n_z, self.geom.n_ch):
             raise ValueError(
-                f"q_ch deve ter shape ({self.geom.n_z}, {self.geom.n_ch}), recebido {arr_ch.shape}."
+                f"q_ch must have shape ({self.geom.n_z}, {self.geom.n_ch}), got {arr_ch.shape}."
             )
-        if not np.all(np.isfinite(arr_ch)) or np.any(arr_ch < 0.0):
-            raise ValueError("q_ch deve ser finito e não negativo.")
+        if not np.all(np.isfinite(arr_ch)) or (not allow_negative_net and np.any(arr_ch < 0.0)):
+            raise ValueError("q_ch must be finite and non-negative.")
         arr_ch_c = np.ascontiguousarray(arr_ch, dtype=np.float64)
         self.state.linear_power[:, :] = arr_ch_c
         self._q_ch_gen[:, :] = arr_ch_c
         if q_rod_physical is not None:
             arr_r = np.asarray(q_rod_physical, dtype=np.float64)
             if not np.all(np.isfinite(arr_r)) or np.any(arr_r < 0.0):
-                raise ValueError("q_rod_physical deve ser finito e não negativo.")
+                raise ValueError("q_rod_physical must be finite and non-negative.")
             self._q_rod = np.ascontiguousarray(arr_r, dtype=np.float64).copy()
             if self.core_model is not None:
                 mapped = self.core_model.map_rod_power_to_subchannels(self._q_rod)
@@ -1200,53 +1278,53 @@ class SubchannelSession:
         enthalpy_in: NDArray[np.float64],
         pressure_out: float | NDArray[np.float64],
     ) -> None:
-        """Define vazão mássica [kg/s], entalpia [J/kg] e pressão de saída escalar ou vetorial [Pa]."""
+        """Set inlet mass flow [kg/s], enthalpy [J/kg], and scalar or vector outlet pressure [Pa]."""
         m_in = np.asarray(mass_flow_in, dtype=np.float64)
         h_in = np.asarray(enthalpy_in, dtype=np.float64)
 
         if m_in.shape != (self.geom.n_ch,):
             raise ValueError(
-                f"mass_flow_in deve ter shape ({self.geom.n_ch},), recebido {m_in.shape}."
+                f"mass_flow_in must have shape ({self.geom.n_ch},), got {m_in.shape}."
             )
         if h_in.shape != (self.geom.n_ch,):
             raise ValueError(
-                f"enthalpy_in deve ter shape ({self.geom.n_ch},), recebido {h_in.shape}."
+                f"enthalpy_in must have shape ({self.geom.n_ch},), got {h_in.shape}."
             )
         p_raw = np.asarray(pressure_out, dtype=np.float64)
         p_arr: NDArray[np.float64]
         if p_raw.ndim == 0:
             p_val = float(p_raw)
             if not np.isfinite(p_val) or p_val <= 0.0:
-                raise ValueError(f"pressure_out deve ser finito e > 0 Pa, recebido {pressure_out}.")
+                raise ValueError(f"pressure_out must be finite and > 0 Pa, got {pressure_out}.")
             p_arr = np.full(self.geom.n_ch, p_val, dtype=np.float64)
         elif p_raw.ndim == 1 and p_raw.shape == (self.geom.n_ch,):
             p_arr = np.ascontiguousarray(p_raw, dtype=np.float64)
             if not np.all(np.isfinite(p_arr)) or np.any(p_arr <= 0.0):
-                raise ValueError("pressure_out vetorial deve ser finito e estritamente > 0 Pa.")
+                raise ValueError("Vector pressure_out must be finite and strictly > 0 Pa.")
         else:
             raise ValueError(
-                f"pressure_out deve ser escalar ou ter shape ({self.geom.n_ch},), recebido {p_raw.shape}."
+                f"pressure_out must be scalar or have shape ({self.geom.n_ch},), got {p_raw.shape}."
             )
 
         if not (np.all(np.isfinite(m_in)) and np.all(np.isfinite(h_in))):
-            raise ValueError("Condições de contorno contêm valores não finitos.")
+            raise ValueError("Boundary conditions contain non-finite values.")
         if np.any(m_in < 0.0):
-            raise ValueError("mass_flow_in deve ser não negativo (>= 0 kg/s).")
+            raise ValueError("mass_flow_in must be non-negative (>= 0 kg/s).")
         if not np.any(self.geom.inlet_blocked != 0) and np.any(m_in <= 0.0):
-            raise ValueError("mass_flow_in deve ser estritamente positivo (> 0 kg/s).")
+            raise ValueError("mass_flow_in must be strictly positive (> 0 kg/s).")
         if float(np.sum(m_in)) <= 0.0:
-            raise ValueError("mass_flow_in total de entrada deve ser estritamente positivo (> 0 kg/s).")
+            raise ValueError("Total inlet mass_flow_in must be strictly positive (> 0 kg/s).")
 
         self.state.mass_flow[0, :] = m_in
         self.state.enthalpy[0, :] = h_in
         self.state.pressure[-1, :] = p_arr
         if p_raw.ndim == 1 and bool(np.all(self.state.pressure[:-1, :] == 0.0)):
-            # Em partida fria com pressure_out vetorial, inicializa o interior com a média
-            # para evitar choque lateral artificial nos planos axiais n = 0..n_z-1.
+            # On a cold start with vector pressure_out, initialize the interior to the mean
+            # to avoid an artificial lateral shock on axial planes n = 0..n_z-1.
             self.state.pressure[:-1, :] = float(np.mean(p_arr))
 
     def get_outlet_boundary(self) -> dict[str, NDArray[np.float64]]:
-        """Retorna campos de fronteira de saída (`n = n_z`) e entrada (`n = 0`) em SI."""
+        """Return outlet (`n = n_z`) and inlet (`n = 0`) boundary fields in SI."""
         return {
             "mass_flow": np.ascontiguousarray(self.state.mass_flow[-1, :], dtype=np.float64).copy(),
             "enthalpy": np.ascontiguousarray(self.state.enthalpy[-1, :], dtype=np.float64).copy(),
@@ -1270,7 +1348,7 @@ class SubchannelSession:
         dh_z: NDArray[np.float64] | None = None,
         gap_width_z: NDArray[np.float64] | None = None,
     ) -> None:
-        """Aplica deformação geométrica axial 2D a partir de `_base_geom` preservando bocal/aranha."""
+        """Apply 2D axial geometric deformation from `_base_geom`, preserving nozzle/spider state."""
         deformed = self._base_geom.with_axial_deformation(
             area_z=area_z,
             wetted_perim_z=wetted_perim_z,
@@ -1285,7 +1363,7 @@ class SubchannelSession:
         )
 
     def clear_axial_geometry_deformation(self) -> None:
-        """Remove deformação axial 2D restaurando `_base_geom` (preservando bocal/aranha)."""
+        """Clear 2D axial deformation and restore `_base_geom` (preserving nozzle/spider state)."""
         self.geom = replace(
             self._base_geom,
             outlet_k_loss=self.geom.outlet_k_loss.copy(),
@@ -1302,7 +1380,7 @@ class SubchannelSession:
         NDArray[np.bool_],
         NDArray[np.float64],
     ]:
-        """Retorna `(ptr, idx, weights, power_scale, is_gt, r_base)` para feixe ou núcleo."""
+        """Return `(ptr, idx, weights, power_scale, is_gt, r_base)` for bundle or core."""
         if self.core_model is not None:
             topo = self.core_model.rod_topology
             if topo.rod_diameter is not None:
@@ -1357,7 +1435,7 @@ class SubchannelSession:
                 r_base = np.full(n_rods, 4.75e-3, dtype=np.float64)
             return ptr, idx, w, np.ones(n_rods, dtype=np.float64), is_gt, r_base
         raise ValueError(
-            "Topologia de varetas indisponível: use `from_assembly(...)` ou `from_core(...)`."
+            "Rod topology unavailable: use `from_assembly(...)` or `from_core(...)`."
         )
 
     def apply_rod_radius_deformation(
@@ -1367,7 +1445,7 @@ class SubchannelSession:
         min_area: float = 1.0e-7,
         min_gap: float = 1.0e-5,
     ) -> None:
-        """Atualiza geometria axial 2D a partir de `delta_r_clad` [m] sobre `_base_geom`."""
+        """Update 2D axial geometry from `delta_r_clad` [m] relative to `_base_geom`."""
         n_z = self._base_geom.n_z
         n_ch = self._base_geom.n_ch
         n_gap = self._base_geom.n_gap
@@ -1383,14 +1461,14 @@ class SubchannelSession:
             dr = np.ascontiguousarray(dr_arr, dtype=np.float64)
         else:
             raise ValueError(
-                f"delta_r_clad deve ter shape ({n_z}, {n_rods}), recebido {dr_arr.shape}."
+                f"delta_r_clad must have shape ({n_z}, {n_rods}), got {dr_arr.shape}."
             )
         if not np.all(np.isfinite(dr)):
-            raise ValueError("delta_r_clad contém valores não finitos (NaN/Inf).")
+            raise ValueError("delta_r_clad contains non-finite values (NaN/Inf).")
 
         r_new = r_base[None, :] + dr
         if np.any(r_new <= 0.0):
-            raise ValueError("Deformação inválida: raio externo da vareta <= 0 m.")
+            raise ValueError("Invalid deformation: rod outer radius <= 0 m.")
 
         area_z = np.broadcast_to(self._base_geom.area[None, :], (n_z, n_ch)).copy()
         pw_z = np.broadcast_to(self._base_geom.wetted_perim[None, :], (n_z, n_ch)).copy()
@@ -1413,10 +1491,10 @@ class SubchannelSession:
 
         if np.any(area_z < min_area):
             raise ValueError(
-                f"Colapso de subcanal detectado: min(area_z) = {float(np.min(area_z)):.3e} m² < {min_area:.3e} m²."
+                f"Subchannel collapse detected: min(area_z) = {float(np.min(area_z)):.3e} m² < {min_area:.3e} m²."
             )
         if np.any(pw_z <= 0.0) or np.any(ph_z < 0.0):
-            raise ValueError("Perímetro inválido após deformação radial das varetas.")
+            raise ValueError("Invalid perimeter after radial rod deformation.")
         dh_z = 4.0 * area_z / pw_z
 
         gw_z = np.broadcast_to(self._base_geom.gap_width[None, :], (n_z, n_gap)).copy()
@@ -1444,8 +1522,8 @@ class SubchannelSession:
                             gw_z[:, g] -= dr_3d[:, iy, ix - 1] + dr_3d[:, iy, ix]
                         g += 1
         elif self.core_model is not None and n_gap > 0:
-            # Redução média conservativa proporcional à variação de área dos subcanais adjacentes
-            # para gaps em núcleos multi-escala sem mapeamento explícito gap->par de pinos.
+            # Conservative average reduction proportional to adjacent subchannel area variation
+            # for gaps in multi-scale cores without an explicit gap->pin-pair mapping.
             gf = self._base_geom.gap_from
             gt = self._base_geom.gap_to
             ratio_i = np.sqrt(np.maximum(area_z[:, gf] / self._base_geom.area[None, gf], 1.0e-6))
@@ -1454,7 +1532,7 @@ class SubchannelSession:
 
         if n_gap > 0 and np.any(gw_z < min_gap):
             raise ValueError(
-                f"Contato/colapso de gap detectado: min(gap_width_z) = {float(np.min(gw_z)):.3e} m < {min_gap:.3e} m."
+                f"Gap contact/collapse detected: min(gap_width_z) = {float(np.min(gw_z)):.3e} m < {min_gap:.3e} m."
             )
 
         self.set_axial_geometry_deformation(
@@ -1468,7 +1546,7 @@ class SubchannelSession:
     def _project_rod_field_to_channels(
         self, rod_field: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """Projeta campo intensivo por vareta `(n_z, n_rods)` para `(n_z, n_ch)` por média ponderada."""
+        """Project an intensive per-rod field `(n_z, n_rods)` onto `(n_z, n_ch)` by weighted average."""
         ptr, idx, weights, _, is_gt, _ = self._build_rod_csr_topology()
         n_z = self.geom.n_z
         n_ch = self.geom.n_ch
@@ -1496,7 +1574,7 @@ class SubchannelSession:
         t_clad_outer: NDArray[np.float64] | None = None,
         t_fuel_doppler: NDArray[np.float64] | None = None,
     ) -> None:
-        """Ativa/desativa modo Robin-Neumann onde um solver externo (OFFBEAT) fornece `q'_wall`."""
+        """Enable/disable Robin-Neumann mode where an external solver (OFFBEAT) supplies `q'_wall`."""
         if q_wall_rod is None:
             self._external_fuel_solver = False
             self._external_q_wall_rod = None
@@ -1517,10 +1595,10 @@ class SubchannelSession:
             q_flat = np.ascontiguousarray(q_arr, dtype=np.float64)
         else:
             raise ValueError(
-                f"q_wall_rod deve ter shape ({n_z}, {n_rods}), recebido {q_arr.shape}."
+                f"q_wall_rod must have shape ({n_z}, {n_rods}), got {q_arr.shape}."
             )
         if not np.all(np.isfinite(q_flat)) or np.any(q_flat < 0.0):
-            raise ValueError("q_wall_rod deve ser finito e não negativo (>= 0 W/m).")
+            raise ValueError("q_wall_rod must be finite and non-negative (>= 0 W/m).")
 
         self._external_fuel_solver = True
         self._external_q_wall_rod = q_flat.copy()
@@ -1531,7 +1609,7 @@ class SubchannelSession:
         if t_clad_outer is not None:
             tc_arr = np.asarray(t_clad_outer, dtype=np.float64).reshape(n_z, n_rods)
             if not np.all(np.isfinite(tc_arr)):
-                raise ValueError("t_clad_outer externo contém valores não finitos.")
+                raise ValueError("External t_clad_outer contains non-finite values.")
             self._external_t_clad_outer = np.ascontiguousarray(tc_arr, dtype=np.float64).copy()
             self.state.t_clad_outer[:, :] = self._project_rod_field_to_channels(
                 self._external_t_clad_outer
@@ -1542,7 +1620,7 @@ class SubchannelSession:
     def set_external_fuel_doppler_temperature(
         self, t_fuel_doppler: NDArray[np.float64] | None
     ) -> None:
-        """Define temperatura efetiva Doppler externa por vareta `(n_z, n_rods)` (ex.: OFFBEAT -> OpenMC)."""
+        """Set external effective Doppler temperature per rod `(n_z, n_rods)` (e.g., OFFBEAT -> OpenMC)."""
         if t_fuel_doppler is None:
             self._external_t_fuel_doppler = None
             return
@@ -1558,17 +1636,17 @@ class SubchannelSession:
             tf_flat = np.ascontiguousarray(tf_arr, dtype=np.float64)
         else:
             raise ValueError(
-                f"t_fuel_doppler deve ter shape ({n_z}, {n_rods}), recebido {tf_arr.shape}."
+                f"t_fuel_doppler must have shape ({n_z}, {n_rods}), got {tf_arr.shape}."
             )
         if not np.all(np.isfinite(tf_flat)):
-            raise ValueError("t_fuel_doppler externo contém valores não finitos.")
+            raise ValueError("External t_fuel_doppler contains non-finite values.")
         self._external_t_fuel_doppler = tf_flat.copy()
         self.state.t_fuel_avg[:, :] = self._project_rod_field_to_channels(
             self._external_t_fuel_doppler
         )
 
     def compute_conservation_errors(self) -> tuple[float, float]:
-        """Calcula os erros relativos globais de conservação de massa e energia (estacionário)."""
+        """Compute global relative mass and energy conservation errors (steady state)."""
         m_in_tot = float(np.sum(self.state.mass_flow[0, :]))
         m_out_tot = float(np.sum(self.state.mass_flow[-1, :]))
         mass_err = abs(m_out_tot - m_in_tot) / max(abs(m_in_tot), 1e-30)
@@ -1581,7 +1659,7 @@ class SubchannelSession:
         return mass_err, energy_err
 
     def _compute_feedback_averages(self) -> tuple[float, float, float]:
-        """Calcula `(T_doppler, T_cool, rho_cool)` médios para feedback da cinética pontual 0D."""
+        """Compute mean `(T_doppler, T_cool, rho_cool)` for 0D point-kinetics feedback."""
         fb = self.get_neutronics_feedback()
         t_cool_avg = float(np.mean(fb["t_cool"]))
         rho_cool_avg = float(np.mean(fb["rho_cool"]))
@@ -1613,7 +1691,7 @@ class SubchannelSession:
                 q_wall_rod.reshape(self.geom.n_z, n_r, n_r),
                 guide_tube_mask=self.guide_tube_mask,
             )
-        raise ValueError("Mapeamento de potência das varetas requer n_rods_side ou core_model.")
+        raise ValueError("Rod power mapping requires n_rods_side or core_model.")
 
     def compute_transient_conservation_errors(
         self,
@@ -1624,7 +1702,7 @@ class SubchannelSession:
         q_ch_gen: NDArray[np.float64],
         dt: float,
     ) -> tuple[float, float, float, float]:
-        """Calcula `(mass_err, energy_total_err, energy_fluid_err, energy_rod_err)` no passo `dt`."""
+        """Compute `(mass_err, energy_total_err, energy_fluid_err, energy_rod_err)` over step `dt`."""
         inv_dt = 1.0 / float(dt)
         vol = self.geom.dz[:, None] * self.geom.effective_area_2d()
         m_acc_tot = float(
@@ -1750,7 +1828,7 @@ class SubchannelSession:
         q_gamma = self._q_gamma.copy()
         q_ch_gen = self._q_ch_gen.copy()
 
-        # Pre-resolve core rod arrays fora do laço Picard
+        # Pre-resolve core rod arrays outside the Picard loop
         core_rod_args: tuple[Any, ...] | None = None
         if has_fuel and self.core_model is not None and self.fuel_spec is not None:
             topo = self.core_model.rod_topology
@@ -1776,9 +1854,9 @@ class SubchannelSession:
 
         for pic_it in range(1, max_pic + 1):
             if cancel_event is not None and cancel_event.is_set():
-                raise SimulationCancelledError("Simulação transiente cancelada no laço Picard.")
+                raise SimulationCancelledError("Transient simulation cancelled in the Picard loop.")
 
-            # 1. Cinética pontual 0D e/ou calor de decaimento
+            # 1. 0D point kinetics and/or decay heat
             if has_kin and self.kinetics_spec is not None and kin_old is not None:
                 td_raw, tm_raw, rm_raw = self._compute_feedback_averages()
                 if has_pke and pic_it >= 2 and td_eff is not None and tm_eff is not None and rm_eff is not None:
@@ -1805,8 +1883,8 @@ class SubchannelSession:
                 p_rel = kin_new.power_total_rel
                 if not (math.isfinite(p_rel) and 0.0 <= p_rel <= 1.0e6):
                     raise ValueError(
-                        f"Potência relativa inválida ou extrema na cinética pontual (p_rel={p_rel}). "
-                        "Verifique a magnitude/unidade de rho_ext ou reduza dt."
+                        f"Invalid or extreme relative power in point kinetics (p_rel={p_rel}). "
+                        "Check the magnitude/unit of rho_ext or reduce dt."
                     )
                 if self._q_rod_ref is not None:
                     q_rod_gen = p_rel * self._q_rod_ref
@@ -1818,7 +1896,7 @@ class SubchannelSession:
                     q_ch_gen = p_rel * self._q_ch_ref
                     self._q_ch_gen[:, :] = q_ch_gen
 
-            # 2. Condução radial 1D transiente na vareta -> fluxo real q'_wall
+            # 2. 1D transient radial rod conduction -> actual heat flux q'_wall
             q_wall_ch_new: NDArray[np.float64]
             if has_fuel and self.fuel_spec is not None and q_rod_gen is not None and fuel_old is not None:
                 if core_rod_args is not None:
@@ -1845,6 +1923,9 @@ class SubchannelSession:
                         rod_clad_mat_id=cid,
                         parallel=self.config.parallel,
                         two_phase=self.config.two_phase,
+                        burnup_j_kg=self._fuel_burnup_j_kg,
+                        heat_transfer_model=self.config.heat_transfer_model,
+                        boiling_htc_model=self.config.boiling_htc_model,
                     )
                 else:
                     assert self.n_rods_side is not None
@@ -1859,6 +1940,9 @@ class SubchannelSession:
                         n_rods_side=self.n_rods_side,
                         guide_tube_mask=self.guide_tube_mask,
                         two_phase=self.config.two_phase,
+                        burnup_j_kg=self._fuel_burnup_j_kg,
+                        heat_transfer_model=self.config.heat_transfer_model,
+                        boiling_htc_model=self.config.boiling_htc_model,
                     )
                 q_wall_rod = (
                     self.fuel_state.wall_linear_power
@@ -1876,7 +1960,7 @@ class SubchannelSession:
                 q_wall_ch_new = q_ch_gen
                 self.state.linear_power[:, :] = q_ch_gen
 
-            # 3. Solver SIMPLE transiente do fluido
+            # 3. Transient fluid SIMPLE solver
             metrics = dict(
                 self.backend.solve_transient_step(
                     self.geom,
@@ -1895,20 +1979,20 @@ class SubchannelSession:
                 it_m = int(metrics.get("iterations", 0.0))
                 if not (math.isfinite(rp_m) and math.isfinite(rh_m)):
                     self.last_failure_reason = (
-                        f"Divergência numérica (campos não finitos) no passo dt={dt_s:.4g} s "
+                        f"Numerical divergence (non-finite fields) at step dt={dt_s:.4g} s "
                         f"(iter {it_m})."
                     )
                 else:
                     self.last_failure_reason = (
-                        f"Solver SIMPLE transiente não convergiu em dt={dt_s:.4g} s após {it_m} "
-                        f"iterações (res_P={rp_m:.2e}, res_H={rh_m:.2e})."
+                        f"Transient SIMPLE solver did not converge at dt={dt_s:.4g} s after {it_m} "
+                        f"iterations (res_P={rp_m:.2e}, res_H={rh_m:.2e})."
                     )
                 return metrics
 
             if not (has_fuel or has_kin):
                 break
 
-            # 4. Critério de convergência Picard
+            # 4. Picard convergence criterion
             max_dt_clad = 0.0
             rel_dq_wall = 0.0
             if has_fuel and self.fuel_state is not None:
@@ -1941,7 +2025,7 @@ class SubchannelSession:
         if not pic_converged:
             metrics["converged"] = 0.0
             self.last_failure_reason = (
-                f"Acoplamento Picard não convergiu em {max_pic} iterações (dt={dt_s:.4g} s, "
+                f"Picard coupling did not converge in {max_pic} iterations (dt={dt_s:.4g} s, "
                 f"Δn_rel={dn_rel:.2e}, ΔT_fb={fb_err:.2e} K)."
             )
 
@@ -1984,7 +2068,7 @@ class SubchannelSession:
         return metrics
 
     def solve(self, dt: float | None = None) -> dict[str, float]:
-        """Executa solução estacionária (`dt=None`) ou passo transiente (`dt > 0`)."""
+        """Run a steady-state solve (`dt=None`) or a transient step (`dt > 0`)."""
         return self.solve_monitored(dt=dt)
 
     def solve_monitored(
@@ -1994,15 +2078,15 @@ class SubchannelSession:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, float]:
-        """Executa solução estacionária ou passo transiente com monitoramento e cancelamento."""
+        """Run a steady-state solve or transient step with monitoring and cancellation."""
         if dt is not None and (dt <= 0.0 or not np.isfinite(dt)):
-            raise ValueError(f"Passo de tempo dt deve ser positivo e finito, recebido {dt}.")
+            raise ValueError(f"Time step dt must be positive and finite, got {dt}.")
 
         if float(np.sum(self.state.mass_flow[0, :])) <= 0.0 or np.any(
             self.state.pressure[-1, :] <= 0.0
         ):
             raise ValueError(
-                "Condições de contorno não configuradas: chame `set_inlet_bc(...)` antes de "
+                "Boundary conditions not configured: call `set_inlet_bc(...)` before "
                 "`solve()`."
             )
 
@@ -2020,7 +2104,7 @@ class SubchannelSession:
             )
             if cancel_event is not None and cancel_event.is_set():
                 raise SimulationCancelledError(
-                    "Simulação interrompida pelo usuário antes da condução 1D."
+                    "Simulation interrupted by the user before 1D conduction."
                 )
             mass_err, energy_err = self.compute_conservation_errors()
             metrics["mass_balance_error"] = mass_err
@@ -2056,6 +2140,9 @@ class SubchannelSession:
                     rod_clad_mat_id=rod_c_mid,
                     parallel=self.config.parallel,
                     two_phase=self.config.two_phase,
+                    burnup_j_kg=self._fuel_burnup_j_kg,
+                    heat_transfer_model=self.config.heat_transfer_model,
+                    boiling_htc_model=self.config.boiling_htc_model,
                 )
                 fuel_cols = ~topo.rod_is_guide_tube
                 if np.any(fuel_cols):
@@ -2079,6 +2166,9 @@ class SubchannelSession:
                     n_rods_side=self.n_rods_side,
                     guide_tube_mask=self.guide_tube_mask,
                     two_phase=self.config.two_phase,
+                    burnup_j_kg=self._fuel_burnup_j_kg,
+                    heat_transfer_model=self.config.heat_transfer_model,
+                    boiling_htc_model=self.config.boiling_htc_model,
                 )
                 metrics["max_t_fuel_centerline"] = float(np.max(self.fuel_state.t_fuel_centerline))
                 metrics["max_t_clad_outer"] = float(np.max(self.fuel_state.t_clad_outer))
@@ -2109,12 +2199,12 @@ class SubchannelSession:
             self.last_metrics = metrics
             return dict(metrics)
 
-        # ---- Modo Transiente (dt > 0) ----
+        # ---- Transient Mode (dt > 0) ----
         auto_init = 0.0
         if not self._initialized:
             warnings.warn(
-                "SubchannelSession.solve(dt > 0) chamado em estado frio; "
-                "executando solução estacionária inicial com as BCs atuais.",
+                "SubchannelSession.solve(dt > 0) called in a cold state; "
+                "running an initial steady-state solve with the current BCs.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2146,7 +2236,7 @@ class SubchannelSession:
                 self.restore_checkpoint(cp_outer)
                 raise
             except ValueError as exc:
-                # Violação física (ex.: reversão / superaquecimento) durante sub-stepping
+                # Physical violation (e.g., flow reversal / superheat) during sub-stepping
                 self.last_failure_reason = str(exc)
                 if self.config.transient_auto_substep and dt_s > dt_min * (1.0 + 1.0e-9):
                     self.restore_checkpoint(cp_sub)
@@ -2161,11 +2251,11 @@ class SubchannelSession:
                 substeps += 1
                 if t_rem <= 1.0e-12 * max(float(dt), 1.0):
                     break
-                # Recuperação suave de dt após sucesso
+                # Smooth dt recovery after success
                 dt_try = min(dt_max, dt_try * 1.25)
                 continue
 
-            # Não convergiu neste subpasso
+            # Did not converge in this substep
             if self.config.transient_auto_substep and dt_s > dt_min * (1.0 + 1.0e-9):
                 self.restore_checkpoint(cp_sub)
                 dt_try = max(0.5 * dt_s, dt_min)
@@ -2174,7 +2264,7 @@ class SubchannelSession:
             self.restore_checkpoint(cp_outer)
             if not self.last_failure_reason:
                 self.last_failure_reason = (
-                    f"Não convergência no passo transiente em t={self.time:.3f} s "
+                    f"Non-convergence in transient step at t={self.time:.3f} s "
                     f"(dt_min={dt_min:.3g} s)."
                 )
             last_m["converged"] = 0.0
@@ -2194,7 +2284,7 @@ class SubchannelSession:
         return dict(last_m)
 
     def get_neutronics_feedback(self) -> dict[str, NDArray[np.float64]]:
-        """Retorna campos centrados no volume `{'t_fuel', 't_cool', 'rho_cool'}` em SI."""
+        """Return cell-centered fields `{'t_fuel', 't_cool', 'rho_cool'}` in SI."""
         t_cool = np.ascontiguousarray(
             0.5 * (self.state.temperature[:-1, :] + self.state.temperature[1:, :]),
             dtype=np.float64,
@@ -2219,14 +2309,20 @@ class SubchannelSession:
         }
 
     def get_structural_boundary(self) -> dict[str, NDArray[np.float64]]:
-        """Retorna `{'t_clad_outer', 'pressure', 'htc', 't_bulk'}` em SI para acoplamento termo-estrutural."""
+        """Return `{'t_clad_outer', 'pressure', 'htc', 't_bulk'}` in SI for thermo-structural coupling."""
         p_mid = 0.5 * (self.state.pressure[:-1, :] + self.state.pressure[1:, :])
         t_mid = 0.5 * (self.state.temperature[:-1, :] + self.state.temperature[1:, :])
 
         if self.n_rods_side is not None or self.core_model is not None:
             ptr, idx, weights, _, _, _ = self._build_rod_csr_topology()
             t_bulk_rod, p_rod, htc_db_rod = compute_rod_coolant_bulk_and_htc(
-                self.geom, self.state, self.fluid, ptr, idx, weights
+                self.geom,
+                self.state,
+                self.fluid,
+                ptr,
+                idx,
+                weights,
+                heat_transfer_model=self.config.heat_transfer_model,
             )
             if self.fuel_state is not None and not self._external_fuel_solver:
                 t_clad = np.ascontiguousarray(self.fuel_state.t_clad_outer, dtype=np.float64).copy()
@@ -2256,7 +2352,7 @@ class SubchannelSession:
         }
 
     def get_system_response(self) -> dict[str, float]:
-        """Retorna resposta integrada do núcleo em SI para códigos de sistema (FMI)."""
+        """Return integrated core response in SI for system codes (FMI)."""
         m_in = self.state.mass_flow[0, :]
         m_out = self.state.mass_flow[-1, :]
         m_in_tot = max(float(np.sum(m_in)), 1e-30)

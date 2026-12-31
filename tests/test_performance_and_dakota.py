@@ -46,11 +46,11 @@ from pysubchannel.session import SubchannelSession
 
 
 def test_performance_evaluator_analytical_pumping_power_margins_and_pec() -> None:
-    """Valida W_pump, Q/W_pump, PEC de Webb (=1.0 em feixe liso) e margens de DesignLimits."""
+    """Validate W_pump, Q/W_pump, Webb PEC (=1.0 for bare bundle), and DesignLimits margins."""
     fluid = build_analytic_pwr_table(constant_properties=True)
     cfg = SolverConfig(max_outer_iter=150, tol_pressure=1e-10, tol_enthalpy=1e-10, two_phase=True)
 
-    # 1. Feixe liso (sem grades) -> PEC intrínseco == 1.0 e W_pump analítico exato
+    # 1. Bare bundle (no grids) -> intrinsic PEC == 1.0 and exact analytical W_pump
     assy_bare = PWRAssembly(
         n_rods=2,
         pitch=12.6e-3,
@@ -89,7 +89,7 @@ def test_performance_evaluator_analytical_pumping_power_margins_and_pec() -> Non
         rel_tol=1e-11,
     )
 
-    # 2. Feixe com grades MV comparado à referência explícita (Webb PEC) e violação de margem
+    # 2. Bundle with MV grids compared to explicit reference (Webb PEC) and margin violation
     assy_grid = PWRAssembly(
         n_rods=2,
         pitch=12.6e-3,
@@ -115,7 +115,7 @@ def test_performance_evaluator_analytical_pumping_power_margins_and_pec() -> Non
         sess_g.state,
         sess_g.fuel_state,
         m_g,
-        limits=DesignLimits(delta_p_max_pa=1000.0),  # Força violação de ΔP
+        limits=DesignLimits(delta_p_max_pa=1000.0),  # Force ΔP violation
         baseline=baseline,
     )
     expected_pec = (rep_g.htc_mean_w_m2k / baseline.htc_ref_w_m2k) / (
@@ -127,7 +127,7 @@ def test_performance_evaluator_analytical_pumping_power_margins_and_pec() -> Non
 
 
 def test_dakota_params_parser_standard_aprepro_batch_and_fail_writer(tmp_path: Path) -> None:
-    """Valida leitura Dakota (padrão, aprepro e batch) e escrita com token estrito FAIL."""
+    """Validate Dakota parsing (standard, aprepro, and batch) and writing with strict FAIL token."""
     std_file = tmp_path / "params_std.in"
     std_file.write_text(
         "  2 variables\n"
@@ -188,7 +188,9 @@ def _make_fast_study_spec(tmp_path: Path) -> OptimizationCaseSpec:
             "log_csv": str(tmp_path / "history.csv"),
             "log_jsonl": str(tmp_path / "history.jsonl"),
             "base_config": {
-                "assembly": {
+                "case": {"name": "fast_dakota_base"},
+                "geometry": {
+                    "type": "bundle",
                     "n_rods": 2,
                     "pitch": 12.6e-3,
                     "rod_diameter": 9.5e-3,
@@ -204,7 +206,7 @@ def _make_fast_study_spec(tmp_path: Path) -> OptimizationCaseSpec:
                 "operating": {
                     "pressure_out": 15.5e6,
                     "mass_flux": 3200.0,
-                    "t_inlet_k": 569.15,
+                    "t_inlet": 569.15,
                     "q_rod_avg": 20.0e3,
                     "axial_profile": "sine",
                     "radial_profile": "uniform",
@@ -253,7 +255,7 @@ def _make_fast_study_spec(tmp_path: Path) -> OptimizationCaseSpec:
 
 
 def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> None:
-    """Valida YAML roundtrip, cache .npz, warm-start, FAIL limpo e CLI pysubchannel-dakota."""
+    """Validate YAML round-trip, .npz cache, warm-start, clean FAIL, and pysubchannel-dakota CLI."""
     spec = _make_fast_study_spec(tmp_path)
     yaml_path = save_case_spec(spec, tmp_path / "case.yaml")
     loaded = load_case_spec(yaml_path)
@@ -261,13 +263,11 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
     assert len(loaded.variables) == 2
 
     ev = DakotaEvaluator(loaded)
-    assert (tmp_path / "fluid_cache.npz").is_file()
-
     recs = ev.evaluate_batch(
         [
             {"vane_angle_deg": 20.0, "blockage_ratio": 0.20},
             {"vane_angle_deg": 30.0, "blockage_ratio": 0.24},
-            {"vane_angle_deg": 25.0, "blockage_ratio": 0.95},  # Inválido (>= 0.9) -> FAIL
+            {"vane_angle_deg": 25.0, "blockage_ratio": 0.95},  # Invalid (>= 0.9) -> FAIL
         ],
         eval_ids=["1", "2", "3"],
     )
@@ -278,14 +278,14 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
     assert (tmp_path / "history.csv").is_file()
     assert (tmp_path / "history.jsonl").is_file()
 
-    # Gerador de decks Dakota para todos os métodos
+    # Dakota deck generator for all methods
     for dmethod in ("lhs", "multidim", "pattern_search", "moga", "pareto_set", "optpp"):
         deck = generate_dakota_deck(loaded, method=dmethod, samples=12, concurrency=2)
         assert "failure_capture recover" in deck
         assert "evaluation_concurrency = 2" in deck
         assert "vane_angle_deg" in deck
 
-    # CLI em modo batch (1 válida + 1 inválida -> FAIL)
+    # CLI in batch mode (1 valid + 1 invalid -> FAIL)
     params_in = tmp_path / "cli_params.in"
     params_in.write_text(
         "2 variables\n22.0 vane_angle_deg\n0.20 blockage_ratio\n"
@@ -302,7 +302,7 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
     assert "min_dnbr" in out_txt
     assert "# evaluation 2\nFAIL" in out_txt
 
-    # Exemplo oficial em examples/optimization_dakota/ carrega sem erros e é multi-objetivo (MOGA)
+    # Official example in examples/optimization_dakota/ loads without errors and is multi-objective (MOGA)
     example_dir = Path(__file__).resolve().parent.parent / "examples" / "optimization_dakota"
     ex_spec = load_case_spec(example_dir / "spacer_grid_study.yaml")
     assert ex_spec.name == "spacer_grid_mv_optimization"
@@ -315,12 +315,12 @@ def test_dakota_evaluator_cache_warm_start_logs_fail_and_cli(tmp_path: Path) -> 
 
 
 def test_study_runner_sweep_lhs_scipy_and_mocked_dakota_binary(tmp_path: Path) -> None:
-    """Valida StudyRunner (sweep_1d, LHS paralelo, SciPy e binário Dakota mockado)."""
+    """Validate StudyRunner (sweep_1d, parallel LHS, SciPy, and mocked Dakota binary)."""
     spec = replace(_make_fast_study_spec(tmp_path), log_csv=None, log_jsonl=None)
     fluid = build_analytic_pwr_table()
     runner = StudyRunner(fluid=fluid)
 
-    # 1. Varredura 1D com callback de progresso
+    # 1. 1D sweep with progress callback
     seen_events: list[dict[str, object]] = []
     res_1d = runner.run(spec, method="sweep_1d", n_samples=3, on_progress=seen_events.append)
     assert res_1d.n_total == 3
@@ -328,18 +328,18 @@ def test_study_runner_sweep_lhs_scipy_and_mocked_dakota_binary(tmp_path: Path) -
     assert len(seen_events) == 3
     assert res_1d.best_record is not None
 
-    # 2. LHS com 2 workers paralelos
+    # 2. LHS with 2 parallel workers
     res_lhs = runner.run(spec, method="lhs", n_samples=4, n_workers=2, seed=7)
     assert res_lhs.n_total == 4
     assert res_lhs.n_ok == 4
 
-    # 3. Otimização SciPy
+    # 3. SciPy optimization
     res_opt = runner.run(spec, method="scipy_opt", n_samples=6)
     assert res_opt.n_total >= 4
     assert res_opt.n_ok >= 4
     assert res_opt.best_record is not None
 
-    # 4. Execução via binário externo Dakota (mockado por script Python que chama o driver real)
+    # 4. Execution via external Dakota binary (mocked by a Python script that invokes the real driver)
     mock_dakota = tmp_path / "mock_dakota.py"
     mock_dakota.write_text(
         "import re, subprocess, sys\n"
@@ -379,7 +379,7 @@ def test_study_runner_sweep_lhs_scipy_and_mocked_dakota_binary(tmp_path: Path) -
 
 
 def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None:
-    """Valida endpoints HTTP, streaming SSE em tempo real e exportação Dakota/CSV na GUI."""
+    """Validate HTTP endpoints, real-time SSE streaming, and Dakota/CSV export in the GUI."""
     httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path)
     port = int(httpd.server_address[1])
     base = f"http://127.0.0.1:{port}"
@@ -387,13 +387,13 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
     thread.start()
 
     try:
-        # 1. /api/bootstrap expõe catálogo de variáveis e status do binário Dakota
+        # 1. /api/bootstrap exposes variable catalog and Dakota binary status
         with urlopen(f"{base}/api/bootstrap") as resp:
             boot_data = json.loads(resp.read().decode("utf-8"))
             assert "dakota_available" in boot_data
             assert len(boot_data["optimization_variables"]) >= 10
 
-        # 2. /api/case/run retorna bloco `performance` com PEC e margens
+        # 2. /api/case/run returns `performance` block with PEC and margins
         pwr_yaml = (
             "case:\n  name: pwr_3x3_perf\n"
             "geometry:\n  type: bundle\n  n_rods: 3\n  pitch: 12.6 mm\n"
@@ -414,19 +414,20 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
             assert sim_res["performance"]["pumping_power_w"] > 0.0
             assert sim_res["performance"]["pec_index"] > 0.0
 
-        # 3. Inicia estudo multi-objetivo NSGA-II via POST /api/study/start
+        # 3. Start multi-objective NSGA-II study via POST /api/study/start
+        study_base_yaml = (
+            "case:\n  name: gui_http_moo_base\n"
+            "geometry:\n  type: bundle\n  n_rods: 2\n  pitch: 12.6 mm\n"
+            "  rod_diameter: 9.5 mm\n  height: 3.66 m\n  n_z: 6\n"
+            "  boundary_condition: symmetry\n"
+            "spacer_grids:\n  preset: none\n  n_grids: 0\n"
+            "operating:\n  pressure_out: 15.5 MPa\n  mass_flux: 3200.0\n"
+            "  t_inlet: 296 C\n  q_rod_avg: 20 kW/m\n"
+            "fluid:\n  source: analytic\nfuel:\n  enabled: false\n"
+        )
         study_payload = {
             "name": "gui_http_moo_test",
-            "base_request": {
-                "preset": "pwr_3x3",
-                "n_rods": 2,
-                "n_z": 6,
-                "boundary_condition": "symmetry",
-                "spacer_grid_preset": "none",
-                "fluid_source": "analytic",
-                "solve_fuel": False,
-                "q_rod_kw_m": 20.0,
-            },
+            "base_yaml": study_base_yaml,
             "method": "nsga2",
             "dakota_method": "moga",
             "pareto_selection": "utopia",
@@ -450,7 +451,7 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
             assert started["is_multi_objective"] is True
             assert len(started["objectives"]) == 2
 
-        # 4. Consome streaming SSE real em GET /api/study/stream/<job_id>
+        # 4. Consume real SSE stream at GET /api/study/stream/<job_id>
         sse_events: list[dict[str, object]] = []
         with urlopen(f"{base}/api/study/stream/{job_id}", timeout=30) as resp:
             assert "text/event-stream" in resp.headers.get("Content-Type", "")
@@ -472,7 +473,7 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
         assert pareto_payload["n_front"] >= 2
         assert pareto_payload["recommended_eval_id"] in pareto_payload["front_eval_ids"]
 
-        # 5. Exporta e baixa .yaml, _dakota.in (MOGA), _history.csv e _pareto.csv
+        # 5. Export and download .yaml, _dakota.in (MOGA), _history.csv, and _pareto.csv
         exp_req = Request(
             f"{base}/api/study/export",
             data=json.dumps({"job_id": job_id}).encode("utf-8"),
@@ -500,7 +501,7 @@ def test_gui_optimization_tab_http_sse_and_dakota_export(tmp_path: Path) -> None
 
 
 def test_pareto_analysis_dominance_selection_criteria_and_hypervolume(tmp_path: Path) -> None:
-    """Valida dominância Pareto, prioridade de viabilidade, utopia/topsis/knee/pesos e HV exato."""
+    """Validate Pareto dominance, feasibility priority, utopia/topsis/knee/weights, and exact HV."""
     spec = case_spec_from_dict(
         {
             "name": "analytical_pareto",
@@ -524,12 +525,12 @@ def test_pareto_analysis_dominance_selection_criteria_and_hypervolume(tmp_path: 
             wall_time_s=0.01,
         )
 
-    # Frente exata em espaço normalizado:
+    # Exact front in normalized space:
     # #1 -> (0.0, 1.0) [dp=100, dnbr=1.5]
-    # #2 -> (0.2, 0.2) [dp=120, dnbr=2.3]  <-- joelho & compromisso ótimo!
+    # #2 -> (0.2, 0.2) [dp=120, dnbr=2.3]  <-- knee & optimal compromise!
     # #3 -> (1.0, 0.0) [dp=200, dnbr=2.5]
-    # #4 -> dominado por #2 [dp=150, dnbr=2.0]
-    # #5 -> inviável super-bom [dp=50, dnbr=4.0] -> deve ser ignorado pela regra de viabilidade!
+    # #4 -> dominated by #2 [dp=150, dnbr=2.0]
+    # #5 -> infeasible super-good [dp=50, dnbr=4.0] -> must be ignored by feasibility rule!
     recs = [
         _rec("1", 100.0, 1.5, feasible=True),
         _rec("2", 120.0, 2.3, feasible=True),
@@ -548,10 +549,10 @@ def test_pareto_analysis_dominance_selection_criteria_and_hypervolume(tmp_path: 
         assert math.isclose(pa.utopia_point["min_dnbr"], 2.5, rel_tol=1e-12)
         assert math.isclose(pa.nadir_point["delta_p_core_pa"], 200.0, rel_tol=1e-12)
         assert math.isclose(pa.nadir_point["min_dnbr"], 1.5, rel_tol=1e-12)
-        # HV exato em [0, 1]^2 de {(0,1), (0.2,0.2), (1,0)} = (1-0.2)*(1-0.2) = 0.64
+        # Exact HV in [0, 1]^2 for {(0,1), (0.2,0.2), (1,0)} = (1-0.2)*(1-0.2) = 0.64
         assert math.isclose(pa.hypervolume_norm, 0.64, rel_tol=1e-12)
 
-    # Pesos deslocam o ótimo indicado na frente
+    # Weights shift the recommended optimum on the front
     spec_pref_dp = replace(
         spec,
         responses=(
@@ -562,22 +563,22 @@ def test_pareto_analysis_dominance_selection_criteria_and_hypervolume(tmp_path: 
     pa_dp = compute_pareto_analysis(spec_pref_dp, recs, selection_method="weighted_sum")
     assert pa_dp.recommended is not None and pa_dp.recommended.eval_id == "1"
 
-    # Hipervolume 3D exato de vértices + ponto interior (0.2, 0.2, 0.2) = 0.8^3 = 0.512
+    # Exact 3D hypervolume of vertices + interior point (0.2, 0.2, 0.2) = 0.8^3 = 0.512
     pts_3d = np.array(
         [[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.2, 0.2, 0.2]],
         dtype=np.float64,
     )
     assert math.isclose(compute_normalized_hypervolume(pts_3d), 0.512, rel_tol=1e-12)
 
-    # Exportação CSV da frente de Pareto
+    # Pareto front CSV export
     p_csv = write_pareto_csv(tmp_path / "pareto.csv", spec, pa)
     csv_lines = p_csv.read_text(encoding="utf-8").strip().splitlines()
-    assert len(csv_lines) == 4  # cabeçalho + 3 pontos Pareto
+    assert len(csv_lines) == 4  # header + 3 Pareto points
     assert sum(1 for ln in csv_lines[1:] if ln.split(",")[1] == "1") == 1
 
 
 def test_multiobjective_nsga2_dakota_decks_and_cli_pareto(tmp_path: Path) -> None:
-    """Valida NSGA-II multi-objetivo físico (DNBR vs ΔP), decks MOGA/pareto_set e CLI --out-pareto."""
+    """Validate physical multi-objective NSGA-II (DNBR vs ΔP), MOGA/pareto_set decks, and CLI --out-pareto."""
     base_spec = _make_fast_study_spec(tmp_path)
     moo_spec = replace(
         base_spec,
@@ -604,7 +605,7 @@ def test_multiobjective_nsga2_dakota_decks_and_cli_pareto(tmp_path: Path) -> Non
         ),
     )
 
-    # 1. Decks Dakota multi-objetivo (MOGA, pareto_set e pattern_search com pesos automáticos)
+    # 1. Multi-objective Dakota decks (MOGA, pareto_set, and pattern_search with automatic weights)
     moga_deck = generate_dakota_deck(moo_spec, method="moga", samples=30)
     assert "objective_functions = 2" in moga_deck
     assert "sense 'minimize' 'maximize'" in moga_deck
@@ -618,7 +619,7 @@ def test_multiobjective_nsga2_dakota_decks_and_cli_pareto(tmp_path: Path) -> Non
     ps_deck = generate_dakota_deck(moo_spec, method="pattern_search", samples=20)
     assert "weights = 0.5 0.5" in ps_deck
 
-    # 2. Otimizador multi-objetivo nativo NSGA-II com conflito físico real (↑G => ↑DNBR e ↑ΔP)
+    # 2. Native NSGA-II multi-objective optimizer with real physical trade-off (↑G => ↑DNBR and ↑ΔP)
     runner = StudyRunner(fluid=build_analytic_pwr_table())
     ev_list: list[dict[str, object]] = []
     res = runner.run(
@@ -637,7 +638,7 @@ def test_multiobjective_nsga2_dakota_decks_and_cli_pareto(tmp_path: Path) -> Non
     assert res.best_record == res.recommended_record
     assert 0.0 <= res.pareto.hypervolume_norm <= 1.0
 
-    # Verificação matemática estrita: nenhum ponto da Frente de Pareto domina outro da frente
+    # Strict mathematical check: no Pareto-front point dominates another point on the front
     front = res.pareto.front
     for i in range(len(front)):
         a = np.array([front[i].metrics["delta_p_core_pa"], -front[i].metrics["min_dnbr"]])
@@ -647,7 +648,7 @@ def test_multiobjective_nsga2_dakota_decks_and_cli_pareto(tmp_path: Path) -> Non
             b = np.array([front[j].metrics["delta_p_core_pa"], -front[j].metrics["min_dnbr"]])
             assert not dominates(a, b)
 
-    # 3. CLI --run-study com --method nsga2, --pareto-selection topsis e --out-pareto
+    # 3. CLI --run-study with --method nsga2, --pareto-selection topsis, and --out-pareto
     yaml_path = save_case_spec(moo_spec, tmp_path / "moo_case.yaml")
     pareto_csv = tmp_path / "cli_pareto.csv"
     rc = dakota_cli_main(

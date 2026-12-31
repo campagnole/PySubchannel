@@ -1,30 +1,30 @@
-# PySubchannel — Benchmark Test Case 2A: Feixe PWR 5×5 3D (Xie et al., 2023 / Jareteg et al., 2014)
+# PySubchannel — Benchmark Test Case 2A: 3D 5×5 PWR Bundle (Xie et al., 2023 / Jareteg et al., 2014)
 #
-# Especificação de referência: test-case-2a-benchmark-spec.md
+# Reference specification: test-case-2a-benchmark-spec.md
 #
-# Notas de modelagem física:
-#   1. Geometria: arranjo quadrado 5×5 (25 varetas, sem grades espaçadoras) em padrão xadrez:
-#      - 13 pinos de 4% U-235 em (ry + rx) % 2 == 0 (cantos e centro)
-#      - 12 pinos de 2% U-235 em (ry + rx) % 2 == 1
-#      Região ativa de 3.0 m (z ∈ [0.2, 3.2] m). Os refletores axiais de água de 0.2 m
-#      inferior (z ∈ [0.0, 0.2] m) e superior (z ∈ [3.2, 3.4] m) são atualizados no OpenMC
-#      com as médias de entrada e saída pelo script acoplado `run_test_case_2a_openmc.py`.
-#   2. Potência total: 1.25 MW (correção do typo "1.25 W" na Tabela 7 da especificação,
-#      consistente com a Fig. 31 q''' ~ 3.16e8 W/m³ e com `postprocess_test_case_2a.py`).
-#   3. Fluxo mássico de entrada: G = 4559.1 kg/(m²·s) (u_in = 6.0 m/s com rho = 759.85 kg/m³
-#      da Tabela 8, m_dot = 9.5590 kg/s sobre A_flow = 2.09669263e-3 m²), produzindo
-#      T_out,mixed = 566.69 K (prop. constantes Tabela 8) ou 565.75 K (IAPWS-IF97),
-#      aderente à Fig. 30 (549.7–568.8 K).
-#   4. Gap de Hélio (0.1 mm, k_gap = 0.152 W/(m·K)): condutância cilíndrica equivalente exata
+# Physical modeling notes:
+#   1. Geometry: square 5×5 array (25 rods, no spacer grids) in a checkerboard pattern:
+#      - 13 pins of 4% U-235 at (ry + rx) % 2 == 0 (corners and center)
+#      - 12 pins of 2% U-235 at (ry + rx) % 2 == 1
+#      Active region of 3.0 m (z ∈ [0.2, 3.2] m). The 0.2 m bottom (z ∈ [0.0, 0.2] m)
+#      and top (z ∈ [3.2, 3.4] m) axial water reflectors are updated in OpenMC with
+#      the inlet and outlet averages by the coupled script `run_test_case_2a_openmc.py`.
+#   2. Total power: 1.25 MW (correction of the "1.25 W" typo in Table 7 of the specification,
+#      consistent with Fig. 31 q''' ~ 3.16e8 W/m³ and `postprocess_test_case_2a.py`).
+#   3. Inlet mass flux: G = 4559.1 kg/(m²·s) (u_in = 6.0 m/s with rho = 759.85 kg/m³
+#      from Table 8, m_dot = 9.5590 kg/s over A_flow = 2.09669263e-3 m²), yielding
+#      T_out,mixed = 566.69 K (constant properties, Table 8) or 565.75 K (IAPWS-IF97),
+#      consistent with Fig. 30 (549.7–568.8 K).
+#   4. Helium gap (0.1 mm, k_gap = 0.152 W/(m·K)): exact equivalent cylindrical conductance
 #      h_gap = k_gap / (r_fuel * ln(r_clad_inner / r_fuel)) = 1538.46 W/(m²·K).
-#   5. Perfil radial inicial: mapa xadrez 4%/2% (normalizado à média 1.0) usado apenas como
-#      chute inicial na verificação standalone (Gate 2); no acoplamento é substituído pelo
-#      tally 3D pino-a-pino do OpenMC.
+#   5. Initial radial profile: 4%/2% checkerboard map (normalized to mean 1.0) used only
+#      as initial guess in standalone verification (Gate 2); during coupling it is replaced
+#      by the pin-by-pin 3D OpenMC tally.
 
 case:
   is_example: true
   name: test_case_2a_5x5_openmc
-  description: Benchmark Test Case 2A — Feixe PWR 5×5 em xadrez 4%/2% U-235 para acoplamento OpenMC 3D (Xie et al., 2023 / Jareteg et al., 2014)
+  description: "Benchmark Test Case 2A — 5×5 PWR bundle in 4%/2% U-235 checkerboard for 3D OpenMC coupling (Xie et al., 2023 / Jareteg et al., 2014)"
 
 geometry:
   type: bundle
@@ -101,6 +101,65 @@ outputs:
   vtk_fuel_rods: true
   print_summary: true
 
+neutronics:
+  cross_sections: null
+  batches: 200
+  inactive: 50
+  particles: 50000
+  symmetry: full
+  axial_mesh: match_th
+  temperature_method: interpolation
+  temperature_range: [500.0, 2000.0]
+  temperature_tolerance: 1000.0
+  entropy_mesh_enabled: true
+  entropy_mesh_dimension: [5, 5, 20]
+  boundary_conditions:
+    x_min: reflective
+    x_max: reflective
+    y_min: reflective
+    y_max: reflective
+    z_min: vacuum
+    z_max: vacuum
+  materials:
+    fuel:
+      enrichment_wt: 3.1
+      density: 10.3 g/cm^3
+      pin_enrichment_map:
+        - [4.0, 2.0, 4.0, 2.0, 4.0]
+        - [2.0, 4.0, 2.0, 4.0, 2.0]
+        - [4.0, 2.0, 4.0, 2.0, 4.0]
+        - [2.0, 4.0, 2.0, 4.0, 2.0]
+        - [4.0, 2.0, 4.0, 2.0, 4.0]
+    coolant:
+      boron_ppm: 1000.0
+      s_alpha_beta: c_H_in_H2O
+    cladding: zircaloy_2
+    gap: helium
+    gap_density: 1.625e-4 g/cm^3
+    t_fuel_init: 600.0 K
+    t_cool_init: 540.0 K
+    t_clad_init: 560.0 K
+    t_gap_init: 560.0 K
+    rho_cool_init: 0.75985 g/cm^3
+  axial_structures:
+    bottom_reflector: 20 cm
+    top_reflector: 20 cm
+    include_spacer_grids: false
+  tallies:
+    power_score: heating-local
+    fuel_flux_2g: true
+    energy_cutoff_ev: 0.625 eV
+    axial_flux_central_pin: true
+    radial_flux_midplane: true
+  depletion:
+    enabled: false
+    chain_file: null
+    timesteps: []
+    timestep_units: MWd/kg
+    integrator: predictor
+    th_coupling: per_step
+    burnup_k_degradation: true
+
 coupling:
   mode: openmc
   relaxation:
@@ -112,7 +171,16 @@ coupling:
     mode: conservative_mesh
     power_tol: 1.0e-12
   openmc:
+    backend: auto
     driver: subprocess
+    run_immediately: false
+    run_mode: coupled
+    docker_image: openmc/openmc:latest
+    doppler_formula: arnold_dannels
+    convergence_mode: hierarchical
+    tol_rms_t_cool_k: 0.1
+    plateau_enabled: true
+    plateau_window: 3
     max_iterations: 15
     tol_power: 1.0e-3
     tol_t_fuel_k: 0.5

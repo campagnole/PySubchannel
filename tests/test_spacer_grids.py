@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from pysubchannel.backends.base import SolverConfig
-from pysubchannel.backends.numba_cpu import NumbaCPUBackend, _darcy_friction
+from pysubchannel.backends.numba_cpu import NumbaCPUBackend
 from pysubchannel.benchmarks.psbt import build_psbt_b5_geometry
+from pysubchannel.closures.friction import darcy_friction_mcadams
 from pysubchannel.closures.spacer_grids import (
     chun_oh_grid_k_excess,
     in_detailed_grid_k,
@@ -26,12 +27,12 @@ from pysubchannel.core.fuel import FuelRodSpec, solve_bundle_fuel_rods
 from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr
 from pysubchannel.core.grids import (
     SpacerGridSpec,
+    beavrs_17x17_grids,
     build_grid_aligned_z_nodes,
     compile_spacer_grids_into_geometry,
-    kwu_16x16_grids,
     psbt_b5_grids,
     uniform_mv_grids,
-    westinghouse_17x17_grids,
+    vera_17x17_grids,
 )
 from pysubchannel.core.properties import build_analytic_pwr_table
 from pysubchannel.core.state import SubchannelState
@@ -40,14 +41,14 @@ from pysubchannel.io.vtk_export import export_subchannels_vtu
 
 
 def test_grid_aligned_axial_mesh_exact_faces_and_overlap_validation() -> None:
-    """Valida alinhamento exato às faces [z_bottom, z_top] e rejeição de sobreposição."""
-    # Sem grades -> malha uniforme idêntica
+    """Validate exact alignment to [z_bottom, z_top] faces and overlap rejection."""
+    # No grids -> identical uniform mesh
     z_unif, plc_empty = build_grid_aligned_z_nodes(3.66, 12, ())
     assert plc_empty == ()
     assert z_unif.shape == (13,)
     assert np.allclose(z_unif, np.linspace(0.0, 3.66, 13))
 
-    # Grades passadas fora de ordem + grade próxima à entrada (edge snap)
+    # Grids passed out of order + grid near the inlet (edge snap)
     g2 = SpacerGridSpec(z_center=2.00, strap_height=0.040, k_loss=1.0)
     g1 = SpacerGridSpec.from_bottom(0.002, strap_height=0.036, k_loss=0.7)
     z_nodes, placements = build_grid_aligned_z_nodes(3.66, 20, (g2, g1))
@@ -57,7 +58,7 @@ def test_grid_aligned_axial_mesh_exact_faces_and_overlap_validation() -> None:
     assert np.all(np.diff(z_nodes) > 0.0)
     assert len(placements) == 2
 
-    # Primeira grade sofre snap limpo para z_bottom = 0.0
+    # First grid snaps cleanly to z_bottom = 0.0
     p0, p1 = placements[0], placements[1]
     assert p0.z_bottom == 0.0
     assert math.isclose(z_nodes[p0.cell_index], p0.z_bottom, abs_tol=1e-12)
@@ -65,13 +66,13 @@ def test_grid_aligned_axial_mesh_exact_faces_and_overlap_validation() -> None:
     assert math.isclose(z_nodes[p1.cell_index], 1.98, abs_tol=1e-12)
     assert math.isclose(z_nodes[p1.cell_index + 1], 2.02, abs_tol=1e-12)
 
-    # Sobreposição de grades deve levantar ValueError (compatível com FAIL do Dakota)
+    # Overlapping grids must raise ValueError (compatible with Dakota FAIL)
     g_ov_a = SpacerGridSpec(z_center=1.00, strap_height=0.050)
     g_ov_b = SpacerGridSpec(z_center=1.03, strap_height=0.050)
-    with pytest.raises(ValueError, match="Sobreposição"):
+    with pytest.raises(ValueError, match="overlap"):
         build_grid_aligned_z_nodes(3.66, 20, (g_ov_a, g_ov_b))
 
-    with pytest.raises(ValueError, match="fora da altura ativa"):
+    with pytest.raises(ValueError, match="outside the active height"):
         build_grid_aligned_z_nodes(3.66, 20, (SpacerGridSpec(z_center=4.0),))
 
 
@@ -110,7 +111,7 @@ def _build_1d_channel_with_grid(grid: SpacerGridSpec | None) -> SubchannelGeomet
 
 @pytest.mark.parametrize("loss_model", ["direct", "rehme", "detailed_geometric", "chun_oh_in"])
 def test_1d_analytical_grid_pressure_drop_models(loss_model: str) -> None:
-    """Valida queda de pressão analítica exata 1D para os 4 modelos de perda de grade."""
+    """Validate exact 1D analytical pressure drop for all 4 grid loss models."""
     fluid = build_analytic_pwr_table(constant_properties=True)
     rho = 710.0
     mu = 8.6e-5
@@ -141,7 +142,7 @@ def test_1d_analytical_grid_pressure_drop_models(loss_model: str) -> None:
     dh = float(geom.dh[0])
     g_flux = m_in / area
     re = m_in * dh / (area * mu)
-    f_d = _darcy_friction(re)
+    f_d = darcy_friction_mcadams(re)
     dp_bare = (f_d * 2.0 / dh) * (g_flux * g_flux / (2.0 * rho)) + rho * cfg.gravity * 2.0
 
     if loss_model == "direct":
@@ -163,7 +164,7 @@ def test_1d_analytical_grid_pressure_drop_models(loss_model: str) -> None:
 
 
 def test_channel_type_factors_and_decay_superposition_modes() -> None:
-    """Valida diferenciação de K por tipo de subcanal e modos de superposição axial."""
+    """Validate K differentiation by subchannel type and axial superposition modes."""
     g1 = SpacerGridSpec(
         z_center=0.80,
         strap_height=0.040,
@@ -201,14 +202,14 @@ def test_channel_type_factors_and_decay_superposition_modes() -> None:
         for mode in ("nearest", "max", "sum")
     }
 
-    # Diferenciação por tipo de subcanal na primeira grade (canto=0, borda=1, interno=5)
+    # Subchannel-type differentiation at the first grid (corner=0, edge=1, interior=5)
     g_max = geoms["max"]
     g1_cell = int(np.argmax(g_max.k_grid[:, 5]))
     assert math.isclose(float(g_max.k_grid[g1_cell, 5]), 1.1, rel_tol=1e-12)
     assert math.isclose(float(g_max.k_grid[g1_cell, 1]), 0.9, rel_tol=1e-12)
     assert math.isclose(float(g_max.k_grid[g1_cell, 0]), 0.8, rel_tol=1e-12)
 
-    # A jusante da segunda grade (z_mid > 0.97 m): sum > max >= nearest
+    # Downstream of the second grid (z_mid > 0.97 m): sum > max >= nearest
     z_mid = 0.5 * (g_max.z_nodes[:-1] + g_max.z_nodes[1:])
     down_idx = int(np.searchsorted(z_mid, 1.05))
     assert float(geoms["sum"].beta_grid_add[down_idx, 0]) > float(
@@ -221,14 +222,14 @@ def test_channel_type_factors_and_decay_superposition_modes() -> None:
         geoms["max"].htc_grid_mult[down_idx, 5]
     )
 
-    # Decaimento monotônico após a última grade
+    # Monotonic decay after the last grid
     last_tail = g_max.htc_grid_mult[down_idx:, 5]
     assert np.all(last_tail >= 1.0)
     assert np.all(np.diff(last_tail) <= 1e-12)
 
 
 def test_split_vane_directed_crossflow_momentum_and_thermal_modes() -> None:
-    """Valida projeção de divergência nula, conservação exata e ambos modos de aleta."""
+    """Validate divergence-free projection, exact conservation, and both split-vane modes."""
     grids = (
         SpacerGridSpec(
             z_center=0.60,
@@ -264,7 +265,7 @@ def test_split_vane_directed_crossflow_momentum_and_thermal_modes() -> None:
         spacer_grids=grids,
     )
 
-    # 1. Divergência exata nula da projeção de vórtice em TODOS os subcanais (internos, borda, canto)
+    # 1. Exact zero divergence of the swirl projection in ALL subchannels (interior, edge, corner)
     for n in range(geom.n_z):
         for i in range(geom.n_ch):
             div_i = 0.0
@@ -277,7 +278,7 @@ def test_split_vane_directed_crossflow_momentum_and_thermal_modes() -> None:
     fluid = build_analytic_pwr_table(constant_properties=False)
     backend = NumbaCPUBackend()
 
-    # 2. Feixe adiabático com entalpia uniforme: preservação exata de entalpia em ambos os modos
+    # 2. Adiabatic bundle with uniform enthalpy: exact enthalpy preservation in both modes
     for mode in ("momentum", "thermal"):
         st_ad = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
         st_ad.mass_flow[0, :] = 3200.0 * geom.area
@@ -298,7 +299,7 @@ def test_split_vane_directed_crossflow_momentum_and_thermal_modes() -> None:
         if mode == "momentum":
             assert float(np.max(np.abs(st_ad.cross_flow))) > 1e-3
 
-    # 3. Feixe aquecido assimétrico bifásico: conservação exata < 1e-12 / < 1e-11 nos dois modos
+    # 3. Heated asymmetric two-phase bundle: exact conservation < 1e-12 / < 1e-11 in both modes
     q_rod = np.full((geom.n_z, 3, 3), 24.0e3, dtype=np.float64)
     q_rod[:, 0, 0] *= 1.45
     gt_mask = np.zeros((3, 3), dtype=np.bool_)
@@ -332,13 +333,13 @@ def test_split_vane_directed_crossflow_momentum_and_thermal_modes() -> None:
         assert math.isclose(h_out_f - h_in_f, q_tot, rel_tol=1e-11)
         results[mode] = (st, metrics)
 
-    # Os dois modos produzem campos de cross-flow distintos (didático vs SIMPLE acoplado)
+    # The two modes produce distinct cross-flow fields (didactic vs coupled SIMPLE)
     assert not np.allclose(results["momentum"][0].cross_flow, results["thermal"][0].cross_flow)
 
 
 def test_yhl_htc_and_tong_chf_spacer_factor_effects() -> None:
-    """Valida que YHL reduz T_clad monofásica e Tong F_s / override eleva CHF e DNBR."""
-    # Teste analítico pontual das funções de fechamento
+    """Validate that YHL reduces single-phase T_clad and Tong F_s / override raises CHF and DNBR."""
+    # Pointwise analytical test of closure functions
     assert math.isclose(yhl_htc_multiplier(0.0, 0.012, 0.0, 0.0, 0.0), 1.0, rel_tol=1e-15)
     assert yhl_htc_multiplier(0.0, 0.012, 0.25, 0.06, math.radians(28.0)) > 1.30
     assert math.isclose(w3_spacer_factor_tong(3500.0, 0.0), 1.0, rel_tol=1e-15)
@@ -348,7 +349,7 @@ def test_yhl_htc_and_tong_chf_spacer_factor_effects() -> None:
     spec = FuelRodSpec(n_fuel_rings=8, n_clad_rings=3)
     backend = NumbaCPUBackend()
 
-    # Compara mesma malha axial: uma grade com efeitos nulos vs grade com YHL + Tong F_s
+    # Compare the same axial mesh: a zero-effect grid vs a grid with YHL + Tong F_s
     g_zero = SpacerGridSpec(
         z_center=0.90,
         strap_height=0.040,
@@ -421,33 +422,32 @@ def test_yhl_htc_and_tong_chf_spacer_factor_effects() -> None:
     assert geom_0.n_z == geom_mv.n_z
     assert np.allclose(geom_0.htc_grid_mult, 1.0)
     assert np.allclose(st_0.f_chf_grid, 1.0)
-    # Na célula da grade e imediatamente a jusante, YHL reduz T_clad externa
+    # At the grid cell and immediately downstream, YHL lowers outer T_clad
     assert float(tco_mv[grid_cell, 0]) < float(tco_0[grid_cell, 0])
-    # Tong F_s > 1 eleva CHF e DNBR a jusante da grade
+    # Tong F_s > 1 raises CHF and DNBR downstream of the grid
     assert float(st_mv.f_chf_grid[grid_cell + 1, 4]) > 1.05
     assert float(st_mv.chf[grid_cell + 1, 4]) > float(st_0.chf[grid_cell + 1, 4])
     assert float(st_mv.dnbr[grid_cell + 1, 4]) > float(st_0.dnbr[grid_cell + 1, 4])
-    # Override explícito aplica exatamente 1.25
+    # Explicit override applies exactly 1.25
     assert math.isclose(float(st_ovr.f_chf_grid[grid_cell + 1, 4]), 1.25, rel_tol=1e-12)
 
 
 def test_standard_catalogs_psbt_vtk_and_gui_integration(tmp_path: Path) -> None:
-    """Valida catálogos padrão, 17 grades PSBT B5, exportação VTK e GUI com grades."""
-    assert len(westinghouse_17x17_grids(include_ifm=True)) == 11
-    assert len(westinghouse_17x17_grids(include_ifm=False)) == 8
-    assert len(kwu_16x16_grids()) == 9
+    """Validate standard catalogs, 17 PSBT B5 grids, VTK export, and GUI integration with grids."""
+    assert len(vera_17x17_grids()) == 7
+    assert len(beavrs_17x17_grids()) == 7
     assert len(psbt_b5_grids()) == 17
     assert len(uniform_mv_grids(n_grids=5)) == 5
 
-    # PSBT B5 com 17 grades alinhadas na malha axial
+    # PSBT B5 with 17 grids aligned on the axial mesh
     geom_b5 = build_psbt_b5_geometry(n_z=24)
     grid_cells_b5 = [n for n in range(geom_b5.n_z) if float(np.max(geom_b5.k_grid[n, :])) > 0.0]
     assert len(grid_cells_b5) == 17
 
-    # Elemento Westinghouse 17x17 com catálogo Rehme + exportação VTK dos campos de grade
-    assy = PWRAssembly.westinghouse_17x17(
+    # VERA 17x17 assembly with Rehme catalog + VTK export of grid fields
+    assy = PWRAssembly.vera_17x17(
         n_z=12,
-        spacer_grids=westinghouse_17x17_grids(loss_model="rehme"),
+        spacer_grids=vera_17x17_grids(loss_model="rehme"),
     )
     geom_17 = assy.build_geometry()
     st_17 = SubchannelState.allocate(geom_17.n_z, geom_17.n_ch, geom_17.n_gap)
@@ -474,7 +474,7 @@ def test_standard_catalogs_psbt_vtk_and_gui_integration(tmp_path: Path) -> None:
     }
     assert {"k_grid", "htc_grid_mult", "f_chf_grid"}.issubset(cell_array_names)
 
-    # GUI com banco de grades uniform_mv, perda geométrica detalhada e modo térmico didático
+    # GUI with uniform_mv grid bank, detailed geometric loss, and didactic thermal mode
     svc = SimulationService(output_dir=tmp_path)
     res = svc.run_yaml_text(
         """
@@ -528,7 +528,7 @@ fuel:
 
 
 def test_hydraulic_diagnostics_velocity_and_loss_coefficients_analytical(tmp_path: Path) -> None:
-    """Valida velocidade axial u(z), ΔP e coeficiente K (local e acumulado) contra solução 1D."""
+    """Validate axial velocity u(z), ΔP, and loss coefficient K (local and cumulative) against 1D solution."""
     fluid = build_analytic_pwr_table(constant_properties=True)
     rho = 710.0
     mu = 8.6e-5
@@ -555,17 +555,17 @@ def test_hydraulic_diagnostics_velocity_and_loss_coefficients_analytical(tmp_pat
     g_flux = m_in / area
     u_exact = m_in / (rho * area)
     re = m_in * dh / (area * mu)
-    f_d = _darcy_friction(re)
+    f_d = darcy_friction_mcadams(re)
     k_rehme = rehme_drag_cv(re) * (0.25 ** 2)
     k_total_exact = f_d * 2.0 / dh + k_rehme
     dp_fric_exact = k_total_exact * (g_flux * g_flux / (2.0 * rho))
     dp_total_exact = dp_fric_exact + rho * cfg.gravity * 2.0
 
-    # Velocidade axial uniforme exata
+    # Exact uniform axial velocity
     assert np.allclose(st.axial_velocity[:, 0], u_exact, rtol=1e-11)
     assert math.isclose(metrics["max_velocity"], u_exact, rel_tol=1e-11)
 
-    # Queda de pressão total e local consistentes
+    # Consistent total and local pressure drops
     assert st.pressure_drop_total[0, 0] == 0.0
     assert math.isclose(float(st.pressure_drop_total[-1, 0]), dp_total_exact, rel_tol=1e-7)
     assert math.isclose(
@@ -574,7 +574,7 @@ def test_hydraulic_diagnostics_velocity_and_loss_coefficients_analytical(tmp_pat
         rel_tol=1e-12,
     )
 
-    # Coeficiente de perda de carga local, acumulado e K_grid efetivo de Rehme
+    # Local/cumulative loss coefficients and effective Rehme K_grid
     assert st.loss_coeff_cum[0, 0] == 0.0
     assert math.isclose(float(st.loss_coeff_cum[-1, 0]), k_total_exact, rel_tol=1e-11)
     assert math.isclose(
@@ -586,7 +586,7 @@ def test_hydraulic_diagnostics_velocity_and_loss_coefficients_analytical(tmp_pat
     grid_cell = int(np.argmax(st.k_grid_eff[:, 0]))
     assert math.isclose(float(st.k_grid_eff[grid_cell, 0]), k_rehme, rel_tol=1e-11)
 
-    # Exportação VTK inclui todos os novos diagnósticos hidráulicos
+    # VTK export includes all new hydraulic diagnostics
     geom_2x2 = build_pwr_square_bundle(
         n_rods=2,
         pitch=12.6e-3,

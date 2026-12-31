@@ -32,20 +32,19 @@ from pysubchannel.io.runner import run_simulation_input
 
 
 def test_default_yaml_databases_completeness_and_citations() -> None:
-    """Valida integridade dos bancos YAML de materiais, grades e elementos combustíveis."""
+    """Validate completeness of the YAML material, grid, and fuel assembly databases."""
     mdb = MaterialDatabase.default()
     for key in ("uo2_95td", "uo2_100td", "mox_95td", "u3si2", "zircaloy_4", "zirlo", "m5", "fecral", "ss316"):
         mat = mdb.get(key)
-        assert mat.citation, f"Material '{key}' deve possuir referência bibliográfica."
+        assert mat.citation, f"Material '{key}' must have a bibliographic citation."
         assert mat.conductivity(600.0) > 0.0
         assert mat.conductivity(1200.0) > 0.0
 
-    # Dilatação linear de referência de Santos (2012, Eq. 3.15, p. 66)
+    # Reference linear thermal expansion for Zircaloy-4
     assert math.isclose(mdb.get("zircaloy_4").linear_expansion_factor(100.0), 1.0 + 5.6e-4, rel_tol=1e-14)
-    assert math.isclose(mdb.get("acrylic_pmma").alpha_linear, 7.0e-5, rel_tol=1e-14)
 
     gdb = SpacerGridDatabase.default()
-    # Tabela A.1 exata (Santos, 2012, p. 179)
+    # Drag coefficients Cd (Chun & Oh, 1998; In et al., 2002)
     assert gdb.drag_coeff("strap", "straight") == 0.90
     assert gdb.drag_coeff("strap", "rounded") == 0.45
     assert gdb.drag_coeff("spring", "horizontal") == 0.45
@@ -57,59 +56,68 @@ def test_default_yaml_databases_completeness_and_citations() -> None:
     assert gdb.drag_coeff("mixing_vane", "as_chun_oh_1998") == 1.17
     assert gdb.drag_coeff("mixing_vane", "as_in_2002_22deg") == 0.72
     assert "karoutas_1995_as" in gdb.list_templates()
-    assert "santos_2012_cdtn_asc" in gdb.list_templates()
+    assert "vera_17x17_mid" in gdb.list_templates()
+    assert "beavrs_17x17_mid" in gdb.list_templates()
+    assert "santos_2012_cdtn_asc" not in gdb.list_templates()
 
     adb = AssemblyDatabase.default()
-    w17 = adb.get("westinghouse_17x17")
-    assert w17.n_rods == 17 and len(w17.guide_tube_positions) == 25
-    cdtn = adb.get("santos_2012_cdtn_5x5")
-    assert cdtn.n_rods == 5 and math.isclose(cdtn.pitch, 12.32e-3, rel_tol=1e-12)
-    assert math.isclose(cdtn.rod_diameter, 9.20e-3, rel_tol=1e-12)
-    assert "16ngf" not in cdtn.description.lower()
-    assert "16ngf" not in gdb.get_template("santos_2012_cdtn_asc").description.lower()
+    assert set(adb.list_names()) == {"vera_17x17", "beavrs_17x17", "psbt_b5", "psbt_b7", "karoutas_1995_5x5"}
+    vera = adb.get("vera_17x17")
+    assert vera.n_rods == 17 and len(vera.guide_tube_positions) == 25
+    assert math.isclose(vera.pitch, 12.60e-3, rel_tol=1e-12)
+    assert math.isclose(vera.rod_diameter, 9.50e-3, rel_tol=1e-12)
+    assert math.isclose(vera.guide_tube_diameter, 12.04e-3, rel_tol=1e-12)
 
-    # Conferência exata Angra 1 (16STD / 16NGF) e Angra 2 (Boone et al. 2004; Faria & Sadde 2011 Tab. 1)
-    uo2_inb = mdb.get("uo2_inb")
-    assert math.isclose(uo2_inb.density_ref, 10550.0, rel_tol=1e-12)
-    rp_a1std = mdb.get_fuel_rod_preset("westinghouse_16x16_std")
-    assert math.isclose(rp_a1std.r_fuel, 4.096e-3, rel_tol=1e-12)
-    assert math.isclose(rp_a1std.r_clad_inner, 4.178e-3, rel_tol=1e-12)
-    assert math.isclose(rp_a1std.r_clad_outer, 4.750e-3, rel_tol=1e-12)
-    assert rp_a1std.clad_material == "zircaloy_4"
+    beavrs = adb.get("beavrs_17x17")
+    assert beavrs.n_rods == 17 and len(beavrs.guide_tube_positions) == 25
+    assert math.isclose(beavrs.pitch, 12.5984e-3, rel_tol=1e-12)
+    assert math.isclose(beavrs.rod_diameter, 9.144e-3, rel_tol=1e-12)
+    assert math.isclose(beavrs.guide_tube_diameter, 12.0396e-3, rel_tol=1e-12)
 
-    rp_a1ngf = mdb.get_fuel_rod_preset("westinghouse_16x16_ngf")
-    assert math.isclose(rp_a1ngf.r_fuel, 3.922e-3, rel_tol=1e-12)
-    assert math.isclose(rp_a1ngf.r_clad_inner, 4.001e-3, rel_tol=1e-12)
-    assert math.isclose(rp_a1ngf.r_clad_outer, 4.572e-3, rel_tol=1e-12)
-    assert rp_a1ngf.clad_material == "zirlo"
+    karoutas = adb.get("karoutas_1995_5x5")
+    assert karoutas.n_rods == 5 and math.isclose(karoutas.pitch, 12.70e-3, rel_tol=1e-12)
+    assert math.isclose(karoutas.rod_diameter, 9.53e-3, rel_tol=1e-12)
 
-    rp_a2 = mdb.get_fuel_rod_preset("kwu_16x16")
-    assert math.isclose(rp_a2.r_fuel, 4.555e-3, rel_tol=1e-12)
-    assert math.isclose(rp_a2.r_clad_inner, 4.650e-3, rel_tol=1e-12)
-    assert math.isclose(rp_a2.r_clad_outer, 5.375e-3, rel_tol=1e-12)
+    # Primary VERA and BEAVRS materials
+    uo2_vera = mdb.get("uo2_vera")
+    assert math.isclose(uo2_vera.density_ref, 10257.0, rel_tol=1e-12)
+    uo2_beavrs = mdb.get("uo2_beavrs")
+    assert math.isclose(uo2_beavrs.density_ref, 10297.0, rel_tol=1e-12)
 
-    a1_std = adb.get("westinghouse_16x16")
-    assert math.isclose(a1_std.pitch, 12.32e-3, rel_tol=1e-12)
-    assert math.isclose(a1_std.rod_diameter, 9.500e-3, rel_tol=1e-12)
-    assert math.isclose(a1_std.height, 3.6576, rel_tol=1e-12)
-    assert a1_std.fuel_rod_preset == "westinghouse_16x16_std"
+    rp_vera = mdb.get_fuel_rod_preset("vera_17x17")
+    assert math.isclose(rp_vera.r_fuel, 4.096e-3, rel_tol=1e-12)
+    assert math.isclose(rp_vera.r_clad_inner, 4.180e-3, rel_tol=1e-12)
+    assert math.isclose(rp_vera.r_clad_outer, 4.750e-3, rel_tol=1e-12)
+    assert rp_vera.clad_material == "zircaloy_4"
 
-    a1_ngf = adb.get("westinghouse_16x16_ngf")
-    assert math.isclose(a1_ngf.pitch, 12.32e-3, rel_tol=1e-12)
-    assert math.isclose(a1_ngf.rod_diameter, 9.144e-3, rel_tol=1e-12)
-    assert math.isclose(a1_ngf.height, 3.6576, rel_tol=1e-12)
-    assert a1_ngf.fuel_rod_preset == "westinghouse_16x16_ngf"
-    assert len(a1_ngf.guide_tube_positions) == 21
+    rp_beavrs = mdb.get_fuel_rod_preset("beavrs_17x17")
+    assert math.isclose(rp_beavrs.r_fuel, 3.9218e-3, rel_tol=1e-12)
+    assert math.isclose(rp_beavrs.r_clad_inner, 4.0005e-3, rel_tol=1e-12)
+    assert math.isclose(rp_beavrs.r_clad_outer, 4.5720e-3, rel_tol=1e-12)
+    assert rp_beavrs.clad_material == "zircaloy_4"
+
+    # Removed entries must raise KeyError
+    import pytest
+
+    for removed_mat in ("uo2_inb", "housing_steel", "acrylic_pmma", "pvc"):
+        with pytest.raises(KeyError):
+            mdb.get(removed_mat)
+    for removed_assy in ("westinghouse_17x17", "westinghouse_16x16", "westinghouse_16x16_ngf", "kwu_16x16", "santos_2012_cdtn_5x5"):
+        with pytest.raises(KeyError):
+            adb.get(removed_assy)
+    for removed_grid in ("westinghouse_17x17", "kwu_16x16", "santos_2012_cdtn_5x5"):
+        with pytest.raises(KeyError):
+            gdb.get_bank(removed_grid)
 
 
 def test_njit_conductivity_kernel_matches_fink_matpro_and_tabulated() -> None:
-    """Verifica equivalência bit-a-bit entre kernel `@njit`, banco Python e fórmulas Fink/MATPRO."""
+    """Verify bit-for-bit equivalence between `@njit` kernel, Python database, and Fink/MATPRO formulas."""
     mdb = MaterialDatabase.default()
     specs = (
         mdb.get("uo2_95td").thermal_conductivity,
         mdb.get("zircaloy_4").thermal_conductivity,
         mdb.get("fecral").thermal_conductivity,
-        mdb.get("housing_steel").thermal_conductivity,
+        mdb.get("inconel_600").thermal_conductivity,
     )
     bank = mdb.compile_specs(specs)
 
@@ -127,7 +135,7 @@ def test_njit_conductivity_kernel_matches_fink_matpro_and_tabulated() -> None:
         assert math.isclose(k_njit, k_ref, rel_tol=1e-14)
         assert math.isclose(k_njit, specs[0].evaluate(temp_k), rel_tol=1e-14)
 
-        # 2. Zircaloy-4 (MATPRO polinomial)
+        # 2. Zircaloy-4 (MATPRO polynomial)
         kz_njit = evaluate_material_conductivity_kernel(
             temp_k, 1, bank.law_codes, bank.params, bank.tab_starts, bank.tab_lens, bank.tab_t, bank.tab_k
         )
@@ -135,7 +143,7 @@ def test_njit_conductivity_kernel_matches_fink_matpro_and_tabulated() -> None:
         kz_ref = 7.51 + 2.09e-2 * tz - 1.45e-5 * tz * tz + 7.67e-9 * tz * tz * tz
         assert math.isclose(kz_njit, kz_ref, rel_tol=1e-14)
 
-        # 3. FeCrAl (tabulado) e Aço (constante)
+        # 3. FeCrAl (tabulated) and steel (constant)
         kf_njit = evaluate_material_conductivity_kernel(
             temp_k, 2, bank.law_codes, bank.params, bank.tab_starts, bank.tab_lens, bank.tab_t, bank.tab_k
         )
@@ -143,11 +151,11 @@ def test_njit_conductivity_kernel_matches_fink_matpro_and_tabulated() -> None:
         ks_njit = evaluate_material_conductivity_kernel(
             temp_k, 3, bank.law_codes, bank.params, bank.tab_starts, bank.tab_lens, bank.tab_t, bank.tab_k
         )
-        assert math.isclose(ks_njit, 50.0, rel_tol=1e-14)
+        assert math.isclose(ks_njit, specs[3].evaluate(temp_k), rel_tol=1e-14)
 
 
 def test_alternative_materials_porosity_and_custom_yaml_override(tmp_path: Path) -> None:
-    """Valida materiais ATF/MOX, porosidade customizada e override por arquivo YAML do usuário."""
+    """Validate ATF/MOX materials, custom porosity, and override via a user YAML file."""
     geom = build_pwr_square_bundle(n_rods=2, pitch=12.6e-3, rod_diameter=9.5e-3, height=1.2, n_z=6)
     fluid = build_analytic_pwr_table(constant_properties=False)
     state = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
@@ -161,8 +169,18 @@ def test_alternative_materials_porosity_and_custom_yaml_override(tmp_path: Path)
         geom, state, fluid, SolverConfig(max_outer_iter=120, tol_pressure=1e-8, tol_enthalpy=1e-8)
     )
 
+    vera_spec = FuelRodSpec.from_preset("vera_17x17")
+    assert math.isclose(vera_spec.r_fuel, 4.096e-3, rel_tol=1e-12)
+    assert math.isclose(vera_spec.h_gap, 5678.3, rel_tol=1e-12)
+    assert vera_spec.fuel_material == "uo2_vera"
+
     f_uo2 = solve_bundle_fuel_rods(
-        geom, state, fluid, FuelRodSpec.from_preset("westinghouse_17x17"), q_rod, n_rods_side=2
+        geom,
+        state,
+        fluid,
+        FuelRodSpec.from_preset("vera_17x17", fuel_material="uo2_95td", h_gap=10000.0),
+        q_rod,
+        n_rods_side=2,
     )
     f_mox = solve_bundle_fuel_rods(
         geom,
@@ -189,19 +207,19 @@ def test_alternative_materials_porosity_and_custom_yaml_override(tmp_path: Path)
         n_rods_side=2,
     )
 
-    # U3Si2 (k alto) << UO2 95% TD < UO2 90% TD (maior porosidade) e MOX (k menor)
+    # U3Si2 (high k) << UO2 95% TD < UO2 90% TD (higher porosity) and MOX (lower k)
     assert float(np.max(f_atf.t_fuel_centerline)) < float(np.max(f_uo2.t_fuel_centerline)) - 250.0
     assert float(np.max(f_mox.t_fuel_centerline)) > float(np.max(f_uo2.t_fuel_centerline)) + 20.0
     assert float(np.max(f_por.t_fuel_centerline)) > float(np.max(f_uo2.t_fuel_centerline)) + 15.0
 
-    # Banco YAML customizado adicionando um combustível experimental novo
+    # Custom YAML database adding a new experimental fuel
     custom_yaml = tmp_path / "custom_materials.yaml"
     custom_yaml.write_text(
         "materials:\n"
         "  custom_un_atf:\n"
         "    category: fuel\n"
         "    display_name: 'UN Experimental'\n"
-        "    citation: 'Teste unitario'\n"
+        "    citation: 'Unit test'\n"
         "    thermal_conductivity:\n"
         "      law: constant\n"
         "      t_min: 300.0\n"
@@ -221,7 +239,7 @@ def test_alternative_materials_porosity_and_custom_yaml_override(tmp_path: Path)
 
 
 def test_heterogeneous_core_mixed_materials_uo2_and_u3si2() -> None:
-    """Valida núcleo heterogêneo 2x1 com materiais distintos (UO2/Zry-4 vs U3Si2/FeCrAl)."""
+    """Validate heterogeneous 2x1 core with distinct materials (UO2/Zry-4 vs. U3Si2/FeCrAl)."""
     base_assy = PWRAssembly(n_rods=2, pitch=12.6e-3, rod_diameter=9.5e-3, height=1.2, n_z=6)
     type_a = CoreAssemblyTypeSpec(
         name="uo2_std",
@@ -292,7 +310,7 @@ def test_heterogeneous_core_mixed_materials_uo2_and_u3si2() -> None:
 
 
 def test_yaml_input_roundtrip_and_cli_db_commands(tmp_path: Path, capsys) -> None:
-    """Valida entrada YAML com materiais/templates do banco, execução completa e `pysubchannel db`."""
+    """Validate YAML input with database materials/templates, full run, and `pysubchannel db`."""
     yaml_text = """
 case:
   name: modular_db_smoke
@@ -318,7 +336,7 @@ fluid:
   source: analytic
 fuel:
   enabled: true
-  preset: westinghouse_17x17
+  preset: vera_17x17
   fuel_material: u3si2
   clad_material: fecral
 solver:
@@ -354,7 +372,7 @@ solver:
         ["db", "grids"],
         ["db", "grids", "karoutas_1995_as"],
         ["db", "assemblies"],
-        ["db", "benchmarks"],
+        ["db", "kinetics"],
     ):
         rc = cli_main(argv)
         assert rc == 0

@@ -1,20 +1,21 @@
-# Arquitetura e Governança Técnica — PySubchannel
+# Architecture and Technical Governance — PySubchannel
+> **Versão em Português:** [ARCHITECTURE_pt.md](ARCHITECTURE_pt.md)
 
-Este documento define as fronteiras estruturais, contratos de dados e regras de evolução do **PySubchannel** para suportar **grades espaçadoras detalhadas**, **núcleo completo multi-escala**, **acoplamento multifísico** (OpenMC, OpenFOAM, termo-estrutural OFFBEAT/FEniCSx e códigos de sistema FMI) e **otimização com Dakota**, sem degradação da modularidade nem do desempenho numérico.
+This document defines the structural boundaries, data contracts, and evolution rules of **PySubchannel** to support **detailed spacer grids**, **multi-scale full core**, **multiphysics coupling** (OpenMC, OpenFOAM, thermo-structural OFFBEAT/FEniCSx, and FMI system codes), and **optimization with Dakota**, without degrading modularity or numerical performance.
 
 ---
 
-## 1. Grafo Acíclico de Camadas (DAG Estrito)
+## 1. Acyclic Layer Graph (Strict DAG)
 
-As dependências entre pacotes são estritamente unidirecionais (camadas inferiores nunca importam camadas superiores). Esta regra é verificada automaticamente via AST em `tests/test_architecture.py`.
+Dependencies between packages are strictly unidirectional (lower layers never import higher layers). This rule is automatically verified via AST in `tests/test_architecture.py`.
 
 ```mermaid
 flowchart TD
-    R3["Anel 3 — Fronteiras Externas<br/>coupling/ | optimization/ | io/ | gui/ | benchmarks/"]
-    R2["Anel 2 — Builders, Sessão & Desempenho<br/>core/builders.py | core/grids.py | core/core_map.py | session.py | performance/"]
-    R1["Anel 1 — Backends Numéricos<br/>backends/base.py | backends/numba_cpu.py | backends/numba_cpu_deformed.py"]
-    R0B["Anel 0B — Fechamentos & Física Local<br/>closures/ | core/fuel.py | core/kinetics.py"]
-    R0A["Anel 0A — Estruturas SoA, Propriedades & Bancos<br/>core/state.py | core/geometry.py | core/properties.py | core/database.py | data/*.yaml"]
+    R3["Ring 3 — External Boundaries<br/>config/ | logging_utils/ | coupling/ | optimization/ | io/ | gui/ | benchmarks/"]
+    R2["Ring 2 — Builders, Session & Performance<br/>core/builders.py | core/grids.py | core/core_map.py | session.py | performance/"]
+    R1["Ring 1 — Numerical Backends<br/>backends/base.py | backends/numba_cpu.py | backends/numba_cpu_deformed.py"]
+    R0B["Ring 0B — Closures & Local Physics<br/>closures/ | core/fuel.py | core/kinetics.py"]
+    R0A["Ring 0A — SoA Structures, Properties & Databases<br/>core/state.py | core/geometry.py | core/properties.py | core/database.py | data/*.yaml"]
 
     R3 --> R2
     R3 --> R1
@@ -28,60 +29,61 @@ flowchart TD
     R0B --> R0A
 ```
 
-### Responsabilidades por Anel
+### Responsibilities by Ring
 
-| Anel | Módulos | O que pode conter | Proibições rígidas |
+| Ring | Modules | Allowed Contents | Strict Prohibitions |
 | :--- | :--- | :--- | :--- |
-| **0A** | `core/state.py`, `core/geometry.py`, `core/properties.py`, `core/database.py`, `data/*.yaml` | Arrays SoA (`float64`, `int32`, `int8`), grafo CSR de subcanais/gaps, `FluidTable2D` (`.npz` + interpoladores `@njit`) e bancos de dados YAML modulares (materiais sólidos `materials.yaml`, cinética/decaimento `kinetics.yaml`, grades espaçadoras `spacer_grids.yaml`, elementos padrão `assemblies.yaml` e benchmarks `benchmarks_santos2012.yaml`). | Sem física de fechamento, sem solvers, sem objetos de alto nível. `CoolProp` só é permitido em import *lazy* dentro de `build_iapws_table()`. Nenhuma propriedade física de material, coeficiente nuclear ou espessura/coeficiente de grade deve ficar fixa em código. |
-| **0B** | `closures/`, `core/fuel.py`, `core/kinetics.py` | Correlações físicas bifásicas, condução radial 1D transiente/estacionária na vareta (incluindo tubo aquecedor PSBT), cinética pontual 0D e calor de decaimento em funções `@njit(cache=True)` puras no SI. | Sem imports de `backends/`, `core/builders.py`, `session.py`, `coupling/` ou dependências externas. |
-| **1** | `backends/` | Protocolo `SolverBackend` e implementações (SIMPLE/Numba CPU estacionário e transiente 1D em `numba_cpu.py`, geometria axial deformada 2D dedicada em `numba_cpu_deformed.py`, PCG pré-condicionado, futuro C++/Rust). | Recebe exclusivamente `SubchannelGeometry`, `SubchannelState`, `FluidTable2D` e `SolverConfig`. Nunca conhece OpenMC, Serpent, preCICE, FMI, Dakota, GUI ou geometrias de alto nível. |
-| **2** | `core/builders.py`, `session.py`, `core/grids.py`, `core/core_map.py`, `performance/` | Especificações amigáveis (`PWRAssembly`, `SpacerGridSpec`, `ReactorCoreBuilder`), compilação para SoA, `SubchannelSession` (implementação concreta de `CouplableThermalHydraulics`, checkpoints/rollback, `z_nodes`, remapeamento axial `remap_checkpoint_axial`, `apply_initial_condition` e Picard transiente) e cálculo de KPIs. | Sem imports de adaptadores externos (`openmc`, `pyprecice`, `fmpy`, `dakota`) nem de `gui/` ou `io/`. |
-| **3** | `coupling/`, `optimization/`, `io/`, `gui/`, `benchmarks/` | Adaptadores multifísicos (OpenMC, preCICE, FMI), driver Dakota, interface declarativa por arquivo único YAML com diagnóstico *"banana"*, catálogo temático de exemplos (`io/examples_catalog.py`), persistência `<NOME>_RES/` (`io/result_store.py`), cronogramas/execução transiente e CLI (`io/input_file.py`, `io/schema.py`, `io/units.py`, `io/schedules.py`, `io/transient_runner.py`, `io/runner.py`, `io/cli.py`), exportação VTK/PVD/HDF5, interface web baseada em arquivos (`gui/workspace.py`, `gui/yaml_bridge.py`, `gui/service.py`, `gui/server.py`, com navegador web embutido `/api/fs/list` + `/api/fs/mkdir` e importação nativa do navegador `/api/case/open-content`) e benchmarks PSBT/VERA. | Conversão de unidades não-SI e mapeamentos espaciais vivem exclusivamente aqui; códigos GPL (OpenFOAM/OFFBEAT) acoplam somente *out-of-process* via preCICE. |
+| **0A** | `core/state.py`, `core/geometry.py`, `core/properties.py`, `core/database.py`, `data/*.yaml`, `data/spacer_grid_presets/*.yaml` | SoA arrays (`float64`, `int32`, `int8`), CSR graph of subchannels/gaps, `FluidTable2D` (`.npz` + `@njit` interpolators), modular YAML databases (solid materials `materials.yaml`, kinetics/decay `kinetics.yaml`, spacer grids `spacer_grids.yaml`, citable standard assemblies `assemblies.yaml`), and file-backed spacer-grid distribution presets (`data/spacer_grid_presets/*.yaml` + user presets folder). | No closure physics, no solvers, no high-level objects. `CoolProp` is only allowed via *lazy* import inside `build_iapws_table()`. No physical material property, nuclear coefficient, grid thickness/coefficient, or spacer-grid preset may be hardcoded in source code. |
+| **0B** | `closures/`, `core/fuel.py`, `core/kinetics.py` | Zero-hardcoding pluggable physical closures (`ModelRegistry` + `@register_model` + `pkgutil` auto-discovery across 7 subpackages / 14 categories), steady-state/transient 1D radial fuel rod conduction (including PSBT heater tube), 0D point kinetics, and decay heat in pure SI `@njit(cache=True)` functions. | No imports of `backends/`, `core/builders.py`, `session.py`, `coupling/`, or external dependencies. |
+| **1** | `backends/` | `SolverBackend` protocol and implementations (steady-state and transient 1D SIMPLE/Numba CPU in `numba_cpu.py`, dedicated 2D axially deformed geometry in `numba_cpu_deformed.py`, preconditioned PCG, future C++/Rust). | Receives exclusively `SubchannelGeometry`, `SubchannelState`, `FluidTable2D`, and `SolverConfig`. Never knows about OpenMC, Serpent, preCICE, FMI, Dakota, GUI, or high-level geometries. |
+| **2** | `core/builders.py`, `session.py`, `core/grids.py`, `core/core_map.py`, `performance/` | User-friendly specifications (`PWRAssembly`, `SpacerGridSpec`, `ReactorCoreBuilder`), compilation to SoA, `SubchannelSession` (concrete implementation of `CouplableThermalHydraulics`, checkpoints/rollback, `z_nodes`, axial remapping `remap_checkpoint_axial`, `apply_initial_condition`, and transient Picard), and KPI calculation. | No imports of external adapters (`openmc`, `pyprecice`, `fmpy`, `dakota`) nor of `gui/` or `io/`. |
+| **3** | `config/`, `logging_utils/`, `coupling/`, `optimization/`, `grid_analyzer/`, `io/`, `gui/`, `benchmarks/` | Pydantic-validated unified configuration & preset engine (`config/schema.py`, `config/presets.py`, `config/resolver.py`, `config/flow_profile.py`, `config/feature_flags.py`), standardized diagnostic header & dual stdout/stderr/GUI loggers (`logging_utils/`), multiphysics adapters (OpenMC, Serpent, preCICE, FMI — with non-OpenMC/Serpent UI hidden by feature flag), Dakota driver, integrated Spacer Grid Analyzer (`grid_analyzer/engine.py`), declarative single-file YAML interface (`io/`), agent-friendly `--json` CLI (`list-models`, `list-presets`, `schema`, `validate`, `run --dry-run`), mandatory pre-execution `RUN_NAME_full_input_XXXX.yaml` / `RUN_NAME_XXXX.log` / `RUN_NAME_XXXX_summary.json` pipeline, VTK/PVD/HDF5 export, local Web GUI (`Assembly → Full Reactor → Coupling → Dakota → Grid Analyzer`) with dynamic `ModelRegistry` selectors, and PSBT/VERA benchmarks. | Non-SI unit conversion, Pydantic validation, preset resolution, logging, and spatial mappings live exclusively here; GPL codes (OpenFOAM/OFFBEAT) couple only *out-of-process* via preCICE. |
 
 ---
 
-## 2. Invariantes Numéricos e de Dados
+## 2. Numerical and Data Invariants
 
-1. **Fonte Única da Verdade Física:** toda nova equação ou correlação entra primeiro em `docs/PHYSICS_SPEC.md` (unidades SI estritas, `float64`) antes de gerar código em `src/`.
-2. **Fronteira SoA / `@njit(cache=True)`:**
-   - Todos os kernels `@njit` devem declarar `cache=True` (evitando recompilação JIT em campanhas de centenas/milhares de avaliações no Dakota).
-   - Parâmetros de funções `@njit` restringem-se a escalares (`float`, `int`, `bool`) e arrays NumPy contíguos (`float64`, `int32`, `int8`).
-3. **Zero Dependências Pesadas no Loop:** consultas termodinâmicas usam exclusivamente `FluidTable2D`. Para estudos paramétricos e Dakota, use `FluidTable2D.save_npz()` / `FluidTable2D.load_npz()` ou `build_or_load_iapws_table()` para carregar tabelas IAPWS-IF97 em `< 5 ms` sem importar `CoolProp`.
-4. **Conservação Global Obrigatória:**
-   - Erro relativo global de massa `< 1e-12`.
-   - Erro relativo global de energia `< 1e-11` (monofásico e bifásico).
-   - Simetria exata em arranjos simétricos (`max |w'_g| < 1e-12`).
-5. **Licença MIT no Núcleo:** nenhum código ou biblioteca GPL é importado diretamente pelo núcleo. OpenFOAM e OFFBEAT comunicam-se apenas via processo independente (**preCICE**) em `src/pysubchannel/coupling/`.
-
----
-
-## 3. Pontos de Extensão Planejados (Ondas 1 a 4)
-
-### Onda 1 — Grades Espaçadoras (`core/grids.py`)
-- `SpacerGridSpec` na camada Builder define elevação axial, tipo (suporte, NMV, aletas misturadoras MV, IFM), bloqueio `ε` ou `K_loss`, intensidade de mistura e comprimento de decaimento axial.
-- A compilação para `SubchannelGeometry` pré-calcula arrays SoA: `k_grid(n_z, n_ch)`, `beta_grid_mult(n_z, n_gap)` e `f_chf_grid(n_z, n_ch)`. Os kernels `@njit` consomem apenas os arrays pré-compilados.
-
-### Onda 2 — Módulo de Desempenho & Dakota (`performance/` + `optimization/`)
-- `PerformanceEvaluator` (Anel 2) extrai KPIs canônicos (`min_dnbr`, `max_t_fuel_centerline`, `max_t_clad_outer`, `delta_p_core`, `pumping_power_w`, `f_delta_h`, `f_q`, erros de balanço e status de convergência).
-- `optimization/dakota_driver.py` (Anel 3) expõe CLI `pysubchannel-dakota params.in results.out`, suporta modo `batch`/persistente + cache `.npz` de `FluidTable2D` + *warm-start* de `SubchannelSession` e emite `FAIL` limpo para geometrias fisicamente inviáveis.
-
-### Onda 3 — Núcleo Completo Multi-Escala, Bocais & Aranha (`core/core_map.py` + `backends/`)
-- Como `SubchannelGeometry` já representa qualquer grafo planar em CSR (estendido com `gap_k_mult`, `gap_beta_mult`, `inlet_k_loss`, `outlet_k_loss`, `inlet_blocked`, `outlet_blocked` e `coarse_group` no Anel 0A), `ReactorCoreBuilder` gera 3 níveis de fidelidade sobre o mesmo contrato (`360°` e `1/4`, interfaces `shared` e `split`):
-  1. **Lumped** (`lumped_1ch` ou `lumped_4ch`) para sistema e triagem Dakota;
-  2. **Zooming Multi-Escala 2-way** (elementos quentes pino-a-pino acoplados via gaps inter-elementos com equivalência hidráulica a vizinhos *coarse* + canal de *bypass*);
-  3. **Full-Core Pino-a-Pino** (`360°` ou `1/4`, preset Westinghouse 17×17 BEAVRS/VERA + construtor genérico 2D) com PCG matrix-free paralelo (`prange`), pré-condicionador de 2 níveis (`Line-TDMA` axial + espaço grosso agregado) e opção `pyamg` (MIT).
-- Inclui `LowerNozzleSpec` e `UpperNozzleSpec` (bocal inferior/superior, bloqueios locais parciais ou totais na entrada e saída por elemento ou subcanal, e efeito da posição da aranha / RCCA na perda de carga superior), pleno inferior `uniform_pressure`, generalização SoA de `fuel.py`/`grids.py`, VTK 3D binário multi-escala e mapa 2D com drill-down na GUI web.
-
-### Onda 4 — Transiente Pré-CHF (`v0.4.0`), Acoplamento Multifísico (`v0.5.0`) e Pós-CHF/Reversão (`v0.6.0`)
-- **`v0.4.0` (Transiente Pré-CHF + Cinética 0D + Decaimento):** `SubchannelSession.solve(dt > 0)` em Backward Euler implícito com condução radial transiente acoplada (vareta PWR e tubo aquecedor PSBT), cinética pontual 0D (6 grupos) e calor de decaimento dinâmico (ANSI/ANS-5.1 + actinídeos), checkpoints/rollback (`SessionCheckpoint`), `TransientRunner`, `.pvd`/`.vtu` decimados, GUI transiente e validação dinâmica PSBT (`7T`, `11T`, `12T`).
-- **`v0.5.0` (Adaptadores Multifísicos `coupling/` — Onda 5):** `MeshMapper` conservativo (`< 1e-12`, 1:1 *fine-mesh* Vieira et al. 2020, 1D/2D CSR/3D/não-estruturado), `uncertainty.py` (GCI / Richardson, Celik et al. 2008), `relaxation.py` (Picard, Robbins-Monro, Aitken $\Delta^2$), `SubchannelGeometry` 2D opcional com dispatch isolado para `backends/numba_cpu_deformed.py` (kernels 1D intocados), `pressure_out` vetorial, `t_bulk` e `q_wall` externo em `SubchannelSession`, `coupling/openmc_adapter.py` (`openmc.lib`, *subprocess*, surrogate), `coupling/serpent_adapter.py` (IFC tipo 2/7), `coupling/precice_adapter.py` (OpenFOAM, OFFBEAT Robin–Neumann e Dirichlet, 2/3-way com *checkpointing*), `coupling/fmi_adapter.py` (FMI 2.0 CS bidirecional com `inlet_bc_type` fixo) e `coupling/orchestrator.py` (4-way). Todos os imports de terceiros (`openmc`, `precice`, `fmpy`, `pythonfmu`, `h5py`) são estritamente *lazy*.
-- **`v0.6.0` (Pós-CHF, Reversão Axial & `FluidTable2D` v2):** curva completa de ebulição pós-CHF com *rewet*, vapor superaquecido 2D em `FluidTable2D` (`format_version = 2`) e *upwind* bidirecional iterativo para `m_dot < 0`.
+1. **Single Source of Physical Truth:** every new equation or correlation enters `docs/PHYSICS_SPEC.md` first (strict SI units, `float64`) before generating code in `src/`.
+2. **SoA / `@njit(cache=True)` Boundary:**
+   - All `@njit` kernels must declare `cache=True` (avoiding JIT recompilation during campaigns with hundreds/thousands of evaluations in Dakota).
+   - Parameters of `@njit` functions are restricted to scalars (`float`, `int`, `bool`) and contiguous NumPy arrays (`float64`, `int32`, `int8`).
+3. **Zero Heavy Dependencies in the Loop:** thermodynamic lookups exclusively use `FluidTable2D`. For parametric studies and Dakota, use `FluidTable2D.save_npz()` / `FluidTable2D.load_npz()` or `build_or_load_iapws_table()` to load IAPWS-IF97 tables in `< 5 ms` without importing `CoolProp`.
+4. **Mandatory Global Conservation:**
+   - Global relative mass error `< 1e-12`.
+   - Global relative energy error `< 1e-11` (single-phase and two-phase).
+   - Exact symmetry in symmetric arrays (`max |w'_g| < 1e-12`).
+5. **MIT License in the Core:** no GPL code or library is directly imported by the core. OpenFOAM and OFFBEAT communicate exclusively via independent process (**preCICE**) in `src/pysubchannel/coupling/`.
 
 ---
 
-## 4. Gates Automatizados de Qualidade
+## 3. Planned Extension Points (Waves 1 to 4)
 
-Todo pull request ou etapa concluída deve passar integralmente em:
+### Wave 1 — Spacer Grids (`core/grids.py`)
+- `SpacerGridSpec` in the Builder layer defines axial elevation, type (support, NMV, mixing vanes MV, IFM), blockage `ε` or `K_loss`, mixing intensity, and axial decay length.
+- Compilation to `SubchannelGeometry` pre-computes SoA arrays: `k_grid(n_z, n_ch)`, `beta_grid_mult(n_z, n_gap)`, and `f_chf_grid(n_z, n_ch)`. The `@njit` kernels consume only the pre-compiled arrays.
+
+### Wave 2 — Performance Module & Universal Dakota (`performance/` + `optimization/`)
+- `PerformanceEvaluator` (Ring 2) extracts canonical KPIs (`min_dnbr`, `max_t_fuel_centerline`, `max_t_clad_outer`, `delta_p_core`, `pumping_power_w`, `f_delta_h`, `f_q`, balance errors, and convergence status).
+- `optimization/` (Ring 3, expanded in `v0.5.7` and cleaned up in `v0.6.0`) sits on top of `SimulationInput` (`io/`) and the multiphysics runners (`coupling/`), supporting embedded `dakota:` blocks and standalone `reference_case:` study YAMLs. It exposes unified CLI `pysubchannel dakota pretest|run|deck|init|driver` and `pysubchannel-dakota`, a 4th top-level Web GUI master tab (`data-master="dakota"`), mixed/linked parameterization, `pretest.py` resource estimation, native/external/WSL Dakota engines, `artifact_policy` (`minimal | pareto_only | all`), resume via `eval_history.jsonl`, and nested campaign storage under `<CASE>_RES/dakota/<STUDY_NAME>/`. `io/schema.py` and `io/input_file.py` never import `optimization/` (avoiding circular imports; `io/cli.py` imports `optimization.cli` lazily).
+
+### Wave 3 — Multi-Scale Full Core, Nozzles & Spider (`core/core_map.py` + `backends/`)
+- Because `SubchannelGeometry` already represents any planar graph in CSR (extended with `gap_k_mult`, `gap_beta_mult`, `inlet_k_loss`, `outlet_k_loss`, `inlet_blocked`, `outlet_blocked`, and `coarse_group` in Ring 0A), `ReactorCoreBuilder` generates 3 fidelity levels over the same contract (`360°` and `1/4`, `shared` and `split` interfaces):
+  1. **Lumped** (`lumped_1ch` or `lumped_4ch`) for system modeling and Dakota screening;
+  2. **2-way Multi-Scale Zooming** (pin-by-pin hot assemblies coupled via inter-assembly gaps with hydraulic equivalence to *coarse* neighbors + *bypass* channel);
+  3. **Pin-by-Pin Full-Core** (`360°` or `1/4`, `beavrs_17x17` OFA / `vera_17x17` Standard preset + generic 2D builder) with parallel matrix-free PCG (`prange`), 2-level preconditioner (axial `Line-TDMA` + aggregated coarse space), and optional `pyamg` (MIT).
+- Includes `LowerNozzleSpec` and `UpperNozzleSpec` (lower/upper nozzle, local partial or total blockages at inlet and outlet per assembly or subchannel, and spider / RCCA position effect on upper pressure loss), `uniform_pressure` lower plenum, SoA generalization of `fuel.py`/`grids.py`, multi-scale binary 3D VTK, and 2D map with drill-down in the web GUI.
+
+### Wave 4+ — Transients (`v0.4.0`), Multiphysics (`v0.5.0`), Pluggable Closures (`v0.6.0`), and Post-CHF/Reversal (`v0.7.0+`)
+- **`v0.4.0` (Pre-CHF Transient + 0D Kinetics + Decay):** `SubchannelSession.solve(dt > 0)` in implicit Backward Euler with coupled transient radial conduction (PWR rod and PSBT heater tube), 0D point kinetics (6 groups) and dynamic decay heat (ANSI/ANS-5.1 + actinides), checkpoints/rollback (`SessionCheckpoint`), `TransientRunner`, decimated `.pvd`/`.vtu`, transient GUI, and dynamic PSBT validation (`7T`, `11T`, `12T`).
+- **`v0.5.0` (Multiphysics Adapters `coupling/` — Wave 5, modularized in `v0.6.0`):** per-code subpackages with `CouplingRegistry` auto-discovery (`coupling/common/{mesh_mapper,relaxation,uncertainty,orchestrator}.py`, `coupling/openmc/{adapter,builder,runner,core_builder,core_runner,cli}.py`, `coupling/serpent/adapter.py`, `coupling/precice/adapter.py`, `coupling/fmi/adapter.py`), conservative `MeshMapper` (`< 1e-12`, 1:1 *fine-mesh* Vieira et al. 2020, 1D/2D CSR/3D/unstructured), GCI / Richardson uncertainty (Celik et al. 2008), Picard/Robbins-Monro/Aitken $\Delta^2$ relaxation, optional 2D `SubchannelGeometry` with isolated dispatch to `backends/numba_cpu_deformed.py` (1D kernels untouched), vector `pressure_out`, `t_bulk` and external `q_wall` in `SubchannelSession`. All third-party imports (`openmc`, `precice`, `fmpy`, `pythonfmu`, `h5py`) are strictly *lazy*.
+- **`v0.6.0` (Clean-Slate OSS Release & Zero-Hardcoding Pluggable Closures):** unified `ModelRegistry` + `@register_model` + `pkgutil` auto-discovery under `src/pysubchannel/closures/` (14 categories) dynamically wired to Numba 1D/2D kernels via first-class `@njit(cache=True)` callables resolved once at setup, dynamic YAML/Pydantic/JSON-Schema validation, dynamic Web GUI dropdowns, and non-interactive AI-friendly CLI (`list-models`, `list-presets`, `schema --json`, `validate --json`, `run --dry-run/--json` + `RUN_NAME_XXXX_summary.json`).
+- **`v0.7.0+` (Post-CHF, Axial Reversal & `FluidTable2D` v2):** complete post-CHF boiling curve with *rewet*, 2D superheated steam in `FluidTable2D` (`format_version = 2`), and iterative bidirectional *upwind* for `m_dot < 0`.
+
+---
+
+## 4. Automated Quality Gates
+
+Every pull request or completed milestone must fully pass:
 
 ```bash
 ruff check src tests
@@ -89,4 +91,4 @@ mypy src/pysubchannel
 pytest -v
 ```
 
-O arquivo `tests/test_architecture.py` garante que nenhuma contribuição (humana ou assistida por IA) quebre as fronteiras do DAG, introduza objetos em `@njit`, omita `cache=True` ou viole o isolamento MIT do núcleo.
+`tests/test_architecture.py` guarantees that no contribution (human or AI-assisted) breaks DAG boundaries, introduces objects into `@njit`, omits `cache=True`, or violates MIT core isolation.

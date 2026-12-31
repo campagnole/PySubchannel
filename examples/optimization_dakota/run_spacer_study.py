@@ -1,4 +1,4 @@
-"""Exemplo prático da Onda 2: otimização multi-objetivo (NSGA-II + Dakota MOGA) com Frente de Pareto."""
+"""Wave 2 practical example: multi-objective optimization (NSGA-II + Dakota MOGA) with Pareto Front."""
 
 from pathlib import Path
 
@@ -14,9 +14,9 @@ def main() -> None:
     case_path = Path(__file__).resolve().parent / "spacer_grid_study.yaml"
     spec = load_case_spec(case_path)
 
-    print(f"=== Otimização Multi-Objetivo PySubchannel + Dakota: {spec.name} ===")
+    print(f"=== PySubchannel + Dakota Multi-Objective Optimization: {spec.name} ===")
     print(
-        "Objetivos:",
+        "Objectives:",
         ", ".join(f"{o.sense} {o.name} (w={o.weight})" for o in spec.objectives),
     )
 
@@ -24,15 +24,15 @@ def main() -> None:
     result = runner.run(spec, method="nsga2", n_samples=16, seed=42, pareto_selection="utopia")
 
     print(
-        f"Concluído em {result.elapsed_s:.2f}s | Total={result.n_total} | "
-        f"OK={result.n_ok} | FAIL={result.n_fail} | Viáveis={result.n_feasible} | "
-        f"Frente de Pareto={result.pareto.n_front} pontos | HV_norm={result.pareto.hypervolume_norm:.4f}"
+        f"Completed in {result.elapsed_s:.2f}s | Total={result.n_total} | "
+        f"OK={result.n_ok} | FAIL={result.n_fail} | Feasible={result.n_feasible} | "
+        f"Pareto Front={result.pareto.n_front} points | HV_norm={result.pareto.hypervolume_norm:.4f}"
     )
 
     rec_id = result.pareto.recommended.eval_id if result.pareto.recommended else None
-    print("\n--- Frente de Pareto ---")
+    print("\n--- Pareto Front ---")
     for pt in result.pareto.front:
-        tag = "  <-- ★ ÓTIMO INDICADO (compromisso Utopia)" if pt.eval_id == rec_id else ""
+        tag = "  <-- ★ RECOMMENDED OPTIMUM (Utopia compromise)" if pt.eval_id == rec_id else ""
         d_u = result.pareto.utopia_distances.get(pt.eval_id, 0.0)
         print(
             f"  #{pt.eval_id}: DNBR={pt.metrics['min_dnbr']:.4f} | "
@@ -42,7 +42,7 @@ def main() -> None:
 
     if result.recommended_record is not None:
         b = result.recommended_record
-        print(f"\nÓtimo indicado (#{b.eval_id}): {b.variables}")
+        print(f"\nRecommended optimum (#{b.eval_id}): {b.variables}")
         print(
             f"  Utopia = {result.pareto.utopia_point} | Nadir = {result.pareto.nadir_point}"
         )
@@ -50,14 +50,14 @@ def main() -> None:
     pareto_csv = write_pareto_csv(
         case_path.with_name("spacer_pareto_front.csv"), spec, result.pareto
     )
-    print(f"\nFrente de Pareto salva em: {pareto_csv}")
+    print(f"\nPareto Front saved to: {pareto_csv}")
 
     deck_path = case_path.with_name("dakota_generated_moga.in")
     deck_path.write_text(
         generate_dakota_deck(spec, method="moga", samples=60, case_file=str(case_path)),
         encoding="utf-8",
     )
-    print(f"Deck Dakota MOGA salvo em: {deck_path}")
+    print(f"Dakota MOGA deck saved to: {deck_path}")
 
 
 if __name__ == "__main__":

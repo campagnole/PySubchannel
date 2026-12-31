@@ -1,0 +1,45 @@
+# pysubchannel-example: true
+# Standalone Universal Dakota Study — OpenMC Coupled Target k_eff Optimization (Surrogate-ready)
+name: openmc_coupled_study
+reference_case: ../multiphysics_coupling/test_case_2a_5x5_openmc.yaml
+pareto_selection: utopia
+
+variables:
+  - name: mass_flux
+    type: continuous
+    target: operating.mass_flux
+    lower: 3500.0
+    upper: 5500.0
+    initial: 4559.1
+  - name: openmc_backend
+    type: list
+    target: coupling.openmc.backend
+    values: [surrogate]
+
+responses:
+  - name: keff_error
+    metric: neutronics.k_eff
+    kind: objective
+    sense: target
+    target_value: 1.0
+    weight: 1.0
+  - name: min_dnbr
+    metric: min_dnbr
+    kind: objective
+    sense: maximize
+    weight: 1.0
+  - name: neutronics.coupling_iterations
+    metric: neutronics.coupling_iterations
+    kind: response
+
+algorithm:
+  method: lhs
+  dakota_method: moga
+  samples: 4
+  seed: 42
+
+execution:
+  engine: native
+  n_workers: 1
+  warm_start: false
+  artifact_policy: minimal

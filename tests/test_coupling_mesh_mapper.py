@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from pysubchannel.coupling.mesh_mapper import (
+from pysubchannel.coupling.common.mesh_mapper import (
     MeshMapper,
     build_box_overlap_matrix,
 )
@@ -36,7 +36,7 @@ def test_axial_grid_mapper_conservations_and_monotonicity() -> None:
     assert p_dst.shape == (19, 4)
     assert mapper.verify_conservation(p_src, p_dst, tol=1.0e-12) < 1.0e-13
 
-    # Conservação simultânea de massa e fluxo entálpico m*h
+    # Simultaneous conservation of mass and enthalpy flux m*h
     m_src = rng.uniform(0.2, 0.8, size=(12, 4))
     h_src = rng.uniform(1.25e6, 1.48e6, size=(12, 4))
     m_dst, h_dst = mapper.map_mass_weighted_enthalpy(m_src, h_src)
@@ -47,7 +47,7 @@ def test_axial_grid_mapper_conservations_and_monotonicity() -> None:
     assert m_err < 1.0e-12
     assert e_err < 1.0e-12
 
-    # Preservação de constante e monotonicidade em campo intensivo
+    # Constant preservation and monotonicity for an intensive field
     const_f = np.full((12, 4), 735.25, dtype=np.float64)
     assert np.max(np.abs(mapper.map_intensive_field(const_f) - 735.25)) < 1.0e-12
     t_dst = mapper.map_intensive_field(h_src)
@@ -68,7 +68,7 @@ def test_2d_box_and_3d_cartesian_mappers() -> None:
         ],
         dtype=np.float64,
     )
-    # 2D CSR direto
+    # Direct 2D CSR
     bounds_src = np.array(
         [[x_src[i], y_src[j], x_src[i + 1], y_src[j + 1]] for j in range(2) for i in range(3)],
         dtype=np.float64,
@@ -79,7 +79,7 @@ def test_2d_box_and_3d_cartesian_mappers() -> None:
     p2d_out = m2d.map_power_total_w(p2d)
     assert m2d.verify_conservation(p2d, p2d_out, tol=1.0e-12) < 1.0e-14
 
-    # 3D cartesiano -> subcanais/regiões
+    # 3D Cartesian -> subchannels/regions
     m3d = MeshMapper.from_cartesian_3d(x_src, y_src, z_src, bounds_dst, z_dst)
     rng = np.random.default_rng(7)
     p3d = rng.uniform(50.0, 500.0, size=(5 * 6,))
@@ -94,7 +94,7 @@ def test_unstructured_and_point_cloud_mappers() -> None:
     pts_src = rng.uniform(0.0, 1.0, size=(20, 3))
     pts_dst = rng.uniform(0.0, 1.0, size=(10, 3))
 
-    # Célula-a-célula com cell_map
+    # Cell-to-cell with cell_map
     cmap = np.arange(20, dtype=np.int32) % 10
     m_cell = MeshMapper.from_unstructured_cells(pts_src, pts_dst, cell_map=cmap)
     p_src = rng.uniform(10.0, 100.0, size=20)
@@ -102,7 +102,7 @@ def test_unstructured_and_point_cloud_mappers() -> None:
     assert m_cell.verify_conservation(p_src, p_dst, tol=1.0e-12) < 1.0e-14
     assert np.max(np.abs(m_cell.map_intensive_field(np.full(20, 550.0)) - 550.0)) < 1.0e-12
 
-    # Nuvem de pontos (inverse_distance e nearest)
+    # Point cloud (inverse_distance and nearest)
     for method in ("inverse_distance", "nearest"):
         m_pc = MeshMapper.from_point_cloud(pts_src, pts_dst, method=method, k_nearest=4)
         p_pc = m_pc.map_power_total_w(p_src)

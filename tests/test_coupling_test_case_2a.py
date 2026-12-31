@@ -1,4 +1,4 @@
-"""Testes determinísticos para o benchmark Test Case 2A (5x5 PWR) e acoplamento pino-centrado OpenMC."""
+"""Deterministic tests for Test Case 2A (5x5 PWR) benchmark and pin-centered OpenMC coupling."""
 
 from __future__ import annotations
 
@@ -40,10 +40,10 @@ def _load_tc2a_script() -> Any:
 
 
 def test_test_case_2a_yaml_validates_and_runs_gate2_standalone() -> None:
-    """Gate 2 standalone: YAML carrega, resolve alias, conserva massa/energia e preserva simetria."""
+    """Gate 2 standalone: YAML loads, resolves aliases, conserves mass/energy, and preserves symmetry."""
     assert TC2A_YAML.is_file()
-    assert resolve_example_path("test_case_2a") == TC2A_YAML.resolve()
-    assert resolve_example_path("test_case_2a_5x5") == TC2A_YAML.resolve()
+    assert resolve_example_path("multiphysics_coupling/test_case_2a_5x5_openmc") == TC2A_YAML.resolve()
+    assert resolve_example_path("test_case_2a_5x5_openmc") == TC2A_YAML.resolve()
 
     sim = SimulationInput.from_file(TC2A_YAML)
     assert sim.case.is_example is True
@@ -65,9 +65,9 @@ def test_test_case_2a_yaml_validates_and_runs_gate2_standalone() -> None:
     assert metrics["mass_balance_error"] < 1.0e-12
     assert metrics["energy_balance_error"] < 1.0e-11
 
-    # Simetria exata dos 4 cantos do feixe 5x5 em xadrez com fronteira reflexiva
-    # (no xadrez com densidade variável IAPWS há cross-flow físico simétrico entre
-    # canais de canto [1 pino 4%], borda [1x4%+1x2%] e internos [2x4%+2x2%]).
+    # Exact 4-corner symmetry of the 5x5 checkerboard bundle with reflective boundary
+    # (in the checkerboard with variable IAPWS density there is symmetric physical cross-flow among
+    # corner [1x 4% pin], edge [1x 4% + 1x 2%], and interior [2x 4% + 2x 2%] channels).
     t_out = sess.state.temperature[-1, :]
     corners = [t_out[0], t_out[5], t_out[30], t_out[35]]
     assert max(abs(c - corners[0]) for c in corners) < 1.0e-9
@@ -75,11 +75,11 @@ def test_test_case_2a_yaml_validates_and_runs_gate2_standalone() -> None:
     assert np.allclose(t_grid, np.flipud(t_grid), atol=1.0e-9)
     assert np.allclose(t_grid, np.fliplr(t_grid), atol=1.0e-9)
 
-    # Faixa térmica de saída aderente ao benchmark (Fig. 30: ~549.7–568.8 K)
+    # Outlet temperature range consistent with the benchmark (Fig. 30: ~549.7–568.8 K)
     sys_r = sess.get_system_response()
     assert 563.0 <= sys_r["t_out_mixed"] <= 569.0
 
-    # Contraste xadrez 4% vs 2% nas temperaturas do combustível
+    # 4% vs. 2% checkerboard contrast in fuel temperatures
     assert sess.fuel_state is not None
     tf_eff = compute_pin_effective_fuel_temperature(sess.fuel_state, 5, formula="arnold_dannels")
     iy, ix = np.indices((5, 5))
@@ -88,7 +88,7 @@ def test_test_case_2a_yaml_validates_and_runs_gate2_standalone() -> None:
 
 
 def test_constant_property_table8_analytical_energy_balance() -> None:
-    """Tabela 8 (propriedades constantes): ΔT médio bate com Q / (m_dot * cp) em < 1e-10."""
+    """Table 8 (constant properties): mean ΔT matches Q / (m_dot * cp) within < 1e-10."""
     sim = SimulationInput.from_file(TC2A_YAML)
     fluid = build_constant_property_fluid_table(
         rho=759.85,
@@ -113,7 +113,7 @@ def test_constant_property_table8_analytical_energy_balance() -> None:
 
 
 def test_pin_cell_feedback_quadrant_averaging_and_arnold_dannels() -> None:
-    """Valida inversão Y do RectLattice, Arnold & Dannels e médias por quadrante/refletor."""
+    """Validate RectLattice Y-flip, Arnold & Dannels, and quadrant/reflector averages."""
     assert pysc_pin_to_openmc_lattice_rc(0, 0, 5) == (4, 0)
     assert pysc_pin_to_openmc_lattice_rc(4, 2, 5) == (0, 2)
     assert pysc_pin_to_openmc_lattice_rc(2, 4, 5) == (2, 4)
@@ -137,8 +137,8 @@ def test_pin_cell_feedback_quadrant_averaging_and_arnold_dannels() -> None:
     assert np.all(tf_ad < tf_rw)
     assert np.all(tf_va > t_s)
 
-    # Força estado assimétrico conhecido por fluxo mássico G no subcanal (iy=0, ix=0)
-    # -> afeta apenas o pino (ry=0, rx=0), pois cada quadrante de interseção tem área A_ov igual
+    # Force a known asymmetric state via mass flux G in subchannel (iy=0, ix=0)
+    # -> affects only pin (ry=0, rx=0), since each intersection quadrant has equal area A_ov
     sess.state.density[:, :] = 760.0
     sess.state.temperature[:, :] = 550.0
     sess.state.mass_flow[:, :] = 1000.0 * sess.geom.area[None, :]
@@ -151,14 +151,14 @@ def test_pin_cell_feedback_quadrant_averaging_and_arnold_dannels() -> None:
     assert fb.t_cool_k.shape == (30, 5, 5)
     assert fb.rho_cool_kg_m3.shape == (30, 5, 5)
 
-    # Pino (0, 0): 4 quadrantes iguais -> rho médio = (720 + 3*760)/4 = 750.0
+    # Pin (0, 0): 4 equal quadrants -> mean rho = (720 + 3*760)/4 = 750.0
     assert np.allclose(fb.rho_cool_kg_m3[:, 0, 0], 750.0, rtol=1.0e-12)
-    # T média ponderada por m_ov = A_ov * G: (3*590 + 3*1*550) / (3 + 3) = 570.0
+    # Mean T weighted by m_ov = A_ov * G: (3*590 + 3*1*550) / (3 + 3) = 570.0
     assert np.allclose(fb.t_cool_k[:, 0, 0], 570.0, rtol=1.0e-12)
-    # Pino distante (4, 4) não é afetado
+    # Distant pin (4, 4) is unaffected
     assert np.allclose(fb.rho_cool_kg_m3[:, 4, 4], 760.0, rtol=1.0e-12)
     assert np.allclose(fb.t_cool_k[:, 4, 4], 550.0, rtol=1.0e-12)
-    # Refletor de entrada/saída reflete média mássica de T e média em área de rho
+    # Inlet/outlet reflector reflects mass-weighted mean T and area-weighted mean rho
     area_tot = float(np.sum(sess.geom.area))
     m0 = float(sess.state.mass_flow[-1, 0])
     m_rest = float(np.sum(sess.state.mass_flow[-1, 1:]))
@@ -169,7 +169,7 @@ def test_pin_cell_feedback_quadrant_averaging_and_arnold_dannels() -> None:
 
 
 def test_map_pin_power_preserves_checkerboard_and_conservation() -> None:
-    """Potência 3D pino-a-pino conserva energia (< 1e-13) e preserva razão exata 4%/2%."""
+    """3D pin-by-pin power conserves energy (< 1e-13) and preserves exact 4%/2% ratio."""
     sim = SimulationInput.from_file(TC2A_YAML)
     fluid = build_constant_property_fluid_table(759.85, 4899.0, 0.5826, 9.177e-5)
     built = build_simulation(sim, fluid_table=fluid, fluid_source_label="constant_table8")
@@ -178,7 +178,7 @@ def test_map_pin_power_preserves_checkerboard_and_conservation() -> None:
     iy, ix = np.indices((5, 5))
     mask_4 = ((iy + ix) % 2) == 0
     rad = np.where(mask_4, 2.0, 1.0)
-    z_mc = np.linspace(0.20, 3.20, 16, dtype=np.float64)  # malha distinta: 15 -> 30
+    z_mc = np.linspace(0.20, 3.20, 16, dtype=np.float64)  # distinct mesh: 15 -> 30
     dz_mc = np.diff(z_mc)
     p_mc = dz_mc[:, None, None] * rad[None, :, :]
     p_mc *= 1.25e6 / float(np.sum(p_mc))
@@ -186,7 +186,7 @@ def test_map_pin_power_preserves_checkerboard_and_conservation() -> None:
     q_rod, err = map_pin_power_w_to_session(sess, p_mc, z_edges_openmc_m=z_mc, conservation_tol=1.0e-12)
     assert err < 1.0e-13
     assert q_rod.shape == (30, 5, 5)
-    # Razão exata 2.0 preservada em cada plano (regressão contra diluição canal->pino)
+    # Exact ratio 2.0 preserved on each plane (regression against channel->pin smearing)
     ratio = float(np.mean(q_rod[:, mask_4]) / np.mean(q_rod[:, ~mask_4]))
     assert math.isclose(ratio, 2.0, rel_tol=1.0e-12)
 
@@ -199,9 +199,9 @@ def test_map_pin_power_preserves_checkerboard_and_conservation() -> None:
 
 
 def test_hierarchical_convergence_three_tiers() -> None:
-    """Valida critérios Tier 1 (Δk_eff), Tier 2 (RMS campos) e Tier 3 (piso ruído MC)."""
+    """Validate Tier 1 (Δk_eff), Tier 2 (field RMS), and Tier 3 (MC noise floor) criteria."""
     p_prev = np.full((10, 5, 5), 1000.0)
-    p_curr_small = p_prev * 1.0005  # RMS(S) ~ 0 (renormaliza)
+    p_curr_small = p_prev * 1.0005  # RMS(S) ~ 0 (renormalizes)
     p_curr_tilt = p_prev.copy()
     p_curr_tilt[:5] *= 1.003
     p_curr_tilt[5:] *= 0.997  # RMS(S) = 0.003
@@ -225,7 +225,7 @@ def test_hierarchical_convergence_three_tiers() -> None:
     )
     assert rep_ok.tier1_ok and rep_ok.tier2_ok and rep_ok.converged
 
-    # Tier 3: RMS(S)=0.003 > tol_rms_s=0.001, mas <= RMS(U)=0.005 -> converge pelo piso MC
+    # Tier 3: RMS(S)=0.003 > tol_rms_s=0.001, but <= RMS(U)=0.005 -> converges via MC floor
     rep_mc = evaluate_hierarchical_convergence(
         p_curr_w=p_curr_tilt,
         p_prev_w=p_prev,
@@ -244,7 +244,7 @@ def test_hierarchical_convergence_three_tiers() -> None:
     )
     assert rep_mc.tier3_noise_floor_ok and rep_mc.converged
 
-    # Falha Tier 2 quando T_fuel varia demais
+    # Tier 2 failure when T_fuel varies too much
     rep_bad = evaluate_hierarchical_convergence(
         p_curr_w=p_curr_small,
         p_prev_w=p_prev,
@@ -262,7 +262,7 @@ def test_hierarchical_convergence_three_tiers() -> None:
 
 
 def test_openmc_xml_patching_respects_lattice_y_flip(tmp_path: Path) -> None:
-    """Atualização de `materials.xml` mapeia `ry=0` (-y) em `r=N-1` e `ry=N-1` (+y) em `r=0`."""
+    """Updating `materials.xml` maps `ry=0` (-y) to `r=N-1` and `ry=N-1` (+y) to `r=0`."""
     mod = _load_tc2a_script()
     n_z, n_pins = 2, 3
     fuel_ids_ry_rx = [[[0] * n_pins for _ in range(n_pins)] for _ in range(n_z)]
@@ -298,8 +298,8 @@ def test_openmc_xml_patching_respects_lattice_y_flip(tmp_path: Path) -> None:
     }
 
     tf = np.full((n_z, n_pins, n_pins), 650.0)
-    tf[:, 0, 0] = 710.0  # -y (ry=0) -> deve ir para r = n_pins - 1 = 2
-    tf[:, 2, 0] = 920.0  # +y (ry=2) -> deve ir para r = 0
+    tf[:, 0, 0] = 710.0  # -y (ry=0) -> must map to r = n_pins - 1 = 2
+    tf[:, 2, 0] = 920.0  # +y (ry=2) -> must map to r = 0
     tc = np.full((n_z, n_pins, n_pins), 555.0)
     rho = np.full((n_z, n_pins, n_pins), 740.0)
 
@@ -317,7 +317,7 @@ def test_openmc_xml_patching_respects_lattice_y_flip(tmp_path: Path) -> None:
     root = ET.parse(xml_path).getroot()
     by_id = {int(el.attrib["id"]): el for el in root.findall("material")}
 
-    # r=0 (+y) recebe ry=2 (920 K); r=2 (-y) recebe ry=0 (710 K)
+    # r=0 (+y) receives ry=2 (920 K); r=2 (-y) receives ry=0 (710 K)
     assert math.isclose(float(by_id[lattice_fuel_id[(0, 0, 0)]].attrib["temperature"]), 920.0, abs_tol=1e-3)
     assert math.isclose(float(by_id[lattice_fuel_id[(0, 2, 0)]].attrib["temperature"]), 710.0, abs_tol=1e-3)
     assert math.isclose(float(by_id[bot_id].attrib["temperature"]), 540.0, abs_tol=1e-3)
@@ -328,7 +328,7 @@ def test_openmc_xml_patching_respects_lattice_y_flip(tmp_path: Path) -> None:
 
 
 def test_run_test_case_2a_script_surrogate_end_to_end(tmp_path: Path) -> None:
-    """Execução completa do script acoplado em modo surrogate gera todos os artefatos e converge."""
+    """Full surrogate-mode execution of the coupled script generates all artifacts and converges."""
     mod = _load_tc2a_script()
     summary = mod.run_coupled_test_case_2a(
         input_yaml=TC2A_YAML,
@@ -350,6 +350,7 @@ def test_run_test_case_2a_script_surrogate_end_to_end(tmp_path: Path) -> None:
     for rel in (
         "coupling_history.csv",
         "coupling_summary.json",
+        "coupling_run.log",
         "coupled_fields_3d.npz",
         "test_case_2a_RES/checkpoint.npz",
         "test_case_2a_RES/manifest.json",
@@ -367,14 +368,59 @@ def test_run_test_case_2a_script_surrogate_end_to_end(tmp_path: Path) -> None:
         "test_case_2a_RES/vtk/test_case_2a_fuel_rods.vtu",
         "test_case_2a_RES/vtk/test_case_2a_paraview.vtm",
     ):
-        assert (tmp_path / rel).is_file(), f"Artefato ausente: {rel}"
+        assert (tmp_path / rel).is_file(), f"Missing artifact: {rel}"
 
-    # Verifica campos extras no VTU das varetas e contagem de linhas nos CSVs 3D/axiais
+    import importlib.util
+
+    if importlib.util.find_spec("matplotlib") is not None:
+        assert (tmp_path / "coupling_global_evolution.png").is_file()
+        assert (tmp_path / "test_case_2a_RES/coupling_global_evolution.png").is_file()
+
+    # Check extra fields (incl. 2G UO2 fluxes) in the rod VTU and global columns in CSV
+    import ast
     import csv
 
     rod_vtu_txt = (tmp_path / "test_case_2a_RES/vtk/test_case_2a_fuel_rods.vtu").read_text(encoding="utf-8")
-    for arr_name in ("pin_power_W", "t_fuel_eff_K", "enrichment_wt_pct"):
+    for arr_name in (
+        "pin_power_W",
+        "pin_power_norm",
+        "t_fuel_eff_K",
+        "enrichment_wt_pct",
+        "flux_thermal_n_cm2_s",
+        "flux_fast_n_cm2_s",
+        "flux_total_n_cm2_s",
+        "fast_to_thermal_ratio",
+    ):
         assert f'Name="{arr_name}"' in rod_vtu_txt
+
+    with np.load(tmp_path / "coupled_fields_3d.npz") as fnpz:
+        assert "flux_thermal_n_m2_s" in fnpz and "flux_fast_n_m2_s" in fnpz
+
+    with (tmp_path / "coupling_history.csv").open(encoding="utf-8") as fh:
+        h_rows = list(csv.DictReader(fh))
+        assert len(h_rows) == summary["iterations"]
+        for col in (
+            "t_fuel_cl_max_k",
+            "t_fuel_eff_max_k",
+            "t_clad_max_k",
+            "t_out_mixed_k",
+            "void_out_avg",
+            "power_rms_rel",
+            "power_max_rel",
+            "power_l2_rel",
+            "f_q",
+        ):
+            assert col in h_rows[0]
+
+    # Rendered OpenMC scripts compile and include the 2G UO2 pellet tally
+    b_src = mod._render_build_model_coupled_py(
+        n_axial=30, batches=20, inactive=5, particles=100, t_fuel_init=600.0, t_cool_init=540.0, rho_cool_init_g_cm3=0.76
+    )
+    e_src = mod._render_extract_statepoint_py("heating-local")
+    ast.parse(b_src)
+    ast.parse(e_src)
+    assert "pin_fuel_flux_2g" in b_src and "MaterialFilter" in b_src and "0.625" in b_src
+    assert "pin_fuel_flux_2g" in e_src and "flux_th_raw" in e_src
 
     with (tmp_path / "test_case_2a_RES/test_case_2a_axial_profiles.csv").open(encoding="utf-8") as fh:
         assert len(list(csv.DictReader(fh))) == 30
@@ -388,7 +434,7 @@ def test_run_test_case_2a_script_surrogate_end_to_end(tmp_path: Path) -> None:
     loaded = json.loads((tmp_path / "coupling_summary.json").read_text(encoding="utf-8"))
     assert loaded["converged"] is True
 
-    # Carregamento na GUI (inclusive passando a pasta pai E sem gui_result.json)
+    # Loading in the GUI (both passing the parent directory AND without gui_result.json)
     from pysubchannel.gui.service import SimulationService
 
     svc = SimulationService(workdir=tmp_path, persist_state=False)

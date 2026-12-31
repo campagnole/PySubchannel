@@ -1,6 +1,6 @@
-"""Exemplo didático: acoplamento OpenMC/Serpent (fine-mesh 1:1) + GCI (Vieira et al., 2020).
+"""Example: OpenMC/Serpent coupling (1:1 fine-mesh) + GCI (Vieira et al., 2020).
 
-Executa sem binários externos usando `SurrogateNeutronicsDriver`.
+Runs without external binaries using `SurrogateNeutronicsDriver`.
 """
 
 from __future__ import annotations
@@ -73,16 +73,16 @@ def run_coupled_case(n_z: int, *, scheme: str = "aitken", mc_noise_rel: float = 
 
 
 def main() -> None:
-    print("=== Acoplamento 1:1 OpenMC (surrogate) <-> PySubchannel ===")
+    print("=== 1:1 OpenMC (surrogate) <-> PySubchannel Coupling ===")
     out = run_coupled_case(12, scheme="aitken")
     res = out["result"]
-    print(f"Convergido: {res.converged} em {res.iterations} iterações | k_eff = {res.k_eff:.5f}")  # type: ignore[attr-defined]
+    print(f"Converged: {res.converged} in {res.iterations} iterations | k_eff = {res.k_eff:.5f}")  # type: ignore[attr-defined]
     print(
-        f"Conservação -> potência={res.power_conservation_err:.2e}  "  # type: ignore[attr-defined]
-        f"massa={res.mass_conservation_err:.2e}  energia={res.energy_conservation_err:.2e}"  # type: ignore[attr-defined]
+        f"Conservation -> power={res.power_conservation_err:.2e}  "  # type: ignore[attr-defined]
+        f"mass={res.mass_conservation_err:.2e}  energy={res.energy_conservation_err:.2e}"  # type: ignore[attr-defined]
     )
 
-    print("\n=== Estudo GCI (Vieira et al., 2020; Celik et al., 2008) — n_z = [6, 12, 24] ===")
+    print("\n=== GCI Study (Vieira et al., 2020; Celik et al., 2008) — n_z = [6, 12, 24] ===")
     gci = run_gci_discretization_study(lambda nz: run_coupled_case(nz), (6, 12, 24), domain_length=3.66)
     for name, sc in gci.scalars.items():
         print(

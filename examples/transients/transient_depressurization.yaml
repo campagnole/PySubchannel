@@ -1,9 +1,9 @@
-# PySubchannel v0.5.3 — Transiente: Despressurização (15.5 -> 13.0 MPa em 5 s)
+# PySubchannel v0.6.0 — Transient: Depressurization (15.5 -> 13.0 MPa in 5 s)
 
 case:
   is_example: true
   name: transient_depressurization
-  description: "Rampa de despressurização na saída (15.5 -> 13.0 MPa) induzindo aumento da fração de vazio"
+  description: "Outlet depressurization ramp (15.5 -> 13.0 MPa) inducing void fraction increase"
 
 geometry:
   type: bundle

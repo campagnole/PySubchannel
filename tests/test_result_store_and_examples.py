@@ -1,4 +1,4 @@
-"""Testes do catálogo temático `examples/`, proteção `is_example`, `result_store` e CLI v0.5.3."""
+"""Tests for the thematic `examples/` catalog, `is_example` protection, `result_store`, and CLI v0.5.3."""
 
 from __future__ import annotations
 
@@ -29,18 +29,18 @@ from pysubchannel.optimization.case_spec import load_case_spec
 
 
 def test_all_examples_have_header_flag_and_validate() -> None:
-    """Todo `.yaml` em `examples/` possui flag de exemplo no cabeçalho e carrega no módulo correto."""
+    """Every `.yaml` in `examples/` has a header example flag and loads in the expected module."""
     root = get_examples_root()
     assert root.is_dir()
     entries = list_examples()
-    assert len(entries) >= 25
+    assert len(entries) >= 20
 
     themes_seen: set[str] = set()
     for entry in entries:
         themes_seen.add(entry.theme)
         text = entry.path.read_text(encoding="utf-8")
-        # Flag independente do caminho: mesmo se copiado para fora de examples/, segue protegido
-        assert is_example_file(text, None) is True, f"Sem flag de exemplo no cabeçalho: {entry.rel_path}"
+        # Path-independent flag: even if copied outside examples/, it remains protected
+        assert is_example_file(text, None) is True, f"Missing example flag in header: {entry.rel_path}"
 
         if entry.kind == "simulation":
             sim = SimulationInput.from_file(entry.path)
@@ -66,10 +66,12 @@ def test_all_examples_have_header_flag_and_validate() -> None:
         "multiphysics_coupling",
     } <= themes_seen
 
-    # Smoke test de compilação (`build_simulation`) em 1 exemplo por tema de simulação
+    # Compilation smoke test (`build_simulation`) on 1 example per simulation theme
     for eid in (
         "bundles/pwr_3x3",
-        "grids_and_materials/santos_2012_cdtn_5x5",
+        "bundles/vera_17x17",
+        "bundles/beavrs_17x17",
+        "grids_and_materials/chun_oh_grid_and_atf_materials",
         "full_core/core_minicore_3x3_zooming",
         "transients/transient_lofa_pwr3x3",
         "benchmarks_psbt/psbt_b5_51121",
@@ -85,7 +87,7 @@ def test_all_examples_have_header_flag_and_validate() -> None:
 
 
 def test_strip_example_flag_case_and_comment_directive(tmp_path: Path) -> None:
-    """`strip_example_flag_from_yaml` manipula `case.is_example` e `# pysubchannel-example: true`."""
+    """`strip_example_flag_from_yaml` handles `case.is_example` and `# pysubchannel-example: true`."""
     yaml_with_case = "case:\n  is_example: true\n  name: demo\ngeometry:\n  type: bundle\n"
     stripped = strip_example_flag_from_yaml(yaml_with_case, keep_as_example=False)
     assert "is_example" not in stripped
@@ -104,7 +106,7 @@ def test_strip_example_flag_case_and_comment_directive(tmp_path: Path) -> None:
 
 
 def test_result_store_lifecycle_and_sha256_stale(tmp_path: Path) -> None:
-    """Ciclo completo de `result_store`: salvar bundle, listar, carregar, stale via SHA-256 e IC."""
+    """Full lifecycle of `result_store`: save bundle, list, load, SHA-256 stale check, and IC."""
     assert sanitize_case_stem("meu caso (v1).yaml") == "meu_caso_v1"
     assert sanitize_case_stem("caso_RES") == "caso"
     assert resolve_result_dir("alpha.yaml", tmp_path) == (tmp_path / "alpha_RES").resolve()
@@ -163,7 +165,7 @@ solver:
     assert fresh["is_stale"] is False
     assert fresh["gui_result"] == {"summary": {"converged": True}}
 
-    stale = load_result_bundle(res_dir, current_yaml_text=case_yaml + "\n# editado\n")
+    stale = load_result_bundle(res_dir, current_yaml_text=case_yaml + "\n# edited\n")
     assert stale["is_stale"] is True
 
     assert resolve_checkpoint_path(res_dir) == (res_dir / "checkpoint.npz").resolve()
@@ -180,7 +182,7 @@ solver:
 def test_cli_examples_init_and_run_workdir_res(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """CLI v0.5.3: `examples`, alias `presets`, `init` sem flag e `run --workdir` gravando `<STEM>_RES/`."""
+    """CLI: `examples`, `init` without flag, and `run --workdir` writing `<STEM>_RES/`."""
     assert cli_main(["examples"]) == 0
     out_list = capsys.readouterr().out
     assert "bundles/pwr_3x3" in out_list
@@ -189,16 +191,13 @@ def test_cli_examples_init_and_run_workdir_res(
     out_show = capsys.readouterr().out
     assert "geometry:" in out_show
 
-    assert cli_main(["presets"]) == 0
-    assert "bundles/pwr_3x3" in capsys.readouterr().out
-
     out_yaml = tmp_path / "meu_caso.yaml"
     assert cli_main(["init", "bundles/pwr_3x3", "-o", str(out_yaml)]) == 0
     assert out_yaml.is_file()
     txt = out_yaml.read_text(encoding="utf-8")
     assert not is_example_file(txt, out_yaml)
 
-    # Ajusta para analytic e malha rápida
+    # Switch to analytic fluid and coarse mesh for fast execution
     txt = txt.replace("source: auto", "source: analytic").replace("n_z: 24", "n_z: 8").replace("n_z: 16", "n_z: 8")
     out_yaml.write_text(txt, encoding="utf-8")
 

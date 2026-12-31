@@ -13,7 +13,7 @@ from pysubchannel.core.builders import PWRAssembly
 from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.properties import build_analytic_pwr_table, enthalpy_from_pt
 from pysubchannel.coupling.base import CouplingDependencyError
-from pysubchannel.coupling.fmi_adapter import (
+from pysubchannel.coupling.fmi import (
     FMICoSimMaster,
     FmpySlaveWrapper,
     PySubchannelFMUSlave,
@@ -51,23 +51,23 @@ def test_fmu_slave_lifecycle_power_scaling_and_state_serialization(bc_type: str)
     p0 = out0["total_power_w"]
     assert p0 > 1.0e4
 
-    # Snapshot + serialização
+    # Snapshot + serialization
     st_saved = slave.get_fmu_state()
     blob = slave.serialize_fmu_state(st_saved)
     assert isinstance(blob, bytes) and len(blob) > 100
 
-    # Catch A: power_factor sem cinética escala a potência proporcionalmente
+    # Catch A: power_factor without kinetics scales power proportionally
     slave.set_inputs({"power_factor": 0.5})
     assert slave.do_step(0.0, 0.5) is True
     out1 = slave.get_outputs()
     assert math.isclose(out1["total_power_w"], 0.5 * p0, rel_tol=1.0e-12)
 
-    # Deserialização e rollback bit-a-bit
+    # Deserialization and bit-for-bit rollback
     st_restored = slave.deserialize_fmu_state(blob)
     slave.set_fmu_state(st_restored)
     assert math.isclose(slave.get_outputs()["total_power_w"], p0, rel_tol=1.0e-14)
 
-    # Reset e Terminate
+    # Reset and Terminate
     slave.reset()
     slave.terminate()
     with pytest.raises(RuntimeError):

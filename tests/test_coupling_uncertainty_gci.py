@@ -7,22 +7,22 @@ import numpy as np
 from pysubchannel.backends.base import SolverConfig
 from pysubchannel.core.builders import PWRAssembly
 from pysubchannel.core.properties import build_analytic_pwr_table, enthalpy_from_pt
-from pysubchannel.coupling.openmc_adapter import (
-    OpenMCCoupler,
-    OpenMCCouplingConfig,
-    SurrogateNeutronicsDriver,
-)
-from pysubchannel.coupling.relaxation import RelaxationConfig
-from pysubchannel.coupling.uncertainty import (
+from pysubchannel.coupling.common.relaxation import RelaxationConfig
+from pysubchannel.coupling.common.uncertainty import (
     compute_gci_profile,
     compute_gci_scalar,
     run_gci_discretization_study,
+)
+from pysubchannel.coupling.openmc import (
+    OpenMCCoupler,
+    OpenMCCouplingConfig,
+    SurrogateNeutronicsDriver,
 )
 from pysubchannel.session import SubchannelSession
 
 
 def test_gci_scalar_recovers_exact_second_order() -> None:
-    """Para f(h) = f0 + C h^2, GCI deve recuperar p = 2.0 e phi_ext = f0 exatamente."""
+    """For f(h) = f0 + C h^2, GCI must recover p = 2.0 and phi_ext = f0 exactly."""
     f0 = 602.5
     c = 120.0
     h_f, h_m, h_c = 0.05, 0.10, 0.20
@@ -42,7 +42,7 @@ def test_gci_scalar_recovers_exact_second_order() -> None:
 
 
 def test_gci_scalar_non_integer_ratio_oscillatory_and_combined_uncertainty() -> None:
-    """Testa r21 != r32, convergência oscilatória (F_s=3.0) e soma quadrática U_num."""
+    """Test r21 != r32, oscillatory convergence (F_s=3.0), and quadrature sum U_num."""
     f0 = 1.004
     c = 0.5
     h_f, h_m, h_c = 0.1, 0.17, 0.28
@@ -77,7 +77,7 @@ def test_gci_scalar_non_integer_ratio_oscillatory_and_combined_uncertainty() -> 
 
 
 def test_gci_profile_and_coupled_3mesh_study() -> None:
-    """Valida compute_gci_profile via MeshMapper e estudo acoplado em 3 malhas [4, 8, 16]."""
+    """Validate compute_gci_profile via MeshMapper and a coupled 3-mesh [4, 8, 16] study."""
     def _prof(n_z: int) -> tuple[np.ndarray, np.ndarray]:
         z = np.linspace(0.0, 1.0, n_z + 1)
         zc = 0.5 * (z[:-1] + z[1:])

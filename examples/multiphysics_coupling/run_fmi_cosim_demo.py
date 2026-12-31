@@ -1,4 +1,4 @@
-"""Exemplo didático: co-simulação FMI 2.0 CS bidirecional + exportação `.fmu`."""
+"""Example: bidirectional FMI 2.0 CS co-simulation + `.fmu` export."""
 
 from __future__ import annotations
 
@@ -43,13 +43,13 @@ def main() -> None:
     )
     master = FMICoSimMaster(slave, loop, implicit=True, max_iter=4)
     res = master.run(t_start=0.0, t_end=1.0, dt=0.25)
-    print(f"FMI Co-Sim convergido: {res.converged_all} ({len(res.times_s)} pontos, {res.implicit_rollbacks} rollbacks)")
-    print(f"Erros máx -> massa={res.max_mass_err:.2e}  energia={res.max_energy_err:.2e}")
+    print(f"FMI Co-Sim converged: {res.converged_all} ({len(res.times_s)} points, {res.implicit_rollbacks} rollbacks)")
+    print(f"Max errors -> mass={res.max_mass_err:.2e}  energy={res.max_energy_err:.2e}")
 
     sample_yaml = Path("examples/bundles/pwr_3x3.yaml")
     if sample_yaml.is_file():
         fmu_out = export_fmu(sample_yaml, "output_vtk/pwr_3x3_demo.fmu", inlet_bc_type="enthalpy")
-        print(f"Pacote FMU portátil exportado em: {fmu_out}")
+        print(f"Portable FMU package exported to: {fmu_out}")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,9 @@ from __future__ import annotations
 import csv
 import json
 import math
+import shutil
+import subprocess
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -10,111 +13,31 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
-from pysubchannel.backends.base import SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
-from pysubchannel.core.builders import (
-    PWRAssembly,
-    get_standard_guide_tube_positions,
-)
-from pysubchannel.core.fuel import FuelRodSpec
-from pysubchannel.core.grids import SpacerGridSpec, get_standard_spacer_grid_bank
-from pysubchannel.core.properties import (
-    build_analytic_pwr_table,
-    build_or_load_iapws_table,
-    enthalpy_from_pt,
-)
 from pysubchannel.core.state import FluidTable2D, SubchannelState
-from pysubchannel.optimization.case_spec import (
-    OptimizationCaseSpec,
-    apply_variables_to_config,
+from pysubchannel.optimization.case_spec import OptimizationCaseSpec
+from pysubchannel.optimization.metrics_registry import (
+    extract_all_metrics,
+    resolve_responses,
 )
-from pysubchannel.performance.metrics import (
-    DesignLimits,
-    PerformanceReport,
-    evaluate_performance,
-)
-from pysubchannel.session import SubchannelSession
+from pysubchannel.optimization.parameterizer import apply_variables_to_simulation_dict
+from pysubchannel.performance.metrics import PerformanceReport, evaluate_performance
 
 
 @dataclass(frozen=True)
 class EvaluationRecord:
-    """Registro estruturado de uma avaliação individual (sucesso ou FAIL)."""
+    """Structured record of a single evaluation (success or FAIL)."""
 
     eval_id: str
-    status: str  # "OK" ou "FAIL"
+    status: str  # "OK" or "FAIL"
     failure_reason: str
-    variables: dict[str, float]
+    variables: dict[str, Any]
     responses: dict[str, float] | None
     metrics: dict[str, float]
     all_constraints_satisfied: bool
     wall_time_s: float
-
-
-def _load_or_build_fluid_from_cfg(fluid_cfg: Mapping[str, Any]) -> FluidTable2D:
-    source = str(fluid_cfg.get("source", "auto")).strip().lower()
-    cache_raw = fluid_cfg.get("cache_path", None)
-    cache_path = Path(str(cache_raw)) if cache_raw not in (None, "") else None
-
-    if cache_path is not None and cache_path.exists():
-        return FluidTable2D.load_npz(cache_path)
-
-    if source in ("iapws", "auto"):
-        try:
-            if cache_path is not None:
-                return build_or_load_iapws_table(cache_path)
-            from pysubchannel.core.properties import build_iapws_table
-
-            return build_iapws_table()
-        except ImportError:
-            if source == "iapws":
-                raise
-
-    table = build_analytic_pwr_table()
-    if cache_path is not None:
-        table.save_npz(cache_path)
-    return table
-
-
-def _build_spacer_grids_from_cfg(
-    sg_cfg: Mapping[str, Any],
-    height: float,
-) -> tuple[SpacerGridSpec, ...]:
-    raw_items = sg_cfg.get("items", None)
-    loss_model = str(sg_cfg.get("loss_model", "direct"))
-    vane_pattern = str(sg_cfg.get("vane_pattern", "checkerboard_swirl"))
-
-    if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)) and len(raw_items) > 0:
-        grids = [SpacerGridSpec(**dict(item)) for item in raw_items]
-    else:
-        preset = str(sg_cfg.get("preset", "none")).strip().lower()
-        grids = list(
-            get_standard_spacer_grid_bank(
-                preset,
-                height=height,
-                loss_model=loss_model,
-                vane_pattern=vane_pattern,
-            )
-        )
-
-    overrides = sg_cfg.get("_overrides", [])
-    if overrides and grids:
-        for selector, field_name, val in overrides:
-            sel = str(selector).strip().lower()
-            for idx, g in enumerate(grids):
-                match = (
-                    sel == "*"
-                    or (sel.isdigit() and int(sel) == idx)
-                    or sel == g.grid_type.strip().lower()
-                )
-                if match:
-                    if not hasattr(g, field_name):
-                        raise ValueError(
-                            f"Campo de grade desconhecido em override: '{field_name}'."
-                        )
-                    grids[idx] = replace(g, **{field_name: val})
-
-    return tuple(grids)
 
 
 def _copy_warm_state(src: SubchannelState, dst: SubchannelState) -> None:
@@ -126,243 +49,593 @@ def _copy_warm_state(src: SubchannelState, dst: SubchannelState) -> None:
     dst.cross_flow[:, :] = src.cross_flow
 
 
+def _suppress_outputs_for_sim(sim: Any) -> Any:
+    """Return a copy of `SimulationInput` with VTK/CSV/JSON exports disabled for fast evals."""
+    quiet_out = replace(
+        sim.outputs,
+        summary_json=False,
+        outlet_csv=False,
+        axial_csv=False,
+        vtk=False,
+        vtk_pvd=False,
+        timeseries_csv=False,
+    )
+    return replace(sim, outputs=quiet_out)
+
+
+def _sanitize_var_value(v: Any) -> Any:
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (np.floating,)):
+        return float(v)
+    if isinstance(v, bool):
+        return bool(v)
+    if isinstance(v, (int, float, str)):
+        return v
+    return str(v)
+
+
+def _load_reference_doc(spec: OptimizationCaseSpec) -> tuple[dict[str, Any], Path | None]:
+    base_dir = Path(spec.reference_base_dir).resolve() if spec.reference_base_dir else None
+    if spec.reference_yaml is not None:
+        raw = yaml.safe_load(spec.reference_yaml)
+        if not isinstance(raw, Mapping):
+            raise ValueError("Invalid reference_yaml: expected a root mapping.")
+        return dict(raw), base_dir
+    if spec.reference_case is not None:
+        rpath = Path(spec.reference_case).resolve()
+        if base_dir is None:
+            base_dir = rpath.parent
+        raw = yaml.safe_load(rpath.read_text(encoding="utf-8"))
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"Invalid reference_case YAML at '{rpath}'.")
+        return dict(raw), base_dir
+    if isinstance(spec.base_config, Mapping) and "geometry" in spec.base_config:
+        return dict(spec.base_config), base_dir
+    raise ValueError("Universal evaluator requires reference_yaml, reference_case, or geometry base_config.")
+
+
+def _check_all_constraints(
+    spec: OptimizationCaseSpec,
+    design_constraints_ok: bool,
+    flat_metrics: Mapping[str, float],
+) -> bool:
+    ok = bool(design_constraints_ok)
+    for c in spec.constraints:
+        if c.expression:
+            from pysubchannel.optimization.safe_expr import evaluate_safe_expression
+
+            try:
+                val = evaluate_safe_expression(c.expression, flat_metrics)
+            except Exception:
+                return False
+        else:
+            raw = flat_metrics.get(c.metric)
+            if raw is None or not math.isfinite(float(raw)):
+                return False
+            val = float(raw)
+        if c.lower_bound is not None and val < c.lower_bound - 1e-12:
+            ok = False
+        if c.upper_bound is not None and val > c.upper_bound + 1e-12:
+            ok = False
+    return ok
+
+
 class DakotaEvaluator:
-    """Avaliador rápido de campanhas Dakota com cache `.npz`, warm-start e FAIL seguro."""
+    """Universal fast evaluator for Dakota campaigns over `SimulationInput` and multiphysics coupling."""
 
     def __init__(
         self,
         spec: OptimizationCaseSpec,
         *,
         fluid: FluidTable2D | None = None,
+        transform_target_responses: bool = False,
     ) -> None:
         self.spec = spec
-        self.fluid: FluidTable2D = (
-            fluid
-            if fluid is not None
-            else _load_or_build_fluid_from_cfg(spec.base_config.get("fluid", {}))
-        )
+        self.transform_target_responses = transform_target_responses
+        self._fluid_override = fluid
+        self._fluid_cache_key: tuple[Any, ...] | None = None
+        self.fluid: FluidTable2D | None = fluid
+        self._ref_doc, self._ref_base_dir = _load_reference_doc(spec)
         self._backend = NumbaCPUBackend()
         self._last_shape: tuple[int, int, int] | None = None
         self._last_state: SubchannelState | None = None
 
-    def _run_once(
+    # -------------------- UNIVERSAL SIMULATIONINPUT PATH --------------------
+
+    def _get_cached_fluid_for_sim(self, sim: Any) -> FluidTable2D | None:
+        if self._fluid_override is not None:
+            p_out = float(sim.operating.pressure_out)
+            if self._fluid_override.p_min - 1.0 <= p_out <= self._fluid_override.p_max + 1.0:
+                return self._fluid_override
+            return None
+        fl = sim.fluid
+        p_out = float(sim.operating.pressure_out)
+        fkey = (fl.source, fl.cache_path, fl.p_min, fl.p_max, fl.h_min, fl.h_max, fl.n_p, fl.n_h, fl.constant_properties)
+        if (
+            self.fluid is not None
+            and self._fluid_cache_key == fkey
+            and self.fluid.p_min - 1.0 <= p_out <= self.fluid.p_max + 1.0
+        ):
+            return self.fluid
+        from pysubchannel.io.runner import _build_fluid_table
+
+        tbl, _ = _build_fluid_table(sim)
+        self.fluid = tbl
+        self._fluid_cache_key = fkey
+        return tbl
+
+    def _evaluate_universal(
         self,
-        cfg: Mapping[str, Any],
+        vars_clean: dict[str, Any],
         *,
-        use_warm: bool,
-    ) -> tuple[SubchannelSession, PerformanceReport]:
-        t0 = time.perf_counter()
-        assy_cfg = cfg["assembly"]
-        op_cfg = cfg["operating"]
-        sol_cfg = cfg["solver"]
-        fuel_cfg = cfg["fuel"]
-        lim_cfg = cfg["limits"]
-        sg_cfg = cfg.get("spacer_grids", {})
-
-        n_rods = int(assy_cfg["n_rods"])
-        pitch = float(assy_cfg["pitch"])
-        rod_d = float(assy_cfg["rod_diameter"])
-        height = float(assy_cfg["height"])
-        n_z = int(assy_cfg["n_z"])
-        bc = str(assy_cfg.get("boundary_condition", "symmetry")).strip().lower()
-        wd_raw = assy_cfg.get("wall_distance", None)
-        wall_dist = None if (wd_raw is None or bc == "symmetry") else float(wd_raw)
-
-        gt_arr = str(assy_cfg.get("guide_tube_arrangement", "none")).strip().lower()
-        if gt_arr == "custom":
-            gt_pos = tuple((int(p[0]), int(p[1])) for p in assy_cfg.get("guide_tube_positions", []))
-        else:
-            gt_pos = get_standard_guide_tube_positions(gt_arr, n_rods=n_rods)
-        gt_d_raw = assy_cfg.get("guide_tube_diameter", None)
-        gt_d = None if gt_d_raw is None else float(gt_d_raw)
-
-        spacer_grids = _build_spacer_grids_from_cfg(sg_cfg, height=height)
-        assy = PWRAssembly(
-            n_rods=n_rods,
-            pitch=pitch,
-            rod_diameter=rod_d,
-            height=height,
-            n_z=n_z,
-            wall_distance=wall_dist,
-            boundary_condition=bc,
-            guide_tube_positions=gt_pos,
-            guide_tube_diameter=gt_d,
-            spacer_grids=spacer_grids,
-            decay_superposition=str(assy_cfg.get("decay_superposition", "max")),
-        )
-
-        fuel_spec: FuelRodSpec | None = None
-        if bool(fuel_cfg.get("enabled", True)):
-            scale = rod_d / 9.50e-3
-            fuel_spec = FuelRodSpec(
-                r_fuel=4.095e-3 * scale,
-                r_clad_inner=4.180e-3 * scale,
-                r_clad_outer=0.5 * rod_d,
-                h_gap=float(fuel_cfg.get("h_gap", 10000.0)),
-                n_fuel_rings=int(fuel_cfg.get("n_fuel_rings", 8)),
-                n_clad_rings=int(fuel_cfg.get("n_clad_rings", 3)),
-            )
-
-        solver_config = SolverConfig(
-            max_outer_iter=int(sol_cfg.get("max_outer_iter", 250)),
-            tol_pressure=float(sol_cfg.get("tol_pressure", 1e-7)),
-            tol_enthalpy=float(sol_cfg.get("tol_enthalpy", 1e-7)),
-            relax_axial_flow=float(sol_cfg.get("relax_axial_flow", 0.6)),
-            relax_crossflow=float(sol_cfg.get("relax_crossflow", 0.4)),
-            relax_pressure=float(sol_cfg.get("relax_pressure", 0.4)),
-            beta_mixing=float(sol_cfg.get("beta_mixing", 0.01)),
-            k_lateral=float(sol_cfg.get("k_lateral", 0.5)),
-            f_turb_momentum=float(sol_cfg.get("f_turb_momentum", 0.5)),
-            two_phase=bool(sol_cfg.get("two_phase", True)),
-            void_model=str(sol_cfg.get("void_model", "chexal_lellouche")),
-            subcooled_boiling=bool(sol_cfg.get("subcooled_boiling", True)),
-            subcooled_boiling_model=str(sol_cfg.get("subcooled_boiling_model", "bowring")),
-            two_phase_mixing_model=str(sol_cfg.get("two_phase_mixing_model", "beus")),
-            beus_theta_m=float(sol_cfg.get("beus_theta_m", 5.0)),
-            void_drift_model=str(sol_cfg.get("void_drift_model", "none")),
-            void_drift_km=float(sol_cfg.get("void_drift_km", 1.4)),
-            chf_model=str(sol_cfg.get("chf_model", "epri")),
-            epri_cold_wall=bool(sol_cfg.get("epri_cold_wall", False)),
-            epri_grid_factor=bool(sol_cfg.get("epri_grid_factor", False)),
-            vane_crossflow_mode=str(sol_cfg.get("vane_crossflow_mode", "momentum")),
-        )
-
-        session = SubchannelSession.from_assembly(
-            assy,
-            self.fluid,
-            backend=self._backend,
-            config=solver_config,
-            fuel_spec=fuel_spec,
-        )
-
-        # Se grade legado central foi especificada sem SpacerGridSpec
-        k_mid = float(sg_cfg.get("k_grid_mid", 0.0))
-        if str(sg_cfg.get("preset", "none")).strip().lower() == "legacy_mid" and k_mid > 0.0:
-            session.geom.k_grid[session.geom.n_z // 2, :] = k_mid
-
-        shape_key = (session.geom.n_z, session.geom.n_ch, session.geom.n_gap)
-        if use_warm and self._last_shape == shape_key and self._last_state is not None:
-            _copy_warm_state(self._last_state, session.state)
-
-        p_out = float(op_cfg["pressure_out"])
-        g_flux = float(op_cfg["mass_flux"])
-        t_in = float(op_cfg["t_inlet_k"])
-        h_in = enthalpy_from_pt(self.fluid, p_out, t_in)
-
-        m_in = g_flux * session.geom.area
-        h_in_arr = np.full(session.geom.n_ch, h_in, dtype=np.float64)
-        session.set_inlet_bc(m_in, h_in_arr, p_out)
-
-        q_rod = assy.build_rod_power(
-            float(op_cfg["q_rod_avg"]),
-            z_nodes=session.geom.z_nodes,
-            axial_profile=str(op_cfg.get("axial_profile", "sine")),
-            radial_profile=str(op_cfg.get("radial_profile", "uniform")),
-            radial_peaking_factor=float(op_cfg.get("radial_peaking_factor", 1.30)),
-            custom_power_map=op_cfg.get("radial_power_map", None),
-            hot_rod_factor=float(op_cfg.get("hot_rod_factor", 1.0)),
-        )
-        session.set_linear_power(q_rod)
-
-        solver_metrics = session.solve()
-        wall_s = time.perf_counter() - t0
-
-        limits = DesignLimits(
-            dnbr_min=float(lim_cfg.get("dnbr_min", 1.30)),
-            t_fuel_centerline_max_k=float(lim_cfg.get("t_fuel_centerline_max_k", 2800.0)),
-            t_clad_outer_max_k=float(lim_cfg.get("t_clad_outer_max_k", 650.0)),
-            delta_p_max_pa=float(lim_cfg.get("delta_p_max_pa", 300.0e3)),
-            max_void_limit=float(lim_cfg.get("max_void_limit", 0.70)),
-            max_velocity_m_s=float(lim_cfg.get("max_velocity_m_s", 8.0)),
-        )
-        report = evaluate_performance(
-            session.geom,
-            session.state,
-            session.fuel_state,
-            solver_metrics,
-            limits=limits,
-            tol_pressure=max(solver_config.tol_pressure * 10.0, 1e-5),
-            tol_enthalpy=max(solver_config.tol_enthalpy * 10.0, 1e-5),
-            wall_time_s=wall_s,
-        )
-        return session, report
-
-    def evaluate(
-        self,
-        variables: Mapping[str, float],
-        *,
-        eval_id: str = "1",
-        response_labels: Sequence[str] | None = None,
+        eval_id: str,
+        response_labels: Sequence[str] | None,
+        eval_dir: Path | None,
+        force_export_artifacts: bool,
+        t0: float,
     ) -> EvaluationRecord:
-        """Executa uma avaliação completa, retornando `status='FAIL'` em qualquer erro."""
-        t0 = time.perf_counter()
-        vars_clean = {k: float(v) for k, v in variables.items()}
+        from pysubchannel.io.input_file import SimulationInput
+        from pysubchannel.io.runner import (
+            build_simulation,
+            export_standard_outputs,
+        )
+        from pysubchannel.io.transient_runner import TransientRunner
 
-        try:
-            cfg = apply_variables_to_config(
-                self.spec.base_config,
-                self.spec.variables,
-                vars_clean,
-            )
-            use_warm = bool(self.spec.warm_start and self._last_state is not None)
-            session, report = self._run_once(cfg, use_warm=use_warm)
+        assert self._ref_doc is not None
+        patched_doc = apply_variables_to_simulation_dict(
+            self._ref_doc,
+            self.spec.variables,
+            vars_clean,
+            base_dir=self._ref_base_dir,
+        )
+        sim = SimulationInput.from_dict(patched_doc, base_dir=self._ref_base_dir)
+        policy = self.spec.execution.artifact_policy
+        export_now = force_export_artifacts or (policy == "all")
+        if not export_now:
+            sim = _suppress_outputs_for_sim(sim)
 
-            # Se warm-start falhou em convergir, tenta partida a frio antes de declarar FAIL
-            if use_warm and not report.converged:
-                session, report = self._run_once(cfg, use_warm=False)
+        coupling_mode = (sim.coupling.mode.strip().lower() if sim.coupling is not None else "none")
+        is_transient = bool(sim.transient is not None and sim.transient.enabled)
 
-            if not report.converged:
-                reason = (
-                    f"Não convergiu (res_P={report.res_pressure:.2e}, "
-                    f"res_H={report.res_enthalpy:.2e}, "
-                    f"err_m={report.mass_balance_error:.2e}, "
-                    f"err_E={report.energy_balance_error:.2e})"
+        # ---- Dispatch 1: Standalone TH (bundle / core / psbt, steady & transient) ----
+        if coupling_mode == "none":
+            cached_fluid = self._get_cached_fluid_for_sim(sim)
+            if is_transient:
+                built = build_simulation(sim, fluid_table=cached_fluid)
+                assert built.schedule_bundle is not None
+                assert built.m_in_base is not None and built.h_in_base is not None and built.q_ch_base is not None
+                try:
+                    trans_res = TransientRunner.run(
+                        built.session,
+                        built.schedule_bundle,
+                        m_in_base=built.m_in_base,
+                        h_in_base=built.h_in_base,
+                        p_out_base=built.p_out_base,
+                        q_ch_base=built.q_ch_base,
+                        q_rod_base=built.q_rod_base,
+                        fuel_spec=built.fuel_spec,
+                        core_model=built.core_model,
+                        n_rods_vtk=built.n_rods_vtk,
+                        pitch_vtk=built.pitch_vtk,
+                        wall_distance_vtk=built.wall_distance_vtk,
+                        guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
+                        output_dir=eval_dir if (export_now and eval_dir is not None) else None,
+                        prefix=sim.case.name,
+                        write_timeseries_csv=bool(export_now and sim.outputs.timeseries_csv),
+                        write_vtk_pvd=bool(export_now and sim.outputs.vtk_pvd),
+                        vtk_binary=sim.outputs.vtk_binary,
+                        vtk_fuel_rods=sim.outputs.vtk_fuel_rods,
+                    )
+                finally:
+                    if built.schedule_bundle.power_3d_schedule is not None:
+                        built.schedule_bundle.power_3d_schedule.close()
+                rep = evaluate_performance(
+                    built.session.geom,
+                    built.session.state,
+                    built.session.fuel_state,
+                    built.session.last_metrics,
+                    limits=built.limits,
+                    wall_time_s=time.perf_counter() - t0,
                 )
-                rec = EvaluationRecord(
-                    eval_id=str(eval_id),
+                assy_sums_tr: tuple[Any, ...] = (
+                    tuple(built.core_model.summarize_by_assembly(built.session.state, built.session.fuel_state))
+                    if built.core_model is not None
+                    else ()
+                )
+                flat_metrics = extract_all_metrics(
+                    report=rep,
+                    transient_result=trans_res,
+                    assembly_summaries=assy_sums_tr,
+                )
+                conv_ok = bool(trans_res.converged_all)
+                if not conv_ok:
+                    return EvaluationRecord(
+                        eval_id=eval_id,
+                        status="FAIL",
+                        failure_reason="Transient evaluation did not converge on all steps.",
+                        variables=vars_clean,
+                        responses=None,
+                        metrics=flat_metrics,
+                        all_constraints_satisfied=False,
+                        wall_time_s=time.perf_counter() - t0,
+                    )
+                resp_out = resolve_responses(
+                    self.spec,
+                    flat_metrics,
+                    requested_labels=response_labels,
+                    transform_target=self.transform_target_responses,
+                )
+                all_ok = _check_all_constraints(self.spec, rep.all_constraints_satisfied, flat_metrics)
+                return EvaluationRecord(
+                    eval_id=eval_id,
+                    status="OK",
+                    failure_reason="",
+                    variables=vars_clean,
+                    responses=resp_out,
+                    metrics=flat_metrics,
+                    all_constraints_satisfied=all_ok,
+                    wall_time_s=time.perf_counter() - t0,
+                )
+
+            # Steady-state TH with warm-start retry
+            def _run_steady(use_warm: bool) -> tuple[Any, PerformanceReport, tuple[Any, ...]]:
+                t_s = time.perf_counter()
+                built = build_simulation(sim, fluid_table=cached_fluid)
+                sess = built.session
+                shape_key = (sess.geom.n_z, sess.geom.n_ch, sess.geom.n_gap)
+                if use_warm and self._last_shape == shape_key and self._last_state is not None:
+                    m_in_bc = sess.state.mass_flow[0, :].copy()
+                    h_in_bc = sess.state.enthalpy[0, :].copy()
+                    p_out_bc = sess.state.pressure[-1, :].copy()
+                    _copy_warm_state(self._last_state, sess.state)
+                    sess.state.mass_flow[0, :] = m_in_bc
+                    sess.state.enthalpy[0, :] = h_in_bc
+                    sess.state.pressure[-1, :] = p_out_bc
+                s_metrics = sess.solve()
+                wall_s = time.perf_counter() - t_s
+                rep = evaluate_performance(
+                    sess.geom,
+                    sess.state,
+                    sess.fuel_state,
+                    s_metrics,
+                    limits=built.limits,
+                    tol_pressure=max(sim.solver.tol_pressure * 10.0, 1e-5),
+                    tol_enthalpy=max(sim.solver.tol_enthalpy * 10.0, 1e-5),
+                    wall_time_s=wall_s,
+                )
+                assy_sums: tuple[Any, ...] = ()
+                if built.core_model is not None:
+                    assy_sums = tuple(built.core_model.summarize_by_assembly(sess.state, sess.fuel_state))
+                if export_now and eval_dir is not None:
+                    eval_dir.mkdir(parents=True, exist_ok=True)
+                    export_standard_outputs(
+                        eval_dir,
+                        prefix=sim.case.name,
+                        geom=sess.geom,
+                        state=sess.state,
+                        fuel_spec=built.fuel_spec,
+                        fuel_state=sess.fuel_state,
+                        core_model=built.core_model,
+                        assembly_summaries=assy_sums,
+                        n_rods_vtk=built.n_rods_vtk,
+                        pitch_vtk=built.pitch_vtk,
+                        wall_distance_vtk=built.wall_distance_vtk,
+                        guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
+                        write_vtk=True,
+                    )
+                return built, rep, assy_sums
+
+            use_warm = bool(self.spec.warm_start and self._last_state is not None)
+            built, rep, assy_sums = _run_steady(use_warm)
+            if use_warm and not rep.converged:
+                built, rep, assy_sums = _run_steady(False)
+
+            flat_metrics = extract_all_metrics(report=rep, assembly_summaries=assy_sums)
+            if not rep.converged:
+                reason = (
+                    f"Did not converge (res_P={rep.res_pressure:.2e}, "
+                    f"res_H={rep.res_enthalpy:.2e}, "
+                    f"err_m={rep.mass_balance_error:.2e}, "
+                    f"err_E={rep.energy_balance_error:.2e})"
+                )
+                return EvaluationRecord(
+                    eval_id=eval_id,
                     status="FAIL",
                     failure_reason=reason,
                     variables=vars_clean,
                     responses=None,
-                    metrics=report.to_flat_dict(),
+                    metrics=flat_metrics,
                     all_constraints_satisfied=False,
                     wall_time_s=time.perf_counter() - t0,
                 )
-                self._append_logs(rec)
-                return rec
 
             if self.spec.warm_start:
-                self._last_shape = (session.geom.n_z, session.geom.n_ch, session.geom.n_gap)
-                self._last_state = session.state
+                sess = built.session
+                self._last_shape = (sess.geom.n_z, sess.geom.n_ch, sess.geom.n_gap)
+                self._last_state = sess.state
 
-            flat_metrics = report.to_flat_dict()
-            resp_by_name = {r.name: r for r in self.spec.responses}
-            requested = (
-                list(response_labels)
-                if response_labels
-                else [r.name for r in self.spec.responses]
+            resp_out = resolve_responses(
+                self.spec,
+                flat_metrics,
+                requested_labels=response_labels,
+                transform_target=self.transform_target_responses,
             )
-            resp_out: dict[str, float] = {}
-            for key in requested:
-                metric_name = resp_by_name[key].metric if key in resp_by_name else key
-                if metric_name not in flat_metrics:
-                    raise KeyError(f"Métrica desconhecida solicitada: '{metric_name}'.")
-                val = float(flat_metrics[metric_name])
-                if not math.isfinite(val):
-                    raise ValueError(f"Resposta não finita para '{key}': {val}.")
-                resp_out[key] = val
-
-            rec = EvaluationRecord(
-                eval_id=str(eval_id),
+            all_ok = _check_all_constraints(self.spec, rep.all_constraints_satisfied, flat_metrics)
+            return EvaluationRecord(
+                eval_id=eval_id,
                 status="OK",
                 failure_reason="",
                 variables=vars_clean,
                 responses=resp_out,
                 metrics=flat_metrics,
-                all_constraints_satisfied=report.all_constraints_satisfied,
+                all_constraints_satisfied=all_ok,
                 wall_time_s=time.perf_counter() - t0,
             )
-            self._append_logs(rec)
+
+        # ---- Dispatch 2: OpenMC single-file coupling (bundle & core & depletion) ----
+        if coupling_mode == "openmc":
+            from pysubchannel.coupling.openmc.runner import run_openmc_workflow
+
+            tmp_ctx = (
+                tempfile.TemporaryDirectory(prefix=f"pysubchannel_dak_omc_{eval_id}_")
+                if (eval_dir is None or not export_now)
+                else None
+            )
+            run_dir = Path(eval_dir) if (export_now and eval_dir is not None) else Path(tmp_ctx.name)  # type: ignore[union-attr]
+            try:
+                omc_res = run_openmc_workflow(
+                    sim,
+                    run_immediately=True,
+                    output_dir=str(run_dir),
+                )
+                # Read TH KPIs directly from `omc_res.summary["performance"]` or JSON files
+                extra_th: dict[str, Any] = {}
+                if isinstance(omc_res.summary, Mapping) and isinstance(omc_res.summary.get("performance"), Mapping):
+                    extra_th.update(omc_res.summary["performance"])
+                for sname in ("summary.json", "coupling_summary.json"):
+                    sum_file = run_dir / sname
+                    if sum_file.is_file():
+                        sdata = json.loads(sum_file.read_text(encoding="utf-8"))
+                        if isinstance(sdata.get("performance"), Mapping):
+                            for pk, pv in sdata["performance"].items():
+                                extra_th.setdefault(pk, pv)
+                flat_metrics = extract_all_metrics(openmc_result=omc_res, extra_metrics=extra_th)
+                if not omc_res.converged and omc_res.status != "completed":
+                    return EvaluationRecord(
+                        eval_id=eval_id,
+                        status="FAIL",
+                        failure_reason=omc_res.message or "OpenMC coupling did not complete.",
+                        variables=vars_clean,
+                        responses=None,
+                        metrics=flat_metrics,
+                        all_constraints_satisfied=False,
+                        wall_time_s=time.perf_counter() - t0,
+                    )
+                resp_out = resolve_responses(
+                    self.spec,
+                    flat_metrics,
+                    requested_labels=response_labels,
+                    transform_target=self.transform_target_responses,
+                )
+                design_ok = bool(extra_th.get("all_constraints_satisfied", True))
+                all_ok = _check_all_constraints(self.spec, design_ok, flat_metrics)
+                return EvaluationRecord(
+                    eval_id=eval_id,
+                    status="OK",
+                    failure_reason="",
+                    variables=vars_clean,
+                    responses=resp_out,
+                    metrics=flat_metrics,
+                    all_constraints_satisfied=all_ok,
+                    wall_time_s=time.perf_counter() - t0,
+                )
+            finally:
+                if tmp_ctx is not None:
+                    tmp_ctx.cleanup()
+
+        # ---- Dispatch 3: FMI 2.0 CS co-simulation ----
+        if coupling_mode == "fmi":
+            from pysubchannel.coupling.fmi import (
+                FMICoSimMaster,
+                PySubchannelFMUSlave,
+                SimplePrimaryLoopModel,
+            )
+
+            cached_fluid = self._get_cached_fluid_for_sim(sim)
+            built = build_simulation(sim, fluid_table=cached_fluid)
+            cp = sim.coupling
+            assert cp is not None
+            slave = PySubchannelFMUSlave(
+                built.session,
+                inlet_bc_type=cp.fmi_inlet_bc_type,
+                model_name=cp.fmi_model_name,
+            )
+            loop = SimplePrimaryLoopModel(
+                mass_flow_nom=float(np.sum(built.session.state.mass_flow[0, :])),
+                h_cold_leg_nom=float(np.mean(built.session.state.enthalpy[0, :])),
+                pressure_out_nom=float(sim.operating.pressure_out),
+            )
+            master = FMICoSimMaster(
+                slave,
+                loop,
+                implicit=cp.fmi_implicit_coupling,
+            )
+            t_end = float(sim.transient.t_end) if (sim.transient and sim.transient.enabled) else (3.0 * float(cp.fmi_step_size))
+            fmi_res = master.run(t_start=0.0, t_end=t_end, dt=float(cp.fmi_step_size))
+            rep = evaluate_performance(
+                built.session.geom,
+                built.session.state,
+                built.session.fuel_state,
+                {},
+                limits=built.limits,
+                wall_time_s=time.perf_counter() - t0,
+            )
+            extra_fmi: dict[str, Any] = {
+                "coupling.iterations": float(len(fmi_res.steps)) if hasattr(fmi_res, "steps") else 1.0,
+                "coupling.final_residual": float(getattr(fmi_res, "max_residual", 0.0) or 0.0),
+            }
+            flat_metrics = extract_all_metrics(report=rep, extra_metrics=extra_fmi)
+            resp_out = resolve_responses(
+                self.spec,
+                flat_metrics,
+                requested_labels=response_labels,
+                transform_target=self.transform_target_responses,
+            )
+            all_ok = _check_all_constraints(self.spec, rep.all_constraints_satisfied, flat_metrics)
+            return EvaluationRecord(
+                eval_id=eval_id,
+                status="OK",
+                failure_reason="",
+                variables=vars_clean,
+                responses=resp_out,
+                metrics=flat_metrics,
+                all_constraints_satisfied=all_ok,
+                wall_time_s=time.perf_counter() - t0,
+            )
+
+        # ---- Dispatch 4: preCICE / Serpent / 4-way (external launcher or built-in surrogate) ----
+        if coupling_mode in ("precice", "serpent", "four_way"):
+            launcher = self.spec.execution.external_launcher
+            if launcher:
+                tmp_ctx = (
+                    tempfile.TemporaryDirectory(prefix=f"pysubchannel_dak_ext_{eval_id}_")
+                    if (eval_dir is None or not export_now)
+                    else None
+                )
+                run_dir = Path(eval_dir) if (export_now and eval_dir is not None) else Path(tmp_ctx.name)  # type: ignore[union-attr]
+                run_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    case_yaml = run_dir / "case.yaml"
+                    metrics_json = run_dir / "metrics.json"
+                    sim.to_yaml(case_yaml)
+                    cmd = launcher.format(
+                        eval_dir=str(run_dir),
+                        case_yaml=str(case_yaml),
+                        metrics_json=str(metrics_json),
+                        eval_id=str(eval_id),
+                    )
+                    proc = subprocess.run(
+                        cmd,
+                        shell=True,
+                        cwd=str(run_dir),
+                        capture_output=True,
+                        text=True,
+                        timeout=self.spec.execution.timeout_s,
+                    )
+                    if proc.returncode != 0:
+                        raise RuntimeError(
+                            f"External launcher exited with code {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}"
+                        )
+                    extra_ext: dict[str, Any] = {}
+                    for cand in (metrics_json, run_dir / "coupling_summary.json", run_dir / "summary.json"):
+                        if cand.is_file():
+                            loaded = json.loads(cand.read_text(encoding="utf-8"))
+                            if isinstance(loaded, Mapping):
+                                extra_ext.update(loaded)
+                                if isinstance(loaded.get("performance"), Mapping):
+                                    extra_ext.update(loaded["performance"])
+                    if not extra_ext:
+                        raise RuntimeError("External launcher produced no metrics.json / summary.json.")
+                    flat_metrics = extract_all_metrics(extra_metrics=extra_ext)
+                    resp_out = resolve_responses(
+                        self.spec,
+                        flat_metrics,
+                        requested_labels=response_labels,
+                        transform_target=self.transform_target_responses,
+                    )
+                    design_ok = bool(extra_ext.get("all_constraints_satisfied", True))
+                    all_ok = _check_all_constraints(self.spec, design_ok, flat_metrics)
+                    return EvaluationRecord(
+                        eval_id=eval_id,
+                        status="OK",
+                        failure_reason="",
+                        variables=vars_clean,
+                        responses=resp_out,
+                        metrics=flat_metrics,
+                        all_constraints_satisfied=all_ok,
+                        wall_time_s=time.perf_counter() - t0,
+                    )
+                finally:
+                    if tmp_ctx is not None:
+                        tmp_ctx.cleanup()
+
+            # Built-in surrogate fallback for in-memory testing & demos
+            from pysubchannel.coupling.common.orchestrator import (
+                Multiphysics4WayConfig,
+                Multiphysics4WayOrchestrator,
+            )
+            from pysubchannel.coupling.openmc import SurrogateNeutronicsDriver
+
+            cached_fluid = self._get_cached_fluid_for_sim(sim)
+            built = build_simulation(sim, fluid_table=cached_fluid)
+            tot_p = float(np.sum(built.session.state.linear_power * built.session.geom.dz[:, None]))
+            driver = SurrogateNeutronicsDriver(
+                n_axial=built.session.geom.n_z,
+                n_lateral=built.session.geom.n_ch,
+            )
+            orch = Multiphysics4WayOrchestrator(
+                built.session,
+                driver,
+                Multiphysics4WayConfig(total_power_w=max(tot_p, 1.0), max_outer_iterations=5),
+            )
+            c_res = orch.run()
+            rep = evaluate_performance(
+                built.session.geom,
+                built.session.state,
+                built.session.fuel_state,
+                c_res.metrics,
+                limits=built.limits,
+                wall_time_s=time.perf_counter() - t0,
+            )
+            flat_metrics = extract_all_metrics(report=rep, coupling_result=c_res)
+            resp_out = resolve_responses(
+                self.spec,
+                flat_metrics,
+                requested_labels=response_labels,
+                transform_target=self.transform_target_responses,
+            )
+            all_ok = _check_all_constraints(self.spec, rep.all_constraints_satisfied, flat_metrics)
+            return EvaluationRecord(
+                eval_id=eval_id,
+                status="OK",
+                failure_reason="",
+                variables=vars_clean,
+                responses=resp_out,
+                metrics=flat_metrics,
+                all_constraints_satisfied=all_ok,
+                wall_time_s=time.perf_counter() - t0,
+            )
+
+        raise ValueError(f"Unsupported coupling mode in Dakota evaluator: '{coupling_mode}'.")
+
+    # -------------------- PUBLIC API --------------------
+
+    def evaluate(
+        self,
+        variables: Mapping[str, Any],
+        *,
+        eval_id: str = "1",
+        response_labels: Sequence[str] | None = None,
+        eval_dir: Path | None = None,
+        force_export_artifacts: bool = False,
+        log_record: bool = True,
+    ) -> EvaluationRecord:
+        """Run a complete evaluation, returning `status='FAIL'` on any error."""
+        t0 = time.perf_counter()
+        vars_clean = {str(k): _sanitize_var_value(v) for k, v in variables.items()}
+
+        try:
+            rec = self._evaluate_universal(
+                vars_clean,
+                eval_id=str(eval_id),
+                response_labels=response_labels,
+                eval_dir=eval_dir,
+                force_export_artifacts=force_export_artifacts,
+                t0=t0,
+            )
+            if log_record:
+                self._append_logs(rec)
             return rec
         except Exception as exc:
             rec = EvaluationRecord(
@@ -375,17 +648,18 @@ class DakotaEvaluator:
                 all_constraints_satisfied=False,
                 wall_time_s=time.perf_counter() - t0,
             )
-            self._append_logs(rec)
+            if log_record:
+                self._append_logs(rec)
             return rec
 
     def evaluate_batch(
         self,
-        batch_vars: Sequence[Mapping[str, float]],
+        batch_vars: Sequence[Mapping[str, Any]],
         *,
         eval_ids: Sequence[str] | None = None,
         response_labels_per_eval: Sequence[Sequence[str] | None] | None = None,
     ) -> list[EvaluationRecord]:
-        """Avalia um lote sequencial reaproveitando FluidTable2D, JIT Numba e warm-start."""
+        """Evaluate a sequential batch reusing FluidTable2D, Numba JIT, and warm-start."""
         out: list[EvaluationRecord] = []
         for idx, vars_map in enumerate(batch_vars):
             eid = str(eval_ids[idx]) if eval_ids is not None else str(idx + 1)
@@ -394,6 +668,30 @@ class DakotaEvaluator:
             )
             out.append(self.evaluate(vars_map, eval_id=eid, response_labels=rlabels))
         return out
+
+    def export_pareto_artifacts(
+        self,
+        front_records: Sequence[EvaluationRecord],
+        out_dir: str | Path,
+    ) -> list[Path]:
+        """Re-evaluate Pareto designs with full artifact + ParaView VTK export."""
+        root = Path(out_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        exported: list[Path] = []
+        for rec in front_records:
+            ed = root / f"eval_{rec.eval_id}"
+            if ed.exists():
+                shutil.rmtree(ed, ignore_errors=True)
+            ed.mkdir(parents=True, exist_ok=True)
+            self.evaluate(
+                rec.variables,
+                eval_id=rec.eval_id,
+                eval_dir=ed,
+                force_export_artifacts=True,
+                log_record=False,
+            )
+            exported.append(ed)
+        return exported
 
     def _append_logs(self, rec: EvaluationRecord) -> None:
         if self.spec.log_jsonl:

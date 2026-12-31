@@ -30,69 +30,71 @@ def _empty_1d_i32() -> NDArray[np.int32]:
 
 @dataclass(frozen=True)
 class SubchannelGeometry:
-    """Representação SoA da geometria axial e conectividade lateral de um feixe PWR."""
+    """SoA representation of the axial geometry and lateral connectivity of a PWR bundle."""
 
-    # Malha axial: z_nodes tem tamanho (n_z + 1), dz tem tamanho (n_z,)
+    # Axial mesh: z_nodes has size (n_z + 1), dz has size (n_z,)
     z_nodes: NDArray[np.float64]
     dz: NDArray[np.float64]
 
-    # Propriedades geométricas dos subcanais: tamanho (n_ch,)
-    area: NDArray[np.float64]            # Área de escoamento A_i [m^2]
-    wetted_perim: NDArray[np.float64]    # Perímetro molhado P_w,i [m]
-    heated_perim: NDArray[np.float64]    # Perímetro aquecido P_h,i [m]
-    dh: NDArray[np.float64]              # Diâmetro hidráulico D_h,i [m]
+    # Subchannel geometric properties: size (n_ch,)
+    area: NDArray[np.float64]            # Flow area A_i [m^2]
+    wetted_perim: NDArray[np.float64]    # Wetted perimeter P_w,i [m]
+    heated_perim: NDArray[np.float64]    # Heated perimeter P_h,i [m]
+    dh: NDArray[np.float64]              # Hydraulic diameter D_h,i [m]
 
-    # Conectividade dos gaps: tamanho (n_gap,)
-    gap_from: NDArray[np.int32]          # Índice i (< j)
-    gap_to: NDArray[np.int32]            # Índice j (> i)
-    gap_width: NDArray[np.float64]       # Largura do gap s_g [m]
-    gap_length: NDArray[np.float64]      # Distância centroide-centroide l_g [m]
+    # Gap connectivity: size (n_gap,)
+    gap_from: NDArray[np.int32]          # Index i (< j)
+    gap_to: NDArray[np.int32]            # Index j (> i)
+    gap_width: NDArray[np.float64]       # Gap width s_g [m]
+    gap_length: NDArray[np.float64]      # Centroid-to-centroid distance l_g [m]
 
-    # Índice CSR para percorrer rapidamente os gaps incidentes em cada subcanal i
-    ch_gap_ptr: NDArray[np.int32]        # Tamanho (n_ch + 1,)
-    ch_gap_indices: NDArray[np.int32]    # Tamanho (2 * n_gap,)
-    ch_gap_sign: NDArray[np.int8]        # +1 se i == from[g], -1 se i == to[g]
+    # CSR index for fast traversal of gaps incident to each subchannel i
+    ch_gap_ptr: NDArray[np.int32]        # Size (n_ch + 1,)
+    ch_gap_indices: NDArray[np.int32]    # Size (2 * n_gap,)
+    ch_gap_sign: NDArray[np.int8]        # +1 if i == from[g], -1 if i == to[g]
 
-    # Perda localizada direta/detalhada de grades espaçadoras: shape (n_z, n_ch)
+    # Direct/detailed localized spacer grid loss: shape (n_z, n_ch)
     k_grid: NDArray[np.float64]
 
-    # Campos SoA pré-compilados de grades espaçadoras (Onda 1)
-    # Bloqueio quadrático eps^2 para perda dinâmica de Rehme C_v(Re) * eps^2: (n_z, n_ch)
+    # Pre-compiled spacer grid SoA fields (Wave 1)
+    # Squared blockage eps^2 for Rehme dynamic loss C_v(Re) * eps^2: (n_z, n_ch)
     grid_rehme_eps2: NDArray[np.float64] = field(default_factory=_empty_2d)
-    # Parâmetros SoA do modelo mecanístico Anexo A (Chun & Oh / In / Santos 2012):
-    # shape (0, 0, 10) quando inativo ou (n_z, n_ch, 10) quando ativo
+    # SoA parameters for the mechanistic grid model (Chun & Oh, 1998; In et al., 2002):
+    # shape (0, 0, 10) when inactive or (n_z, n_ch, 10) when active
     grid_chun_oh_params: NDArray[np.float64] = field(default_factory=_empty_3d_chun_oh)
-    # Acréscimo de mistura turbulenta Delta_beta(z, g) com decaimento axial: (n_z, n_gap)
+    # Pluggable Re-dependent spacer-grid loss models: tuple of (model_name, params[n_z, n_ch, 10])
+    grid_dynamic_models: tuple[tuple[str, NDArray[np.float64]], ...] = ()
+    # Turbulent mixing increment Delta_beta(z, g) with axial decay: (n_z, n_gap)
     beta_grid_add: NDArray[np.float64] = field(default_factory=_empty_2d)
-    # Coeficiente direcionado de aleta C_vane(z, g) para momento lateral SIMPLE: (n_z, n_gap)
+    # Directed vane force coefficient C_vane(z, g) for SIMPLE lateral momentum: (n_z, n_gap)
     vane_force_coeff: NDArray[np.float64] = field(default_factory=_empty_2d)
-    # Projeção de divergência nula de C_vane(z, g) para modo térmico didático: (n_z, n_gap)
+    # Divergence-free projection of C_vane(z, g) for didactic thermal mode: (n_z, n_gap)
     vane_swirl_divfree: NDArray[np.float64] = field(default_factory=_empty_2d)
-    # Multiplicador convectivo de HTC (Yao-Hochreiter-Leech) Nu/Nu_0: (n_z, n_ch)
+    # Convective HTC multiplier (Yao-Hochreiter-Leech) Nu/Nu_0: (n_z, n_ch)
     htc_grid_mult: NDArray[np.float64] = field(default_factory=_empty_2d)
-    # TDC efetivo da grade a montante para fator de espaçador W-3 de Tong (F_s): (n_z, n_ch)
+    # Effective upstream grid TDC for Tong W-3 spacer factor (F_s): (n_z, n_ch)
     grid_tdc_eff: NDArray[np.float64] = field(default_factory=_empty_2d)
-    # Override explícito do multiplicador CHF de grade (<= 0 indica usar F_s de Tong): (n_z, n_ch)
+    # Explicit override for grid CHF multiplier (<= 0 uses Tong F_s): (n_z, n_ch)
     f_chf_grid_override: NDArray[np.float64] = field(default_factory=_empty_2d)
 
-    # Campos SoA multi-escala, bocais inferior/superior, bloqueios e agregação (Onda 3)
-    # Multiplicador de perda lateral K_G por gap (1.0 no pino-a-pino; >= 1.0 em gaps coarse): (n_gap,)
+    # Multi-scale SoA fields, lower/upper nozzles, blockages, and aggregation (Wave 3)
+    # Lateral loss multiplier K_G per gap (1.0 pin-by-pin; >= 1.0 in coarse gaps): (n_gap,)
     gap_k_mult: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
-    # Multiplicador de mistura turbulenta beta por gap (1.0 no pino-a-pino; P_pin/l_g em coarse): (n_gap,)
+    # Turbulent mixing multiplier beta per gap (1.0 pin-by-pin; P_pin/l_g in coarse): (n_gap,)
     gap_beta_mult: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
-    # Perda localizada de entrada (bocal inferior + orificing + bloqueio parcial): (n_ch,)
+    # Localized inlet loss (lower nozzle + orificing + partial blockage): (n_ch,)
     inlet_k_loss: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
-    # Perda localizada de saída (bocal superior + aranha RCCA + bloqueio parcial): (n_ch,)
+    # Localized outlet loss (upper nozzle + RCCA spider + partial blockage): (n_ch,)
     outlet_k_loss: NDArray[np.float64] = field(default_factory=_empty_1d_f64)
-    # Máscara de bloqueio total na entrada (0=aberto, 1=bloqueado totalmente): (n_ch,)
+    # Total inlet blockage mask (0=open, 1=fully blocked): (n_ch,)
     inlet_blocked: NDArray[np.int8] = field(default_factory=_empty_1d_i8)
-    # Máscara de bloqueio total na saída (0=aberto, 1=bloqueado totalmente): (n_ch,)
+    # Total outlet blockage mask (0=open, 1=fully blocked): (n_ch,)
     outlet_blocked: NDArray[np.int8] = field(default_factory=_empty_1d_i8)
-    # Índice de grupo grosso por subcanal para pré-condicionador de 2 níveis (vazio = agregação automática): (n_ch,)
+    # Coarse group index per subchannel for 2-level preconditioner (empty = automatic aggregation): (n_ch,)
     coarse_group: NDArray[np.int32] = field(default_factory=_empty_1d_i32)
 
-    # Campos opcionais de deformação geométrica axial 2D (Onda 5, v0.5.0)
-    # shape (0, 0) quando inativo ou (n_z, n_ch) / (n_z, n_gap) quando ativo
+    # Optional 2D axial geometric deformation fields (Wave 5, v0.5.0)
+    # shape (0, 0) when inactive or (n_z, n_ch) / (n_z, n_gap) when active
     area_z: NDArray[np.float64] = field(default_factory=_empty_2d)
     wetted_perim_z: NDArray[np.float64] = field(default_factory=_empty_2d)
     heated_perim_z: NDArray[np.float64] = field(default_factory=_empty_2d)
@@ -122,7 +124,7 @@ class SubchannelGeometry:
             else:
                 if arr.shape != (n_z, n_ch):
                     raise ValueError(
-                        f"Campo '{name}' deve ter shape ({n_z}, {n_ch}), recebido {arr.shape}."
+                        f"Field '{name}' must have shape ({n_z}, {n_ch}), got {arr.shape}."
                     )
                 object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
 
@@ -134,7 +136,7 @@ class SubchannelGeometry:
             else:
                 if arr.shape != (n_z, n_gap):
                     raise ValueError(
-                        f"Campo '{name}' deve ter shape ({n_z}, {n_gap}), recebido {arr.shape}."
+                        f"Field '{name}' must have shape ({n_z}, {n_gap}), got {arr.shape}."
                     )
                 object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
 
@@ -154,7 +156,7 @@ class SubchannelGeometry:
             else:
                 if arr.shape != (n_gap,):
                     raise ValueError(
-                        f"Campo '{name}' deve ter shape ({n_gap},), recebido {arr.shape}."
+                        f"Field '{name}' must have shape ({n_gap},), got {arr.shape}."
                     )
                 object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
 
@@ -166,7 +168,7 @@ class SubchannelGeometry:
             else:
                 if arr.shape != (n_ch,):
                     raise ValueError(
-                        f"Campo '{name}' deve ter shape ({n_ch},), recebido {arr.shape}."
+                        f"Field '{name}' must have shape ({n_ch},), got {arr.shape}."
                     )
                 object.__setattr__(self, name, np.ascontiguousarray(arr, dtype=np.float64))
 
@@ -178,7 +180,7 @@ class SubchannelGeometry:
             else:
                 if arr.shape != (n_ch,):
                     raise ValueError(
-                        f"Campo '{name}' deve ter shape ({n_ch},), recebido {arr.shape}."
+                        f"Field '{name}' must have shape ({n_ch},), got {arr.shape}."
                     )
                 object.__setattr__(
                     self, name, np.ascontiguousarray(arr != 0, dtype=np.int8)
@@ -193,8 +195,8 @@ class SubchannelGeometry:
         else:
             if self.grid_chun_oh_params.shape != (n_z, n_ch, N_CHUN_OH_PARAMS):
                 raise ValueError(
-                    f"Campo 'grid_chun_oh_params' deve ter shape ({n_z}, {n_ch}, {N_CHUN_OH_PARAMS}) "
-                    f"ou (0, 0, {N_CHUN_OH_PARAMS}), recebido {self.grid_chun_oh_params.shape}."
+                    f"Field 'grid_chun_oh_params' must have shape ({n_z}, {n_ch}, {N_CHUN_OH_PARAMS}) "
+                    f"or (0, 0, {N_CHUN_OH_PARAMS}), got {self.grid_chun_oh_params.shape}."
                 )
             object.__setattr__(
                 self,
@@ -202,18 +204,30 @@ class SubchannelGeometry:
                 np.ascontiguousarray(self.grid_chun_oh_params, dtype=np.float64),
             )
 
+        if self.grid_dynamic_models:
+            norm_dyn: list[tuple[str, NDArray[np.float64]]] = []
+            for m_name, m_arr in self.grid_dynamic_models:
+                arr_d = np.ascontiguousarray(m_arr, dtype=np.float64)
+                if arr_d.shape != (n_z, n_ch, N_CHUN_OH_PARAMS):
+                    raise ValueError(
+                        f"Dynamic spacer-grid model '{m_name}' must have shape "
+                        f"({n_z}, {n_ch}, {N_CHUN_OH_PARAMS}), got {arr_d.shape}."
+                    )
+                norm_dyn.append((str(m_name).strip().lower(), arr_d))
+            object.__setattr__(self, "grid_dynamic_models", tuple(norm_dyn))
+
         if self.coarse_group.size == 0 and self.coarse_group.shape == (0,):
             object.__setattr__(self, "coarse_group", np.empty(0, dtype=np.int32))
         else:
             if self.coarse_group.shape != (n_ch,):
                 raise ValueError(
-                    f"Campo 'coarse_group' deve ter shape ({n_ch},), recebido {self.coarse_group.shape}."
+                    f"Field 'coarse_group' must have shape ({n_ch},), got {self.coarse_group.shape}."
                 )
             object.__setattr__(
                 self, "coarse_group", np.ascontiguousarray(self.coarse_group, dtype=np.int32)
             )
 
-        # Validação dos campos opcionais de deformação axial 2D (v0.5.0)
+        # Validation of optional 2D axial deformation fields (v0.5.0)
         ch_2d_pos = ("area_z", "wetted_perim_z", "dh_z")
         ch_2d_nonneg = ("heated_perim_z",)
         for name in (*ch_2d_pos, *ch_2d_nonneg):
@@ -223,15 +237,15 @@ class SubchannelGeometry:
             else:
                 if arr.shape != (n_z, n_ch):
                     raise ValueError(
-                        f"Campo '{name}' deve ter shape ({n_z}, {n_ch}) ou (0, 0), recebido {arr.shape}."
+                        f"Field '{name}' must have shape ({n_z}, {n_ch}) or (0, 0), got {arr.shape}."
                     )
                 arr_c = np.ascontiguousarray(arr, dtype=np.float64)
                 if not np.all(np.isfinite(arr_c)):
-                    raise ValueError(f"Campo '{name}' contém valores não finitos (NaN/Inf).")
+                    raise ValueError(f"Field '{name}' contains non-finite values (NaN/Inf).")
                 if name in ch_2d_pos and np.any(arr_c <= 0.0):
-                    raise ValueError(f"Campo '{name}' deve ser estritamente positivo (> 0).")
+                    raise ValueError(f"Field '{name}' must be strictly positive (> 0).")
                 if name in ch_2d_nonneg and np.any(arr_c < 0.0):
-                    raise ValueError(f"Campo '{name}' deve ser não negativo (>= 0).")
+                    raise ValueError(f"Field '{name}' must be non-negative (>= 0).")
                 object.__setattr__(self, name, arr_c)
 
         if self.gap_width_z.shape == (0, 0):
@@ -239,17 +253,17 @@ class SubchannelGeometry:
         else:
             if self.gap_width_z.shape != (n_z, n_gap):
                 raise ValueError(
-                    f"Campo 'gap_width_z' deve ter shape ({n_z}, {n_gap}) ou (0, 0), "
-                    f"recebido {self.gap_width_z.shape}."
+                    f"Field 'gap_width_z' must have shape ({n_z}, {n_gap}) or (0, 0), "
+                    f"got {self.gap_width_z.shape}."
                 )
             gw_c = np.ascontiguousarray(self.gap_width_z, dtype=np.float64)
             if not np.all(np.isfinite(gw_c)) or np.any(gw_c <= 0.0):
-                raise ValueError("Campo 'gap_width_z' deve ser finito e estritamente positivo (> 0).")
+                raise ValueError("Field 'gap_width_z' must be finite and strictly positive (> 0).")
             object.__setattr__(self, "gap_width_z", gw_c)
 
     @property
     def has_axial_deformation(self) -> bool:
-        """Indica se há geometria axialmente deformada 2D ativa."""
+        """Indicate whether 2D axially deformed geometry is active."""
         return (
             self.area_z.shape == (self.n_z, self.n_ch)
             or self.wetted_perim_z.shape == (self.n_z, self.n_ch)
@@ -258,8 +272,24 @@ class SubchannelGeometry:
             or self.gap_width_z.shape == (self.n_z, self.n_gap)
         )
 
+    def has_spacer_grid_at_cell(self, n: int, channels: object = slice(None)) -> bool:
+        """Return True if axial cell ``n`` carries any static or Re-dependent spacer grid loss."""
+        if float(np.max(self.k_grid[n, channels])) > 0.0:  # type: ignore[index]
+            return True
+        if float(np.max(self.grid_rehme_eps2[n, channels])) > 0.0:  # type: ignore[index]
+            return True
+        if (
+            self.grid_chun_oh_params.shape[0] > 0
+            and float(np.max(self.grid_chun_oh_params[n, channels, 0])) > 0.0  # type: ignore[index]
+        ):
+            return True
+        for _, params in self.grid_dynamic_models:
+            if float(np.max(params[n, channels, 0])) > 0.0:  # type: ignore[index]
+                return True
+        return False
+
     def effective_area_2d(self) -> NDArray[np.float64]:
-        """Retorna área de escoamento 2D `(n_z, n_ch)` C-contígua em SI [m²]."""
+        """Return C-contiguous 2D flow area `(n_z, n_ch)` in SI [m²]."""
         if self.area_z.shape == (self.n_z, self.n_ch):
             return np.ascontiguousarray(self.area_z, dtype=np.float64)
         return np.ascontiguousarray(
@@ -267,7 +297,7 @@ class SubchannelGeometry:
         )
 
     def effective_wetted_perim_2d(self) -> NDArray[np.float64]:
-        """Retorna perímetro molhado 2D `(n_z, n_ch)` C-contíguo em SI [m]."""
+        """Return C-contiguous 2D wetted perimeter `(n_z, n_ch)` in SI [m]."""
         if self.wetted_perim_z.shape == (self.n_z, self.n_ch):
             return np.ascontiguousarray(self.wetted_perim_z, dtype=np.float64)
         return np.ascontiguousarray(
@@ -275,7 +305,7 @@ class SubchannelGeometry:
         )
 
     def effective_heated_perim_2d(self) -> NDArray[np.float64]:
-        """Retorna perímetro aquecido 2D `(n_z, n_ch)` C-contíguo em SI [m]."""
+        """Return C-contiguous 2D heated perimeter `(n_z, n_ch)` in SI [m]."""
         if self.heated_perim_z.shape == (self.n_z, self.n_ch):
             return np.ascontiguousarray(self.heated_perim_z, dtype=np.float64)
         return np.ascontiguousarray(
@@ -283,7 +313,7 @@ class SubchannelGeometry:
         )
 
     def effective_dh_2d(self) -> NDArray[np.float64]:
-        """Retorna diâmetro hidráulico 2D `(n_z, n_ch)` C-contíguo em SI [m]."""
+        """Return C-contiguous 2D hydraulic diameter `(n_z, n_ch)` in SI [m]."""
         if self.dh_z.shape == (self.n_z, self.n_ch):
             return np.ascontiguousarray(self.dh_z, dtype=np.float64)
         return np.ascontiguousarray(
@@ -291,7 +321,7 @@ class SubchannelGeometry:
         )
 
     def effective_gap_width_2d(self) -> NDArray[np.float64]:
-        """Retorna largura de gap 2D `(n_z, n_gap)` C-contígua em SI [m]."""
+        """Return C-contiguous 2D gap width `(n_z, n_gap)` in SI [m]."""
         if self.gap_width_z.shape == (self.n_z, self.n_gap):
             return np.ascontiguousarray(self.gap_width_z, dtype=np.float64)
         return np.ascontiguousarray(
@@ -306,7 +336,7 @@ class SubchannelGeometry:
         dh_z: NDArray[np.float64] | None = None,
         gap_width_z: NDArray[np.float64] | None = None,
     ) -> SubchannelGeometry:
-        """Retorna nova `SubchannelGeometry` com campos axiais 2D validados (SI)."""
+        """Return a new `SubchannelGeometry` with validated 2D axial fields (SI)."""
         a2 = np.ascontiguousarray(area_z, dtype=np.float64)
         pw2 = (
             np.ascontiguousarray(wetted_perim_z, dtype=np.float64)
@@ -323,7 +353,7 @@ class SubchannelGeometry:
         else:
             if pw2.shape != (self.n_z, self.n_ch) or np.any(pw2 <= 0.0):
                 raise ValueError(
-                    "wetted_perim_z deve ter shape (n_z, n_ch) e ser > 0 para calcular dh_z."
+                    "wetted_perim_z must have shape (n_z, n_ch) and be > 0 to compute dh_z."
                 )
             dh2 = np.ascontiguousarray(4.0 * a2 / pw2, dtype=np.float64)
         gw2 = (
@@ -358,13 +388,13 @@ def build_channel_gap_csr(
     gap_from: NDArray[np.int32],
     gap_to: NDArray[np.int32],
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int8]]:
-    """Constrói a estrutura CSR de incidência subcanal <-> gap a partir da lista de gaps."""
+    """Build the subchannel <-> gap CSR incidence structure from the gap list."""
     adj: list[list[tuple[int, int]]] = [[] for _ in range(n_ch)]
     for g in range(gap_from.shape[0]):
         i, j = int(gap_from[g]), int(gap_to[g])
         if i >= j:
             raise ValueError(
-                f"Convenção violada no gap {g}: esperado from < to, recebido ({i}, {j})."
+                f"Convention violated at gap {g}: expected from < to, got ({i}, {j})."
             )
         adj[i].append((g, 1))
         adj[j].append((g, -1))

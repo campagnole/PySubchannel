@@ -1,4 +1,4 @@
-"""Módulo de avaliação de desempenho, margens de segurança e PEC (Anel 2)."""
+"""Performance evaluation, safety margins, and PEC module (Ring 2)."""
 
 from pysubchannel.performance.metrics import (
     DesignLimits,

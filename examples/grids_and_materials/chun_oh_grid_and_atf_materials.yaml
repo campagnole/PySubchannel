@@ -1,0 +1,123 @@
+# ==============================================================================
+# PySubchannel — Template: Mechanistic Chun & Oh / In Grids + ATF Materials
+# ==============================================================================
+# Demonstrates the mechanistic spacer-grid pressure drop model
+# (Chun & Oh, 1998; In et al., 2002; Karoutas et al., 1995 AS template),
+# post-grid turbulent mixing decay (Yang & Chung, 1996b), and modular
+# selection of ATF materials (`u3si2` / `fecral`) from `materials.yaml`.
+#
+# To generate editable database YAML templates:
+#   pysubchannel init materials_db -o my_materials.yaml
+#   pysubchannel init grids_db     -o my_grids.yaml
+
+case:
+  is_example: true
+  name: chun_oh_grid_and_atf_materials
+  description: "5x5 Karoutas (1995) AS bundle with chun_oh_in model, Yang & Chung (1996b), and ATF materials"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 5
+  pitch: 12.70 mm               # Karoutas et al. (1995), NURETH-7
+  rod_diameter: 9.53 mm         # Karoutas et al. (1995), NURETH-7
+  wall_distance: 8.395 mm       # (67.59 - 4 * 12.70) / 2 mm
+  height: 1.80 m
+  n_z: 24
+  boundary_condition: wall
+  guide_tube_arrangement: none
+
+spacer_grids:
+  decay_superposition: max
+  items:
+    # Grid 1: Karoutas et al. (1995) AS template loaded from `spacer_grids.yaml`
+    - z_center: 0.30 m
+      template: karoutas_1995_as
+      loss_model: chun_oh_in
+      mixing_decay_model: yang_chung_1996
+
+    # Grid 2: explicit field-by-field definition (Chun & Oh 1998 / In et al. 2002)
+    - z_center: 0.90 m
+      strap_height: 40 mm
+      strap_thickness: 0.48 mm
+      grid_type: mv
+      loss_model: chun_oh_in
+      chun_oh_form_mode: component_sum
+      strap_shape: straight
+      spring_shape: horizontal
+      dimple_shape: horizontal
+      eps_strap: 0.133
+      eps_spring: 0.04
+      eps_dimple: 0.02
+      eps_weld_up: 0.01
+      eps_weld_down: 0.01
+      eps_vane: 0.3051
+      vane_drag_type: as_chun_oh_1998
+      vane_pattern: checkerboard_swirl
+      vane_angle_deg: 25 deg
+      vane_force_strength: 0.2182
+      mixing_decay_model: yang_chung_1996
+      delta_beta_mv: 0.020
+      decay_length_mix_dh: 15.09
+      decay_length_vane_dh: 15.09
+      tdc: 0.038
+
+    # Grid 3: Karoutas et al. (1995) AS template with explicit vane blade area
+    - z_center: 1.50 m
+      template: karoutas_1995_as
+      loss_model: chun_oh_in
+      vane_blade_area: 32.4e-6
+      vanes_per_subchannel: 2.0
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3400.0
+  t_inlet: 292.0 C
+  q_rod_avg: 22.0 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.35
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: u3si2          # ATF U3Si2 (White et al., 2015)
+  clad_material: fecral         # ATF FeCrAl (Terrani et al., 2014)
+  r_fuel: 4.110 mm
+  r_clad_inner: 4.195 mm
+  r_clad_outer: 4.765 mm        # D_rod / 2 = 9.53 / 2 mm
+  h_gap: 10500 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring
+  two_phase_mixing_model: beus
+  beus_theta_m: 5.0
+  void_drift_model: none
+  chf_model: epri
+  vane_crossflow_mode: momentum
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+limits:
+  dnbr_min: 1.30
+  t_fuel_centerline_max: 2800 K
+  t_clad_outer_max: 650 K
+  delta_p_max: 300 kPa
+  max_void_limit: 0.70
+  max_velocity: 8.0 m/s
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: true
+  print_summary: true

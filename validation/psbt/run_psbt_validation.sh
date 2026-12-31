@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PySubchannel — Executor Local da Validação OECD/NEA PSBT (Linux / macOS)
-# Modelo de referência: Imke & Sanchez (2012) — SUBCHANFLOW vs. PSBT
+# PySubchannel — Local OECD/NEA PSBT Validation Runner (Linux / macOS)
+# Reference model: Imke & Sanchez (2012) — SUBCHANFLOW vs. PSBT
 #
-# Modos de uso:
-#   ./validation/psbt/run_psbt_validation.sh              # Todas as seções (3.1–3.6)
-#   ./validation/psbt/run_psbt_validation.sh quick        # Rápido (3.1, 3.3, 3.4, 3.6)
-#   ./validation/psbt/run_psbt_validation.sh 3.1,3.3      # Seções específicas
-#   ./validation/psbt/run_psbt_validation.sh plots-only   # Apenas gráficos
+# Usage modes:
+#   ./validation/psbt/run_psbt_validation.sh              # All sections (3.1–3.6)
+#   ./validation/psbt/run_psbt_validation.sh quick        # Quick (3.1, 3.3, 3.4, 3.6)
+#   ./validation/psbt/run_psbt_validation.sh 3.1,3.3      # Specific sections
+#   ./validation/psbt/run_psbt_validation.sh plots-only   # Plots only
 # ==============================================================================
 set -euo pipefail
 
@@ -21,7 +21,7 @@ elif command -v python3 >/dev/null 2>&1; then
 elif command -v python >/dev/null 2>&1; then
     PYTHON_EXE="$(command -v python)"
 else
-    echo "[ERRO] Python não encontrado. Crie o ambiente virtual: python3 -m venv .venv" >&2
+    echo "[ERROR] Python not found. Create the virtual environment: python3 -m venv .venv" >&2
     exit 1
 fi
 
@@ -31,20 +31,20 @@ if [[ $# -gt 0 ]]; then
 fi
 
 if [[ "${MODE}" == "help" || "${MODE}" == "-h" || "${MODE}" == "--help" ]]; then
-    echo "Uso: $0 [all|quick|3.1,3.3|plots-only] [opções extras]"
+    echo "Usage: $0 [all|quick|3.1,3.3|plots-only] [extra options]"
     exit 0
 fi
 
 echo "============================================================================"
-echo " PySubchannel — Campanha de Validação OECD/NEA PSBT"
-echo " Repositório : ${REPO_ROOT}"
-echo " Python      : ${PYTHON_EXE}"
-echo " Modo        : ${MODE}"
+echo " PySubchannel — OECD/NEA PSBT Validation Campaign"
+echo " Repository : ${REPO_ROOT}"
+echo " Python     : ${PYTHON_EXE}"
+echo " Mode       : ${MODE}"
 echo "============================================================================"
 
 if [[ "${MODE}" == "plots-only" ]]; then
     TARGET_RESULTS="${PSBT_DIR}/results/local_run/validation_results.json"
-    [[ -f "${TARGET_RESULTS}" ]] || TARGET_RESULTS="${PSBT_DIR}/results/v0.2.0/validation_results.json"
+    [[ -f "${TARGET_RESULTS}" ]] || TARGET_RESULTS="${PSBT_DIR}/results/v0.4.0/validation_results.json"
     exec "${PYTHON_EXE}" -u "${PSBT_DIR}/scripts/plot_validation.py" \
         --results "${TARGET_RESULTS}" \
         --dataset "${PSBT_DIR}/data/psbt_reference_dataset.json" \
@@ -55,5 +55,5 @@ exec "${PYTHON_EXE}" -u "${PSBT_DIR}/scripts/run_validation.py" \
     --sections "${MODE}" \
     --dataset "${PSBT_DIR}/data/psbt_reference_dataset.json" \
     --fluid-table "${PSBT_DIR}/data/iapws_psbt_full.npz" \
-    --compare-baseline "${PSBT_DIR}/results/v0.2.0/summary.json" \
+    --compare-baseline "${PSBT_DIR}/results/v0.4.0/summary.json" \
     "$@"

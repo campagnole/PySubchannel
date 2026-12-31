@@ -1,0 +1,55 @@
+preset_type: assembly
+name: pwr_3x3_standard
+description: Standard 3x3 PWR fuel sub-bundle with lower/upper end nozzles and 5 MV spacer grids
+n_rods: 3
+pitch_m: 0.0126
+rod_diameter_m: 0.0095
+active_height_m: 3.66
+n_z: 24
+wall_distance_m: 0.0063
+boundary_condition: wall
+lower_nozzle:
+  k_loss: 1.8
+  blockage_ratio: 0.0
+  length_m: 0.12
+  geometry_type: pwr_lower_tie_plate
+upper_nozzle:
+  k_loss: 1.4
+  blockage_ratio: 0.0
+  length_m: 0.12
+  geometry_type: pwr_upper_tie_plate
+guide_tube_arrangement: none
+guide_tube_positions: []
+control_rod_positions: []
+spacer_grids:
+  preset: uniform_mv
+  n_grids: 5
+  spacing_mode: uniform
+  definition_mode: uniform
+  grid_type: mv
+  loss_model: direct
+  k_loss: 0.90
+  vane_pattern: checkerboard_swirl
+coolant:
+  coolant_type: light_water
+  source: auto
+  boron_ppm: 1000.0
+fuel_material: uo2_95td
+clad_material: zircaloy_4
+fuel:
+  enabled: true
+  h_gap: 10000.0
+  n_fuel_rings: 10
+  n_clad_rings: 3
+operating:
+  pressure_out: 15500000.0
+  t_inlet: 569.15
+  mass_flux: 3200.0
+  q_rod_avg: 24000.0
+  axial_profile: sine
+  radial_profile: uniform
+  hot_rod_factor: 1.25
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true

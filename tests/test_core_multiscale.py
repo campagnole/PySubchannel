@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import math
 import threading
@@ -28,25 +27,25 @@ from pysubchannel.core.properties import build_analytic_pwr_table
 from pysubchannel.gui.server import create_server
 from pysubchannel.gui.service import SimulationService
 from pysubchannel.io.examples_catalog import resolve_example_path
-from pysubchannel.io.vtk_export import export_core_vtu
+from pysubchannel.io.vtk_export import decode_vtk_zlib_binary, export_core_vtu
 from pysubchannel.session import SubchannelSession
 
 
 def test_nozzle_blockage_and_spider_closures_analytical() -> None:
-    """Valida limites analíticos e monotonicidade dos closures @njit de bocais e aranha."""
-    # Bloqueio Idelchik/Borda-Carnot: K(eps) = eps * (0.5 + eps) / (1 - eps)^2
+    """Validate analytical limits and monotonicity of the @njit nozzle and spider closures."""
+    # Idelchik/Borda-Carnot blockage: K(eps) = eps * (0.5 + eps) / (1 - eps)^2
     assert blockage_loss_coefficient(0.0) == 0.0
     assert blockage_loss_coefficient(-0.2) == 0.0
     for eps in (0.1, 0.25, 0.5, 0.75):
         expected = eps * (0.5 + eps) / ((1.0 - eps) ** 2)
         assert math.isclose(blockage_loss_coefficient(eps), expected, rel_tol=1e-13)
 
-    # Monotonicidade e proteção numérica perto da singularidade eps -> 1
+    # Monotonicity and numerical guard near the singularity eps -> 1
     vals = [blockage_loss_coefficient(e) for e in (0.0, 0.2, 0.4, 0.6, 0.8, 0.95)]
     assert all(vals[k + 1] > vals[k] for k in range(len(vals) - 1))
     assert math.isfinite(blockage_loss_coefficient(1.0))
 
-    # Fator de proximidade da aranha RCCA: f(0)=0, f(1)=1, estritamente crescente
+    # RCCA spider proximity factor: f(0)=0, f(1)=1, strictly increasing
     assert spider_proximity_factor(0.0, 0.2) == 0.0
     assert spider_proximity_factor(-0.1, 0.2) == 0.0
     assert spider_proximity_factor(1.0, 0.2) == 1.0
@@ -54,12 +53,12 @@ def test_nozzle_blockage_and_spider_closures_analytical() -> None:
     s_grid = [0.0, 0.25, 0.5, 0.75, 0.9, 1.0]
     f_vals = [spider_proximity_factor(s, 0.20) for s in s_grid]
     assert all(f_vals[k + 1] > f_vals[k] for k in range(len(f_vals) - 1))
-    # Concentração próxima ao bocal superior (f(0.5) < 0.5 para lam=0.20)
+    # Concentration near the upper nozzle (f(0.5) < 0.5 for lam=0.20)
     assert f_vals[2] < 0.15
 
 
 def test_core_pin_by_pin_matches_isolated_symmetry_bundle() -> None:
-    """Núcleo 2x2 pin-by-pin uniforme sem folga/atrito de parede coincide com PWRAssembly simétrico."""
+    """Uniform 2x2 pin-by-pin core without gap/wall friction matches symmetric PWRAssembly."""
     fluid = build_analytic_pwr_table(constant_properties=False)
     assy = PWRAssembly(
         n_rods=3,
@@ -84,7 +83,7 @@ def test_core_pin_by_pin_matches_isolated_symmetry_bundle() -> None:
         linear_solver="pcg_2level",
     )
 
-    # Referência: elemento isolado com simetria perfeita
+    # Reference: isolated assembly with exact symmetry
     sess_ref = SubchannelSession.from_assembly(assy, fluid, config=cfg_ref)
     m_in_ref = 3000.0 * sess_ref.geom.area
     h_in_ref = np.full(sess_ref.geom.n_ch, 1.28e6, dtype=np.float64)
@@ -96,7 +95,7 @@ def test_core_pin_by_pin_matches_isolated_symmetry_bundle() -> None:
     assert m_ref["energy_balance_error"] < 1e-11
     assert float(np.max(np.abs(sess_ref.state.cross_flow))) < 1e-12
 
-    # Núcleo 2x2 pin-by-pin (4 elementos, sem folga inter-elemento nem parede externa)
+    # 2x2 pin-by-pin core (4 assemblies, no inter-assembly gap or outer wall)
     core = ReactorCoreBuilder.square_minicore(
         2,
         assy,
@@ -138,7 +137,7 @@ def test_core_pin_by_pin_matches_isolated_symmetry_bundle() -> None:
 
 
 def test_core_multiscale_fidelities_boundaries_symmetry_and_3x3_consistency() -> None:
-    """Valida Lumped 1ch/4ch, Zooming 2-way (shared/split), Full 3x3 pin-by-pin e simetria 1/4."""
+    """Validate Lumped 1ch/4ch, 2-way zooming (shared/split), full 3x3 pin-by-pin, and 1/4 symmetry."""
     fluid = build_analytic_pwr_table(constant_properties=False)
     assy = PWRAssembly(
         n_rods=3,
@@ -159,7 +158,7 @@ def test_core_multiscale_fidelities_boundaries_symmetry_and_3x3_consistency() ->
         ],
         dtype=np.float64,
     )
-    p_tot_w = 9.0 * 8.0 * 22.0e3 * assy.height  # ~3.8 MW (9 elementos x 8 varetas aquecidas)
+    p_tot_w = 9.0 * 8.0 * 22.0e3 * assy.height  # ~3.8 MW (9 assemblies x 8 heated rods)
     m_tot_kg_s = 14.5
     t_in_k = 565.0
     p_out_pa = 15.5e6
@@ -228,14 +227,14 @@ def test_core_multiscale_fidelities_boundaries_symmetry_and_3x3_consistency() ->
     s_4ch, _ = _run_3x3("lumped_4ch")
     assert s_4ch.geom.n_ch == 9 * 4
 
-    # 3. Zooming 2-way monolítico (shared e split) com condução de vareta + contrato Couplable
+    # 3. Monolithic 2-way zooming (shared and split) with fuel rod conduction + Couplable contract
     s_zoom_shared, m_zs = _run_3x3(
         "lumped_1ch", zoom=((1, 1),), boundary_mode="shared", solve_fuel=True
     )
     s_zoom_split, _ = _run_3x3("lumped_1ch", zoom=((1, 1),), boundary_mode="split")
     assert m_zs["max_t_fuel_centerline"] > m_zs["max_t_clad_outer"] > 580.0
 
-    # Verifica contrato CouplableThermalHydraulics + warm-start na sessão de núcleo
+    # Verify CouplableThermalHydraulics contract + warm-start on the core session
     neut = s_zoom_shared.get_neutronics_feedback()
     struct = s_zoom_shared.get_structural_boundary()
     sys_r = s_zoom_shared.get_system_response()
@@ -246,7 +245,7 @@ def test_core_multiscale_fidelities_boundaries_symmetry_and_3x3_consistency() ->
     assert m_warm["iterations"] <= m_zs["iterations"]
     assert m_warm["mass_balance_error"] < 1e-12
 
-    # 4. Full 3x3 pin-by-pin referência
+    # 4. Full 3x3 pin-by-pin reference
     s_pin, _ = _run_3x3("pin_by_pin", boundary_mode="shared")
     assert s_pin.core_model is not None and s_zoom_shared.core_model is not None
     assert s_zoom_split.core_model is not None
@@ -268,23 +267,23 @@ def test_core_multiscale_fidelities_boundaries_symmetry_and_3x3_consistency() ->
         if (a.ay, a.ax) == (1, 1)
     )
 
-    # Zooming (shared e split) deve concordar estreitamente com o Full 3x3 pin-by-pin no elemento quente
+    # Zooming (shared and split) must closely match Full 3x3 pin-by-pin in the hot assembly
     assert abs(hot_zs.t_out_max_k - hot_pin.t_out_max_k) < 1.5
     assert abs(hot_zsp.t_out_max_k - hot_pin.t_out_max_k) < 2.0
     assert abs(hot_zs.f_delta_h_max - hot_pin.f_delta_h_max) < 0.08
-    # E resolve o pico local do subcanal quente acima da média grosseira 1ch (vazio, F_dH e DNBR)
+    # And resolves the local hot-subchannel peak above the coarse 1ch average (void, F_dH, and DNBR)
     assert hot_zs.max_void > hot_1ch.max_void
     assert hot_zs.f_delta_h_max > hot_1ch.f_delta_h_max
     assert hot_zs.min_dnbr < hot_1ch.min_dnbr
 
-    # Sem dupla contagem em summarize_by_assembly (shared boundary)
+    # No double counting in summarize_by_assembly (shared boundary)
     all_pin = s_pin.core_model.summarize_by_assembly(s_pin.state)
     assert math.isclose(sum(a.power_w for a in all_pin), p_tot_w, rel_tol=1e-10)
     assert math.isclose(sum(a.mass_flow_out_kg_s for a in all_pin), m_tot_kg_s, rel_tol=1e-10)
 
 
 def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
-    """Valida bocais inferior/superior, pleno uniforme + bypass, bloqueios parciais/totais e aranha RCCA."""
+    """Validate lower/upper nozzles, uniform plenum + bypass, partial/total blockages, and RCCA spider."""
     fluid_const = build_analytic_pwr_table(constant_properties=True)
     fluid = build_analytic_pwr_table(constant_properties=False)
     assy = PWRAssembly(
@@ -298,7 +297,7 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
         boundary_condition="symmetry",
     )
 
-    # ---- (A) Verificação analítica da perda de carga dos bocais inferior e superior ----
+    # ---- (A) Analytical verification of lower and upper nozzle pressure drop ----
     def _dp_uniform_1ch(k_in: float, k_out: float) -> tuple[float, float, float]:
         core = ReactorCoreBuilder.square_minicore(
             2,
@@ -329,7 +328,7 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
     expected_extra_dp = 0.5 * (2.5 + 1.8) * (g_val * g_val) / rho_val
     assert math.isclose(dp_noz - dp_base, expected_extra_dp, rel_tol=1e-5)
 
-    # ---- (B) Pleno inferior uniforme + canal de bypass + tilt de temperatura de entrada ----
+    # ---- (B) Uniform lower plenum + bypass channel + inlet temperature tilt ----
     core_byp = ReactorCoreBuilder.square_minicore(
         2,
         assy,
@@ -371,13 +370,13 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
     assert byp_id is not None
     byp_frac = float(sess_b.state.mass_flow[-1, byp_id] / 6.0)
     assert 0.035 <= byp_frac <= 0.065
-    # Tilt térmico de entrada refletido na temperatura de entrada e saída
+    # Inlet thermal tilt reflected in inlet and outlet temperatures
     ch_hot = core_byp.get_slot(0, 0).channel_ids[0]
     ch_cold = core_byp.get_slot(1, 1).channel_ids[0]
     assert sess_b.state.temperature[0, ch_hot] > sess_b.state.temperature[0, ch_cold] + 7.0
     assert sess_b.state.temperature[-1, ch_hot] > sess_b.state.temperature[-1, ch_cold] + 7.0
 
-    # ---- (C) Bloqueio PARCIAL e TOTAL na entrada e na saída (com redistribuição lateral) ----
+    # ---- (C) PARTIAL and TOTAL blockage at inlet and outlet (with lateral redistribution) ----
     core_blk = ReactorCoreBuilder.square_minicore(
         2,
         assy,
@@ -387,15 +386,15 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
         lower_nozzle=LowerNozzleSpec.create(
             k_base=1.5,
             subchannel_blockage={
-                (0, 0, 1, 1): 1.0,  # bloqueio TOTAL de entrada
-                (0, 0, 1, 2): 0.6,  # bloqueio PARCIAL (60%) de entrada
+                (0, 0, 1, 1): 1.0,  # TOTAL inlet blockage
+                (0, 0, 1, 2): 0.6,  # PARTIAL (60%) inlet blockage
             },
         ),
         upper_nozzle=UpperNozzleSpec.create(
             k_base=1.2,
             subchannel_blockage={
-                (1, 1, 1, 1): 1.0,  # bloqueio TOTAL de saída
-                (1, 1, 1, 2): 0.6,  # bloqueio PARCIAL (60%) de saída
+                (1, 1, 1, 1): 1.0,  # TOTAL outlet blockage
+                (1, 1, 1, 2): 0.6,  # PARTIAL (60%) outlet blockage
             },
         ),
     ).build()
@@ -423,14 +422,14 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
     mk = sess_k.solve()
     assert mk["mass_balance_error"] < 1e-12
     assert mk["energy_balance_error"] < 1e-11
-    # Canal totalmente bloqueado na entrada: vazão de entrada exata 0 e recarga lateral a jusante
+    # Totally blocked inlet channel: exact zero inlet flow and lateral refill downstream
     assert sess_k.state.mass_flow[0, ch_in_blk] == 0.0
     assert sess_k.state.mass_flow[-1, ch_in_blk] > 0.01
-    # Canal totalmente bloqueado na saída: vazão de saída exata 0 e desvio 100% lateral antes do topo
+    # Totally blocked outlet channel: exact zero outlet flow and 100% lateral diversion before the top
     assert sess_k.state.mass_flow[0, ch_out_blk] > 0.01
     assert abs(sess_k.state.mass_flow[-1, ch_out_blk]) < 1e-14
 
-    # Proteção topológica: bloquear 100% da saída de todo o núcleo deve gerar ValueError
+    # Topological guard: blocking 100% of the entire core outlet must raise ValueError
     core_bad_out = ReactorCoreBuilder.square_minicore(
         1,
         assy,
@@ -440,10 +439,10 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
     m_bad, h_bad, p_bad = core_bad_out.build_inlet_conditions(2.0, 560.0, 15.5e6, fluid)
     sess_bad = SubchannelSession.from_core(core_bad_out, fluid)
     sess_bad.set_inlet_bc(m_bad, h_bad, p_bad)
-    with pytest.raises(ValueError, match="saída aberta"):
+    with pytest.raises(ValueError, match="open outlet"):
         sess_bad.solve()
 
-    # ---- (D) Sensibilidade à posição da aranha (RCCA) no bocal superior ----
+    # ---- (D) Sensitivity to RCCA spider position at the upper nozzle ----
     spider_flows: list[float] = []
     spider_dps: list[float] = []
     for ins in (0.0, 0.5, 1.0):
@@ -485,13 +484,13 @@ def test_nozzles_uniform_plenum_bypass_blockages_and_spider() -> None:
         spider_flows.append(s00.mass_flow_out_kg_s)
         spider_dps.append(s00.delta_p_pa)
 
-    # Inserção crescente da aranha aumenta ΔP e reduz vazão no elemento rodded (0,0)
+    # Increasing spider insertion raises ΔP and reduces flow in the rodded assembly (0,0)
     assert spider_dps[0] < spider_dps[1] < spider_dps[2]
     assert spider_flows[0] > spider_flows[1] > spider_flows[2]
 
 
 def test_beavrs_quarter_core_17x17_pin_by_pin_nz12_pcg_2level_and_vtu(tmp_path: Path) -> None:
-    """Caso real 1/4 de núcleo BEAVRS 17x17 pin-by-pin (n_z=12, ~14k canais, ~169k incógnitas)."""
+    """Real 1/4 BEAVRS 17x17 pin-by-pin core case (n_z=12, ~14k channels, ~169k unknowns)."""
     assert int(np.sum(build_beavrs_core_mask())) == 193
     assert build_beavrs_radial_power_map().shape == (15, 15)
 
@@ -519,9 +518,9 @@ def test_beavrs_quarter_core_17x17_pin_by_pin_nz12_pcg_2level_and_vtu(tmp_path: 
         axial_profile="sine",
     )
     m_in, h_in, p_out = core.build_inlet_conditions(
-        17400.0,
-        565.85,
-        15.5e6,
+        17185.6,
+        566.48,
+        15.513e6,
         fluid,
         is_full_core_flow=True,
     )
@@ -541,7 +540,7 @@ def test_beavrs_quarter_core_17x17_pin_by_pin_nz12_pcg_2level_and_vtu(tmp_path: 
         core,
         fluid,
         config=cfg,
-        fuel_spec=FuelRodSpec(n_fuel_rings=6, n_clad_rings=2),
+        fuel_spec=FuelRodSpec.from_preset("beavrs_17x17", n_fuel_rings=6, n_clad_rings=2),
     )
     sess.set_core_power(q_ch, q_rod)
     sess.set_inlet_bc(m_in, h_in, p_out)
@@ -552,14 +551,14 @@ def test_beavrs_quarter_core_17x17_pin_by_pin_nz12_pcg_2level_and_vtu(tmp_path: 
     assert metrics["energy_balance_error"] < 1e-11
     assert metrics["res_plenum"] < 1e-6
     assert metrics["max_t_fuel_centerline"] > metrics["max_t_clad_outer"] > 590.0
-    assert 0.03 <= float(sess.state.mass_flow[-1, core.bypass_channel_id] / (17400.0 / 4.0)) <= 0.07
+    assert 0.03 <= float(sess.state.mass_flow[-1, core.bypass_channel_id] / (17185.6 / 4.0)) <= 0.07
 
-    # Integridade dos resumos por elemento (soma das frações == potência ativa do quadrante)
+    # Assembly summary integrity (sum of fractions == active quadrant power)
     summaries = core.summarize_by_assembly(sess.state, sess.fuel_state)
     assert len(summaries) == 56
     assert math.isclose(sum(a.power_w for a in summaries), 3411e6 / 4.0, rel_tol=1e-9)
 
-    # Exportação VTK binária base64 multi-escala real (sem dependências externas)
+    # Real multiscale base64 binary VTK export (no external dependencies)
     vtu_path = export_core_vtu(
         tmp_path / "beavrs_quarter_17x17.vtu",
         core,
@@ -573,19 +572,20 @@ def test_beavrs_quarter_core_17x17_pin_by_pin_nz12_pcg_2level_and_vtu(tmp_path: 
     root = tree.getroot()
     assert root.tag == "VTKFile"
     assert root.attrib.get("type") == "UnstructuredGrid"
+    assert root.attrib.get("compressor") == "vtkZLibDataCompressor"
     piece = root.find(".//Piece")
     assert piece is not None
     assert int(piece.attrib["NumberOfCells"]) == core.geometry.n_z * core.geometry.n_ch
     first_da = root.find(".//CellData/DataArray[@Name='temperature_K']")
     assert first_da is not None
     assert first_da.attrib["format"] == "binary"
-    raw = base64.b64decode((first_da.text or "").strip())
-    n_bytes = int.from_bytes(raw[:4], byteorder="little", signed=False)
-    assert n_bytes == 8 * core.geometry.n_z * core.geometry.n_ch
+    temps = decode_vtk_zlib_binary(first_da.text or "", "<f8")
+    assert temps.size == core.geometry.n_z * core.geometry.n_ch
+    assert bool(np.all(np.isfinite(temps)))
 
 
 def test_core_linear_solver_pyamg_and_direct_guard() -> None:
-    """Valida solver opcional MIT `pyamg` vs `pcg_2level` e a trava contra explosão do spsolve."""
+    """Validate optional MIT `pyamg` solver vs. `pcg_2level` and the guard against spsolve blow-up."""
     pytest.importorskip("pyamg")
 
     fluid = build_analytic_pwr_table(constant_properties=False)
@@ -602,10 +602,10 @@ def test_core_linear_solver_pyamg_and_direct_guard() -> None:
         3411e6, is_full_core_power=True, radial_profile="beavrs", axial_profile="sine"
     )
     m_in, h_in, p_out = core.build_inlet_conditions(
-        17400.0, 565.85, 15.5e6, fluid, is_full_core_flow=True
+        17185.6, 566.48, 15.513e6, fluid, is_full_core_flow=True
     )
 
-    # Trava de segurança do solver direto quando incógnitas > direct_solver_max_unknowns
+    # Direct-solver safety guard when unknowns > direct_solver_max_unknowns
     sess_guard = SubchannelSession.from_core(
         core,
         fluid,
@@ -616,7 +616,7 @@ def test_core_linear_solver_pyamg_and_direct_guard() -> None:
     with pytest.raises(ValueError, match="direct_solver_max_unknowns"):
         sess_guard.solve()
 
-    # Compara pcg_2level vs pcg_pyamg no mesmo núcleo BEAVRS 1/4 com zooming
+    # Compare pcg_2level vs. pcg_pyamg on the same 1/4 BEAVRS core with zooming
     results: dict[str, tuple[SubchannelSession, dict[str, float]]] = {}
     for lsol in ("pcg_2level", "pcg_pyamg"):
         cfg = SolverConfig(
@@ -644,7 +644,7 @@ def test_core_linear_solver_pyamg_and_direct_guard() -> None:
 
 
 def test_gui_core_presets_nozzles_drilldown_and_vtk(tmp_path: Path) -> None:
-    """Valida exemplos de núcleo, bocais/bloqueios/aranha, drill-down HTTP e VTK binário na GUI."""
+    """Validate core examples, nozzles/blockages/spider, HTTP drill-down, and binary VTK in GUI."""
     svc = SimulationService(output_dir=tmp_path)
     mini_yaml = resolve_example_path("full_core/core_minicore_3x3_zooming").read_text(
         encoding="utf-8"
@@ -684,7 +684,7 @@ def test_gui_core_presets_nozzles_drilldown_and_vtk(tmp_path: Path) -> None:
     assert len(exported["files"]) == 1
     assert Path(exported["files"][0]["path"]).is_file()
 
-    # Servidor HTTP: bootstrap/examples + /api/case/run + /api/core/assembly drill-down
+    # HTTP server: bootstrap/examples + /api/case/run + /api/core/assembly drill-down
     httpd = create_server(host="127.0.0.1", port=0, workdir=tmp_path)
     port = int(httpd.server_address[1])
     base = f"http://127.0.0.1:{port}"
@@ -725,7 +725,7 @@ def test_gui_core_presets_nozzles_drilldown_and_vtk(tmp_path: Path) -> None:
             dd = json.loads(resp.read().decode("utf-8"))
             assert dd["ay"] == 7 and dd["ax"] == 8
             assert dd["fidelity"] == "pin_by_pin"
-            # (7, 8) situa-se sobre o plano de simetria horizontal y=0 em 1/4 BEAVRS -> metade em Y (9x18)
+            # (7, 8) lies on the horizontal symmetry plane y=0 in 1/4 BEAVRS -> half in Y (9x18)
             assert dd["ny"] == 9 and dd["nx"] == 18
     finally:
         httpd.shutdown()

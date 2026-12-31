@@ -1,0 +1,34 @@
+# Built-in Spacer Grid Distribution Preset — OECD/NEA PSBT 5x5 Bundle B5 (17 Grids)
+# Reference: Rubin, A. et al. (2010), OECD/NRC NUPEC PSBT Vol. I, NEA/NSC/DOC(2012)1.
+# All geometric dimensions are in strict SI units (m, m^2, degrees, dimensionless).
+schema_version: 1
+id: psbt_b5
+name: "OECD/NEA PSBT B5 (17 actual grids)"
+description: "17 actual grids OECD/NRC NUPEC PSBT Phase I Exercise 2 (5x5 Bundle B5, H = 3.658 m)"
+citation: "Rubin, A. et al. (2010), NUPEC PSBT Vol. I, NEA/NSC/DOC(2012)1"
+reference_height: 3.658
+scale_with_height: false
+n_grids: 17
+spacing_mode: individual
+bottom_end_distance: 0.0025
+top_end_distance: 0.020
+definition_mode: individual
+decay_superposition: max
+items:
+  - {template: psbt_b5_nmv,    z_center: 0.0025}
+  - {template: psbt_b5_simple, z_center: 0.237}
+  - {template: psbt_b5_mv,     z_center: 0.471}
+  - {template: psbt_b5_simple, z_center: 0.698}
+  - {template: psbt_b5_mv,     z_center: 0.925}
+  - {template: psbt_b5_simple, z_center: 1.151}
+  - {template: psbt_b5_mv,     z_center: 1.378}
+  - {template: psbt_b5_simple, z_center: 1.605}
+  - {template: psbt_b5_mv,     z_center: 1.832}
+  - {template: psbt_b5_simple, z_center: 2.059}
+  - {template: psbt_b5_mv,     z_center: 2.285}
+  - {template: psbt_b5_simple, z_center: 2.512}
+  - {template: psbt_b5_mv,     z_center: 2.739}
+  - {template: psbt_b5_simple, z_center: 2.993}
+  - {template: psbt_b5_mv,     z_center: 3.247}
+  - {template: psbt_b5_simple, z_center: 3.501}
+  - {template: psbt_b5_nmv,    z_center: 3.638}

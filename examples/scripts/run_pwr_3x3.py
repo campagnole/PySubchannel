@@ -1,4 +1,4 @@
-"""Exemplo didático: feixe PWR 3x3 em regime bifásico com condução radial 1D e exportação ParaView."""
+"""Example: two-phase 3x3 PWR bundle with 1D radial conduction and ParaView export."""
 
 from pathlib import Path
 import numpy as np
@@ -31,7 +31,7 @@ def main() -> None:
     fluid = build_analytic_pwr_table(constant_properties=False)
     state = SubchannelState.allocate(geom.n_z, geom.n_ch, geom.n_gap)
     state.mass_flow[0, :] = 3200.0 * geom.area
-    state.enthalpy[0, :] = 1.32e6   # ~296 °C a 15.5 MPa
+    state.enthalpy[0, :] = 1.32e6   # ~296 °C at 15.5 MPa
     state.pressure[-1, :] = 15.5e6
 
     z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
@@ -39,7 +39,7 @@ def main() -> None:
     axial /= np.mean(axial)
 
     q_rod = np.full((n_z, n_rods, n_rods), 24.0e3) * axial[:, None, None]
-    q_rod[:, 1, 1] *= 1.50  # Vareta central quente para induzir ebulição no topo
+    q_rod[:, 1, 1] *= 1.50  # Hot central rod to induce boiling at the top
     state.linear_power[:, :] = map_rod_power_to_subchannels(n_rods, q_rod)
 
     cfg = SolverConfig(
@@ -56,18 +56,18 @@ def main() -> None:
     metrics = NumbaCPUBackend().solve_steady_state(geom, state, fluid, cfg)
     fstate = solve_bundle_fuel_rods(geom, state, fluid, spec, q_rod, n_rods_side=n_rods)
 
-    print(f"Convergência: {int(metrics['iterations'])} iterações | res_P={metrics['res_pressure']:.2e}")
-    print(f"T_saída máx refrigerante : {np.max(state.temperature[-1, :]):.2f} K")
-    print(f"Fração de vazio máxima   : {metrics['max_void']:.4f}")
-    print(f"DNBR mínimo (W-3)        : {metrics['min_dnbr']:.3f}")
-    print(f"T_revestimento externo   : {np.max(fstate.t_clad_outer):.2f} K")
-    print(f"T_centro UO2 (pico)      : {np.max(fstate.t_fuel_centerline):.2f} K")
-    print(f"T_Doppler efetiva (pico) : {np.max(fstate.t_fuel_doppler):.2f} K")
+    print(f"Convergence: {int(metrics['iterations'])} iterations | res_P={metrics['res_pressure']:.2e}")
+    print(f"Max coolant outlet T     : {np.max(state.temperature[-1, :]):.2f} K")
+    print(f"Max void fraction        : {metrics['max_void']:.4f}")
+    print(f"Min DNBR (W-3)           : {metrics['min_dnbr']:.3f}")
+    print(f"Outer cladding T         : {np.max(fstate.t_clad_outer):.2f} K")
+    print(f"UO2 centerline T (peak)  : {np.max(fstate.t_fuel_centerline):.2f} K")
+    print(f"Effective Doppler T (pk) : {np.max(fstate.t_fuel_doppler):.2f} K")
 
     out_dir = Path("output_vtk")
     export_subchannels_vtu(out_dir / "pwr3x3_subchannels.vtu", geom, state, n_rods, pitch)
     export_fuel_rods_vtu(out_dir / "pwr3x3_rods.vtu", geom, spec, fstate, n_rods, pitch, n_theta=16)
-    print(f"Arquivos ParaView salvos em: {out_dir.resolve()}")
+    print(f"ParaView files saved to: {out_dir.resolve()}")
 
 
 if __name__ == "__main__":

@@ -1,55 +1,55 @@
 # ==============================================================================
-# PySubchannel v0.3.1 — Preset Oficial: Núcleo BEAVRS 17x17 (193 Elementos)
-# Arquivo: src/pysubchannel/examples/core_beavrs_17x17.yaml
+# PySubchannel v0.6.0 — Example: BEAVRS 17x17 Core (193 Assemblies)
+# File: examples/full_core/core_beavrs_quarter_zooming.yaml
 # ==============================================================================
-# Núcleo PWR Westinghouse 4-loop de referência (VERA / BEAVRS):
-#   • 193 elementos combustíveis 17x17 dispostos na grade 15x15 abaixo.
-#   • Passo de elemento P_assy = 215.036 mm (folga inter-elementos = 0.836 mm).
-#   • Em `symmetry: quarter`, o PySubchannel recorta automaticamente o quadrante
-#     superior direito (56 posições = 48.25 elementos equivalentes + canal bypass).
-#   • O elemento quente [7, 8] é resolvido pino-a-pino (Zooming 2-way acoplado).
+# BEAVRS 17x17 Westinghouse OFA (Horelik et al., 2016, Rev. 2.0):
+#   • 193 17x17 OFA fuel assemblies arranged on the 15x15 grid below.
+#   • Assembly pitch P_assy = 215.0364 mm (inter-assembly gap = 0.8636 mm).
+#   • Under `symmetry: quarter`, PySubchannel automatically extracts the upper-right
+#     quadrant (56 positions = 48.25 equivalent assemblies + bypass channel).
+#   • The hot assembly [7, 8] is resolved pin-by-pin (coupled 2-way zooming).
 
 case:
   is_example: true
   name: beavrs_17x17_quarter_zooming
-  description: "Quarto de núcleo BEAVRS 17x17 (193 elem. 360°) em Zooming 2-way com bocais e aranha RCCA"
+  description: "BEAVRS 17x17 quarter core (193 assemblies 360°) with 2-way zooming, nozzles, and RCCA spider"
   schema_version: 1
 
 geometry:
   type: core
   name: beavrs_17x17_quarter_zooming
-  # Mapa oficial 15x15 do núcleo Westinghouse 4-loop (193 elementos ativos 'X'):
+  # Official 15x15 map of the Westinghouse 4-loop core (193 active assemblies 'X'):
   core_mask:
-    - "....XXXXXXX...."   # ay =  0 ( 7 elementos)
-    - "..XXXXXXXXXXX.."   # ay =  1 (11 elementos)
-    - ".XXXXXXXXXXXXX."   # ay =  2 (13 elementos)
-    - ".XXXXXXXXXXXXX."   # ay =  3 (13 elementos)
-    - "XXXXXXXXXXXXXXX"   # ay =  4 (15 elementos)
-    - "XXXXXXXXXXXXXXX"   # ay =  5 (15 elementos)
-    - "XXXXXXXXXXXXXXX"   # ay =  6 (15 elementos)
-    - "XXXXXXXXXXXXXXX"   # ay =  7 (15 elementos — eixo horizontal central)
-    - "XXXXXXXXXXXXXXX"   # ay =  8 (15 elementos)
-    - "XXXXXXXXXXXXXXX"   # ay =  9 (15 elementos)
-    - "XXXXXXXXXXXXXXX"   # ay = 10 (15 elementos)
-    - ".XXXXXXXXXXXXX."   # ay = 11 (13 elementos)
-    - ".XXXXXXXXXXXXX."   # ay = 12 (13 elementos)
-    - "..XXXXXXXXXXX.."   # ay = 13 (11 elementos)
-    - "....XXXXXXX...."   # ay = 14 ( 7 elementos)
-  assembly_pitch: 215.036 mm      # 17 * 12.60 mm + 0.836 mm de folga entre elementos
+    - "....XXXXXXX...."   # ay =  0 ( 7 assemblies)
+    - "..XXXXXXXXXXX.."   # ay =  1 (11 assemblies)
+    - ".XXXXXXXXXXXXX."   # ay =  2 (13 assemblies)
+    - ".XXXXXXXXXXXXX."   # ay =  3 (13 assemblies)
+    - "XXXXXXXXXXXXXXX"   # ay =  4 (15 assemblies)
+    - "XXXXXXXXXXXXXXX"   # ay =  5 (15 assemblies)
+    - "XXXXXXXXXXXXXXX"   # ay =  6 (15 assemblies)
+    - "XXXXXXXXXXXXXXX"   # ay =  7 (15 assemblies — central horizontal axis)
+    - "XXXXXXXXXXXXXXX"   # ay =  8 (15 assemblies)
+    - "XXXXXXXXXXXXXXX"   # ay =  9 (15 assemblies)
+    - "XXXXXXXXXXXXXXX"   # ay = 10 (15 assemblies)
+    - ".XXXXXXXXXXXXX."   # ay = 11 (13 assemblies)
+    - ".XXXXXXXXXXXXX."   # ay = 12 (13 assemblies)
+    - "..XXXXXXXXXXX.."   # ay = 13 (11 assemblies)
+    - "....XXXXXXX...."   # ay = 14 ( 7 assemblies)
+  assembly_pitch: 215.0364 mm     # 8.466 in (Horelik et al. 2016, Rev. 2.0)
   n_z: 12
-  symmetry: quarter               # quarter (1/4 de núcleo) | full (360° completo)
+  symmetry: quarter               # quarter (1/4 core) | full (360° full core)
   default_fidelity: lumped_1ch    # lumped_1ch | lumped_4ch | pin_by_pin
   zoom_assemblies:
-    - [7, 8]                      # Elemento quente promovido a pino-a-pino (324 subcanais)
-  boundary_mode: shared           # shared (padrão CTF/SUBCHANFLOW) | split
+    - [7, 8]                      # Hot assembly promoted to pin-by-pin (324 subchannels)
+  boundary_mode: shared           # shared (CTF/SUBCHANFLOW default) | split
   include_baffle_wall_friction: true
-  # Elemento combustível Westinghouse 17x17 que preenche cada posição 'X' do mapa:
+  # BEAVRS 17x17 OFA fuel assembly (Horelik et al., 2016, Rev. 2.0):
   assembly:
     n_rods: 17
-    pitch: 12.60 mm
-    rod_diameter: 9.50 mm
-    guide_tube_diameter: 12.24 mm
-    height: 3.6576 m              # 144 polegadas (altura ativa oficial BEAVRS/VERA)
+    pitch: 12.5984 mm
+    rod_diameter: 9.144 mm
+    guide_tube_diameter: 12.0396 mm
+    height: 3.6576 m              # 144 inches (official BEAVRS Rev. 2.0 active height)
     n_z: 12
     boundary_condition: symmetry
     guide_tube_arrangement: custom
@@ -81,35 +81,35 @@ geometry:
       - [14, 11]
   bypass:
     enabled: true
-    area_fraction: 0.06           # 6% da área ativa atribuída à folga baffle-barrel
+    area_fraction: 0.06           # 6% of active area assigned to baffle-barrel gap
     dh: 20 mm
-    flow_fraction: 0.05           # 5% da vazão total desviada pelo bypass
+    flow_fraction: 0.05           # 5% of total flow diverted through bypass
     gamma_heating_fraction: 0.0
   nozzles:
     lower:
-      k_base: 1.8                 # Perda de carga localizada K no bocal inferior (z = 0)
+      k_base: 1.8                 # Form loss K at lower nozzle (z = 0)
       subchannel_blockage:
-        "7,8,5,5": 0.50           # Bloqueio parcial de 50% na entrada do subcanal (5,5) de (7,8)
+        "7,8,5,5": 0.50           # 50% partial blockage at inlet of subchannel (5,5) in (7,8)
     upper:
-      k_base: 1.4                 # Perda de carga localizada K no bocal superior (z = H)
+      k_base: 1.4                 # Form loss K at upper nozzle (z = H)
       spider:
-        k_seated: 2.5             # K adicional com a aranha RCCA totalmente inserida (ARI = 1.0)
-        blockage_seated: 0.25     # Bloqueio fracionário da aranha assentada
-        decay_fraction: 0.20      # Constante de decaimento exponencial ao retirar a aranha
+        k_seated: 2.5             # Additional K with RCCA spider fully inserted (ARI = 1.0)
+        blockage_seated: 0.25     # Fractional blockage of seated spider
+        decay_fraction: 0.20      # Exponential decay constant upon spider withdrawal
         spatial_mode: guide_tube_channels
-        default_insertion: 0.0    # 0.0 = ARO (retirada) nos demais elementos
+        default_insertion: 0.0    # 0.0 = ARO (withdrawn) in remaining assemblies
         insertions:
-          "9,9": 1.0              # ARI (aranha totalmente inserida)
-          "8,9": 0.5              # Meia inserção
+          "9,9": 1.0              # ARI (spider fully inserted)
+          "8,9": 0.5              # Half insertion
 
 operating:
-  pressure_out: 15.5 MPa
-  t_inlet: 292.7 C                # 565.85 K (entrada nominal BEAVRS HFP)
-  total_power: 3411 MW            # Potência térmica 360° (dividida por 4 em `quarter`)
-  total_mass_flow: 17400 kg/s     # Vazão mássica 360° (dividida por 4 em `quarter`)
+  pressure_out: 15.513 MPa
+  t_inlet: 566.48 K               # 560 °F (nominal BEAVRS Rev. 2.0 HFP inlet)
+  total_power: 3411 MW            # 360° thermal power (divided by 4 in `quarter`)
+  total_mass_flow: 17185.6 kg/s   # 360° mass flow rate (divided by 4 in `quarter`)
   is_full_core_power: true
   is_full_core_flow: true
-  radial_profile: beavrs          # Mapa radial BEAVRS 15x15 (ou cosine | uniform | custom)
+  radial_profile: beavrs          # BEAVRS 15x15 radial map (or cosine | uniform | custom)
   axial_profile: sine
 
 fluid:
@@ -117,11 +117,11 @@ fluid:
 
 fuel:
   enabled: true
-  fuel_material: uo2_95td
+  fuel_material: uo2_beavrs
   clad_material: zircaloy_4
-  r_fuel: 4.095 mm
-  r_clad_inner: 4.180 mm
-  r_clad_outer: 4.750 mm
+  r_fuel: 3.9218 mm
+  r_clad_inner: 4.0005 mm
+  r_clad_outer: 4.5720 mm
   h_gap: 10000 W/(m^2*K)
   n_fuel_rings: 8
   n_clad_rings: 2
@@ -130,8 +130,8 @@ solver:
   two_phase: true
   void_model: drift_flux
   subcooled_boiling: true
-  inlet_bc_mode: uniform_pressure  # Pleno inferior equalizando pressão entre elementos e bypass
-  linear_solver: pcg_2level        # PCG paralelo com pré-condicionador 2 níveis (Line-TDMA + Galerkin)
+  inlet_bc_mode: uniform_pressure  # Lower plenum equalizing pressure between assemblies and bypass
+  linear_solver: pcg_2level        # Parallel PCG with 2-level preconditioner (Line-TDMA + Galerkin)
   parallel: true
   max_outer_iter: 100
   tol_pressure: 1.0e-6

@@ -60,7 +60,7 @@ def _make_2x2_session(
 
 
 def test_transient_steady_invariance_and_symmetry_2x2() -> None:
-    # 1. Sem vareta: invariância exata (< 1e-9 relativo) contra o solver estacionário
+    # 1. Without fuel rod: exact invariance (< 1e-9 relative) against steady-state solver
     cfg_tight = SolverConfig(two_phase=False, tol_pressure=1e-10, tol_enthalpy=1e-10)
     sess_nf = _make_2x2_session(two_phase=False, fuel_spec=None, config=cfg_tight)
     sess_nf.solve(dt=None)
@@ -80,13 +80,13 @@ def test_transient_steady_invariance_and_symmetry_2x2() -> None:
     assert float(np.max(np.abs(sess_nf.state.enthalpy - h0_nf))) / 1.3e6 < 1e-9
     assert float(np.max(np.abs(sess_nf.state.mass_flow - m0_nf))) / 0.3 < 1e-9
 
-    # Pequena rampa de potência simétrica preserva simetria 2x2
+    # Small symmetric power ramp preserves 2x2 symmetry
     sess_nf.set_linear_power(np.full((8, 2, 2), 18000.0, dtype=np.float64))
     met_ramp = sess_nf.solve(dt=0.25)
     assert met_ramp["converged"] == 1.0
     assert float(np.max(np.abs(sess_nf.state.cross_flow))) < 1e-11
 
-    # 2. Com vareta acoplada: simetria exata (< 1e-11), conservação exata e estacionaridade
+    # 2. With coupled fuel rod: exact symmetry (< 1e-11), exact conservation, and stationarity
     sess = _make_2x2_session(
         two_phase=False,
         fuel_spec=FuelRodSpec(n_fuel_rings=6, n_clad_rings=3),
@@ -122,7 +122,7 @@ def test_transient_analytic_1d_step_power_and_checkpoint_roundtrip(tmp_path: Pat
     npz_path = cp_mem.save_npz(tmp_path / "ckpt_test.npz")
     cp_disk = SessionCheckpoint.load_npz(npz_path)
 
-    # Degrau de potencia 10 -> 20 kW/m; com propriedades constantes, h_out sobe monotonicamente
+    # Power step 10 -> 20 kW/m; with constant properties, h_out rises monotonically
     q_step = np.full((10, 2, 2), 20000.0, dtype=np.float64)
     sess.set_linear_power(q_step)
     h_prev = float(np.mean(sess.state.enthalpy[-1, :]))
@@ -135,13 +135,13 @@ def test_transient_analytic_1d_step_power_and_checkpoint_roundtrip(tmp_path: Pat
         assert h_curr >= h_prev - 1e-9
         h_prev = h_curr
 
-    # Confere contra solucao estacionaria assintotica (dH_tot = q'*H/m)
+    # Check against asymptotic steady-state solution (dH_tot = q'*H/m)
     sess_ss = _make_2x2_session(constant_props=True, two_phase=False, n_z=10, power_w_m=20000.0)
     sess_ss.solve(dt=None)
     h_ss = float(np.mean(sess_ss.state.enthalpy[-1, :]))
     assert abs(h_prev - h_ss) < 0.05 * (h_ss - 1.30e6)
 
-    # Verifica rollback bit-a-bit via memoria e disco (.npz)
+    # Verify bit-exact rollback via memory and disk (.npz)
     sess.restore_checkpoint(cp_disk)
     assert sess.time == cp_mem.time
     assert np.array_equal(sess.state.enthalpy, cp_mem.state.enthalpy)
@@ -158,12 +158,12 @@ def test_transient_cold_start_warning_and_two_phase_depressurization() -> None:
         h_in=1.50e6,
         p_out=15.5e6,
     )
-    with pytest.warns(UserWarning, match="estado frio"):
+    with pytest.warns(UserWarning, match="cold state"):
         met0 = sess.solve(dt=0.2)
     assert met0["auto_initialized_steady"] == 1.0
     assert met0["converged"] == 1.0
 
-    # Despressurizacao suave: 15.5 -> 14.5 MPa em 5 passos (gera flashing bifasico)
+    # Gentle depressurization: 15.5 -> 14.5 MPa over 5 steps (triggers two-phase flashing)
     v0 = float(np.max(sess.state.void_fraction))
     for k in range(1, 6):
         p_cur = 15.5e6 - 0.2e6 * k
@@ -176,7 +176,7 @@ def test_transient_cold_start_warning_and_two_phase_depressurization() -> None:
 
 
 def test_transient_pke_ria_and_scram_decay_heat_coupled() -> None:
-    # 1. RIA autolimitado por feedback Doppler negativo (alpha_D < 0)
+    # 1. RIA self-limited by negative Doppler feedback (alpha_D < 0)
     kin_ria = KineticsSpec(
         pke=PointKineticsSpec(
             enabled=True,
@@ -202,12 +202,12 @@ def test_transient_pke_ria_and_scram_decay_heat_coupled() -> None:
         assert m["energy_balance_error"] < 1e-11
         powers.append(m["power_total_w"])
     assert max(powers) > p0_ria
-    assert powers[-1] < powers[0]  # feedback Doppler autolimitando a excursão
+    assert powers[-1] < powers[0]  # Doppler feedback self-limiting the excursion
     assert math.isfinite(powers[-1])
     assert sess_ria.kinetics_state is not None
-    assert sess_ria.kinetics_state.reactivity_total < 2.0e-3  # Feedback Doppler atuou
+    assert sess_ria.kinetics_state.reactivity_total < 2.0e-3  # Doppler feedback engaged
 
-    # 2. SCRAM com calor de decaimento ANSI/ANS-5.1: potencia imediata -> 0, total > 0
+    # 2. SCRAM with ANSI/ANS-5.1 decay heat: prompt power -> 0, total > 0
     kin_scr = KineticsSpec(
         decay_heat=DecayHeatSpec(
             enabled=True,
@@ -229,7 +229,7 @@ def test_transient_pke_ria_and_scram_decay_heat_coupled() -> None:
     assert m1["converged"] == 1.0
     assert m1["power_imm_w"] == 0.0
     assert 0.04 * p0 < m1["power_decay_w"] < 0.09 * p0
-    # Inercia termica: potencia transferida ao fluido > calor gerado no passo pos-SCRAM
+    # Thermal inertia: power transferred to fluid > heat generated in the post-SCRAM step
     assert m1["power_wall_to_fluid_w"] > m1["power_total_w"]
 
 
@@ -292,7 +292,7 @@ def test_transient_multiscale_solvers_and_dynamic_spider() -> None:
 def test_transient_envelope_guards_and_rollback() -> None:
     from pysubchannel.backends.numba_cpu import _check_transient_envelope_kernel
 
-    # 1. Vapor superaquecido (h > h_g) dispara ValueError e faz rollback limpo
+    # 1. Superheated vapor (h > h_g) raises ValueError and performs a clean rollback
     cfg_no_sub = SolverConfig(
         two_phase=True,
         transient_auto_substep=False,
@@ -312,7 +312,7 @@ def test_transient_envelope_guards_and_rollback() -> None:
     sess.solve(dt=None)
     cp = sess.save_checkpoint()
     sess.set_linear_power(np.full((6, 2, 2), 2.0e6, dtype=np.float64))
-    with pytest.raises(ValueError, match="Vapor superaquecido"):
+    with pytest.raises(ValueError, match="Superheated vapor"):
         sess.solve(dt=2.0)
     assert sess.time == cp.time
     assert np.array_equal(sess.state.enthalpy, cp.state.enthalpy)
@@ -320,7 +320,7 @@ def test_transient_envelope_guards_and_rollback() -> None:
     assert sess.fuel_state is not None and cp.fuel_state is not None
     assert np.array_equal(sess.fuel_state.t_clad_outer, cp.fuel_state.t_clad_outer)
 
-    # 2. Guarda de reversão axial (_check_transient_envelope_kernel)
+    # 2. Axial flow reversal guard (_check_transient_envelope_kernel)
     m_rev = np.ones((4, 2), dtype=np.float64)
     m_rev[2, 1] = -0.05
     p_ok = np.full((4, 2), 15.5e6, dtype=np.float64)
@@ -331,7 +331,7 @@ def test_transient_envelope_guards_and_rollback() -> None:
     )
     assert has_rev and min_m == pytest.approx(-0.05) and not has_sup
 
-    # 3. Não-convergência sem sub-stepping faz rollback limpo e marca rolled_back=1
+    # 3. Non-convergence without sub-stepping rolls back cleanly and sets rolled_back=1
     cfg_fail = SolverConfig(
         two_phase=False,
         tol_pressure=1e-30,
@@ -353,7 +353,7 @@ def test_transient_envelope_guards_and_rollback() -> None:
     assert sess_f.time == cp_f.time
     assert np.array_equal(sess_f.state.enthalpy, cp_f.state.enthalpy)
 
-    # 4. Auto-substepping habilitado conclui passo com substeps >= 1
+    # 4. Auto-substepping enabled completes the step with substeps >= 1
     cfg_sub = SolverConfig(
         two_phase=False,
         transient_auto_substep=True,
@@ -371,7 +371,7 @@ def test_transient_envelope_guards_and_rollback() -> None:
 
 
 def test_transient_dnbr_uses_wall_flux_and_core_gamma_parallel() -> None:
-    # 1. DNBR pós-SCRAM usa q''_wall (não q''_gen): permanece finito e cresce suavemente
+    # 1. Post-SCRAM DNBR uses q''_wall (not q''_gen): stays finite and rises smoothly
     sess_dnb = _make_2x2_session(
         two_phase=True,
         fuel_spec=FuelRodSpec(n_fuel_rings=6, n_clad_rings=3),
@@ -391,7 +391,7 @@ def test_transient_dnbr_uses_wall_flux_and_core_gamma_parallel() -> None:
     d1 = float(np.min(sess_dnb.state.dnbr))
     assert math.isfinite(d1) and d1 > d0
 
-    # 2. Núcleo com aquecimento gama direto + equivalência parallel=True/False (n_ch >= 64)
+    # 2. Core with direct gamma heating + parallel=True/False equivalence (n_ch >= 64)
     assy = PWRAssembly(n_rods=4, pitch=12.6e-3, rod_diameter=9.5e-3, height=1.0, n_z=4)
     core = ReactorCoreBuilder(
         assembly=assy,
@@ -404,7 +404,7 @@ def test_transient_dnbr_uses_wall_flux_and_core_gamma_parallel() -> None:
     q_rod = np.full((core.geometry.n_z, core.rod_topology.n_rods), 14000.0, dtype=np.float64)
     q_rod[:, core.rod_topology.rod_is_guide_tube] = 0.0
     q_ch_from_rods = core.map_rod_power_to_subchannels(q_rod)
-    q_ch_with_gamma = 1.03 * q_ch_from_rods  # 3% aquecimento gama direto
+    q_ch_with_gamma = 1.03 * q_ch_from_rods  # 3% direct gamma heating
     m_in = (0.25 * core.geometry.n_ch) * (core.geometry.area / float(np.sum(core.geometry.area)))
     h_in = np.full(core.geometry.n_ch, 1.30e6, dtype=np.float64)
 
@@ -464,7 +464,7 @@ def test_transient_small_dt_two_phase_subcooled_and_no_warnings() -> None:
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        # Passos pequenos (incluindo dt=0.001 e dt=0.0001) com ebulicao sub-resfriada
+        # Small steps (including dt=0.001 and dt=0.0001) with subcooled boiling
         for dt_val, p_out_new, m_scale in (
             (0.5, 15.5e6, 1.0),
             (0.01, 15.5e6, 1.0),
@@ -477,11 +477,11 @@ def test_transient_small_dt_two_phase_subcooled_and_no_warnings() -> None:
             sess.restore_checkpoint(cp0)
             sess.set_inlet_bc(m_scale * m_in, np.full(sess.geom.n_ch, h_in), p_out_new)
             met = sess.solve(dt=dt_val)
-            assert met["converged"] == 1.0, f"Falhou em dt={dt_val}, p={p_out_new}, m={m_scale}"
+            assert met["converged"] == 1.0, f"Failed at dt={dt_val}, p={p_out_new}, m={m_scale}"
             assert met["mass_balance_error"] < 1e-12
             assert met["energy_balance_error"] < 1e-11
 
-        # Choque acustico extremo (-1.5 GPa/s) falha limpo com rollback e sem RuntimeWarning
+        # Extreme acoustic shock (-1.5 GPa/s) fails cleanly with rollback and no RuntimeWarning
         sess.restore_checkpoint(cp0)
         sess.set_inlet_bc(m_in, np.full(sess.geom.n_ch, h_in), 14.0e6)
         met_ext = sess.solve(dt=0.001)
@@ -519,14 +519,14 @@ def test_transient_pke_ria_500pcm_converges_and_extreme_pke_fails_cleanly() -> N
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        # +500 pcm sub-pronto-critico converge suavemente em dt=0.25 s com relaxacao de feedback
+        # +500 pcm sub-prompt-critical converges smoothly at dt=0.25 s with feedback relaxation
         sess.set_reactivity_external(5.0e-3)
         met = sess.solve(dt=0.25)
         assert met["converged"] == 1.0
         assert met["mass_balance_error"] < 1e-12
         assert met["energy_balance_error"] < 1e-11
 
-        # Reatividade absurda (1.0 dk/k) falha de forma limpa com last_failure_reason e rollback
+        # Extreme reactivity (1.0 dk/k) fails cleanly with last_failure_reason and rollback
         sess.restore_checkpoint(cp0)
         sess.set_reactivity_external(1.0)
         met_bad = sess.solve(dt=0.25)
@@ -534,7 +534,7 @@ def test_transient_pke_ria_500pcm_converges_and_extreme_pke_fails_cleanly() -> N
         assert sess.last_failure_reason
         assert sess.time == cp0.time
 
-        # Sem auto-substep, dispara ValueError explicito da cinetica pontual
+        # Without auto-substep, raises explicit ValueError from point kinetics
         sess.restore_checkpoint(cp0)
         sess.config = SolverConfig(
             two_phase=False,
@@ -543,7 +543,7 @@ def test_transient_pke_ria_500pcm_converges_and_extreme_pke_fails_cleanly() -> N
             transient_auto_substep=False,
         )
         sess.set_reactivity_external(1.0)
-        with pytest.raises(ValueError, match="cinética pontual"):
+        with pytest.raises(ValueError, match="point kinetics"):
             sess.solve(dt=0.25)
         assert sess.last_failure_reason
         assert sess.time == cp0.time

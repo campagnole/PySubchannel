@@ -6,6 +6,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -24,11 +25,21 @@ import yaml
 from pysubchannel import __version__
 from pysubchannel.backends.base import SimulationCancelledError, SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
-from pysubchannel.benchmarks.psbt import enthalpy_from_pt
+from pysubchannel.config import (
+    EXPERIMENTAL_COOLANTS,
+    STANDARD_COOLANTS,
+    AssemblyPresetConfig,
+    FeatureFlags,
+    PresetManager,
+    compile_resolved_input,
+    generate_center_deviation_flow_factors,
+    get_feature_flags,
+    parse_imported_flow_profile,
+    validate_multi_assembly_compatibility,
+)
 from pysubchannel.core.builders import (
-    KWU_16X16_GUIDE_TUBES,
-    WESTINGHOUSE_16X16_GUIDE_TUBES,
-    WESTINGHOUSE_17X17_GUIDE_TUBES,
+    BEAVRS_17X17_GUIDE_TUBES,
+    VERA_17X17_GUIDE_TUBES,
     PWRAssembly,
     get_standard_guide_tube_positions,
 )
@@ -38,11 +49,17 @@ from pysubchannel.core.database import (
     KineticsDatabase,
     MaterialDatabase,
     SpacerGridDatabase,
+    get_builtin_grid_presets_dir,
+    get_user_grid_presets_dir,
 )
 from pysubchannel.core.fuel import FuelRodSpec, FuelRodState
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.grids import SpacerGridSpec, get_standard_spacer_grid_bank
-from pysubchannel.core.properties import build_analytic_pwr_table, build_iapws_table
+from pysubchannel.core.properties import (
+    build_analytic_pwr_table,
+    build_iapws_table,
+    enthalpy_from_pt,
+)
 from pysubchannel.core.state import FluidTable2D, SubchannelState
 from pysubchannel.gui.workspace import WorkspaceManager
 from pysubchannel.gui.yaml_bridge import (
@@ -60,6 +77,8 @@ from pysubchannel.io.examples_catalog import (
 )
 from pysubchannel.io.input_file import SimulationInput
 from pysubchannel.io.result_store import (
+    _atomic_write_text,
+    _sanitize_json,
     inspect_checkpoint_compatibility,
     list_result_dirs,
     load_checkpoint_from_source,
@@ -70,6 +89,7 @@ from pysubchannel.io.result_store import (
 )
 from pysubchannel.io.runner import (
     BuiltSimulation,
+    _solve_steady_with_optional_lateral_heat_loss,
     build_simulation,
     export_standard_outputs,
 )
@@ -81,54 +101,63 @@ from pysubchannel.io.vtk_export import (
     export_multiblock_vtm,
     export_subchannels_vtu,
 )
+from pysubchannel.logging_utils import GUILogger, RunLogger
+from pysubchannel.optimization.algorithms import get_algorithms_catalog
 from pysubchannel.optimization.case_spec import (
     OptimizationCaseSpec,
-    ResponseSpec,
-    VariableSpec,
+    case_spec_from_dict,
     save_case_spec,
 )
 from pysubchannel.optimization.dakota_io import generate_dakota_deck
+from pysubchannel.optimization.metrics_registry import get_metrics_catalog
+from pysubchannel.optimization.parameterizer import (
+    get_linked_presets_catalog,
+    patch_reference_yaml,
+)
 from pysubchannel.optimization.pareto import compute_pareto_analysis, write_pareto_csv
+from pysubchannel.optimization.pretest import run_pretest
 from pysubchannel.optimization.study_runner import (
     StudyResult,
     StudyRunner,
     _record_to_dict,
     is_dakota_available,
+    is_dakota_wsl_available,
+    resolve_dakota_study_dir,
 )
 from pysubchannel.performance.metrics import DesignLimits, evaluate_performance
 
 
 def is_coolprop_available() -> bool:
-    """Indica se o pacote CoolProp está disponível no ambiente atual."""
+    """Returns whether the CoolProp package is available in the current environment."""
     return importlib.util.find_spec("CoolProp") is not None
 
 
 def is_pyamg_available() -> bool:
-    """Indica se o pacote opcional pyamg (MIT) está disponível no ambiente atual."""
+    """Returns whether the optional pyamg (MIT) package is available in the current environment."""
     return importlib.util.find_spec("pyamg") is not None
 
 
 DEFAULT_HETEROGENEOUS_TYPES_YAML = """\
 lta_fino_ifm:
-  description: "LTA com varetas 9,144 mm (16NGF/ZIRLO), 11 grades (3 IFMs) e bocal anti-detritos"
+  description: "BEAVRS OFA LTA with 9.144 mm rods (Zircaloy-4), 7 active grids, and debris-filter nozzle"
   rod_diameter: 9.144 mm
-  guide_tube_diameter: 12.04 mm
+  guide_tube_diameter: 12.0396 mm
   lower_nozzle_k: 2.65
   upper_nozzle_k: 1.55
   spacer_grids:
-    preset: westinghouse_17x17
+    preset: beavrs_17x17
     loss_model: rehme
     vane_pattern: checkerboard_swirl
   fuel:
-    fuel_material: uo2_inb
-    clad_material: zirlo
-    r_fuel: 3.922 mm
-    r_clad_inner: 4.001 mm
-    r_clad_outer: 4.572 mm
+    fuel_material: uo2_beavrs
+    clad_material: zircaloy_4
+    r_fuel: 3.9218 mm
+    r_clad_inner: 4.0005 mm
+    r_clad_outer: 4.5720 mm
     h_gap: 11000 W/(m^2*K)
 
 anomalo_deformado:
-  description: "Elemento anômalo com swelling, bowing, bloqueio axial e gap degradado"
+  description: "Anomalous assembly with swelling, bowing, axial blockage, and degraded gap"
   lower_nozzle_k: 2.20
   upper_nozzle_k: 1.45
   rod_diameter_overrides:
@@ -142,7 +171,7 @@ anomalo_deformado:
       length: 60 mm
       blockage_ratio: 0.45
       subchannels: [[8, 7], [8, 8], [9, 7], [9, 8]]
-      description: "Obstrução axial localizada"
+      description: "Localized axial obstruction"
   fuel:
     r_fuel: 4.095 mm
     r_clad_inner: 4.180 mm
@@ -156,7 +185,7 @@ default       lta_fino_ifm      default"""
 
 
 def get_databases_catalog() -> dict[str, Any]:
-    """Retorna metadados completos dos bancos YAML modulares (`materials`, `spacer_grids`, `assemblies`, `kinetics`)."""
+    """Returns full metadata for the modular YAML databases (`materials`, `spacer_grids`, `assemblies`, `kinetics`)."""
     mdb = MaterialDatabase.default()
     gdb = SpacerGridDatabase.default()
     adb = AssemblyDatabase.default()
@@ -293,7 +322,7 @@ def get_databases_catalog() -> dict[str, Any]:
 
 
 def read_example_payload(example_id: str) -> dict[str, Any]:
-    """Lê um exemplo em `examples/<tema>/` ou template de banco (`db:materials_db`)."""
+    """Reads an example under `examples/<theme>/` or a database template (`db:materials_db`)."""
     key = example_id.strip()
     if key.startswith("db:"):
         stem = key.removeprefix("db:").strip()
@@ -319,7 +348,7 @@ def read_example_payload(example_id: str) -> dict[str, Any]:
 
 @dataclass
 class SimulationRequest:
-    """Metadados normalizados derivados de `SimulationInput` para serialização/otimização (sem presets hardcoded)."""
+    """Normalized metadata derived from `SimulationInput` for serialization/optimization (no hardcoded presets)."""
 
     preset: str = "case"
     n_rods: int = 3
@@ -332,7 +361,8 @@ class SimulationRequest:
     boundary_condition: str = "wall"
     height_m: float = 3.66
     n_z: int = 24
-    k_grid_mid: float = 0.8
+    sg_n_grids: int = 5
+    sg_k_loss: float = 0.9
     spacer_grid_preset: str = "uniform_mv"
     grid_loss_model: str = "direct"
     vane_pattern: str = "checkerboard_swirl"
@@ -368,6 +398,9 @@ class SimulationRequest:
     radial_peaking_factor: float = 1.30
     radial_power_map: list[list[float]] | None = None
     axial_profile: str = "sine"
+    axial_sine_shift: float = 0.0
+    axial_poly_coeffs: list[float] | None = None
+    axial_poly_coord: str = "normalized"
     total_power_kw: float | None = None
     fluid_source: str = "analytic"
     two_phase: bool = True
@@ -428,46 +461,39 @@ class SimulationRequest:
 
 
 def get_guide_tube_arrangements_catalog() -> list[dict[str, Any]]:
-    """Retorna os arranjos padrão de tubos guias disponíveis para a interface interativa."""
+    """Returns the standard guide-tube arrangements available for the interactive UI."""
     return [
         {
             "id": "none",
-            "name": "Sem tubos guias (todas varetas)",
+            "name": "No guide tubes (all fuel rods)",
             "n_rods": None,
             "default_diameter_mm": None,
             "positions": [],
         },
         {
-            "id": "westinghouse_17x17",
-            "name": "Westinghouse 17×17 (25 tubos guias/inst.)",
+            "id": "vera_17x17",
+            "name": "VERA 17×17 Westinghouse Std (25 guide/inst. tubes)",
             "n_rods": 17,
-            "default_diameter_mm": 12.24,
-            "positions": [list(p) for p in WESTINGHOUSE_17X17_GUIDE_TUBES],
+            "default_diameter_mm": 12.04,
+            "positions": [list(p) for p in VERA_17X17_GUIDE_TUBES],
         },
         {
-            "id": "kwu_16x16",
-            "name": "KWU / Angra 2 16×16 (20 tubos guias)",
-            "n_rods": 16,
-            "default_diameter_mm": 13.70,
-            "positions": [list(p) for p in KWU_16X16_GUIDE_TUBES],
-        },
-        {
-            "id": "westinghouse_16x16",
-            "name": "Westinghouse / Angra 1 16×16 (21 tubos)",
-            "n_rods": 16,
-            "default_diameter_mm": 12.01,
-            "positions": [list(p) for p in WESTINGHOUSE_16X16_GUIDE_TUBES],
+            "id": "beavrs_17x17",
+            "name": "BEAVRS 17×17 Westinghouse OFA (25 guide/inst. tubes)",
+            "n_rods": 17,
+            "default_diameter_mm": 12.0396,
+            "positions": [list(p) for p in BEAVRS_17X17_GUIDE_TUBES],
         },
         {
             "id": "center",
-            "name": "Tubo guia central (1 ou 4 centrais)",
+            "name": "Central guide tube (1 or 4 center positions)",
             "n_rods": None,
             "default_diameter_mm": None,
             "positions": [],
         },
         {
             "id": "custom",
-            "name": "Personalizado (editar posições no mapa)",
+            "name": "Custom (edit positions on the map)",
             "n_rods": None,
             "default_diameter_mm": None,
             "positions": [],
@@ -476,7 +502,7 @@ def get_guide_tube_arrangements_catalog() -> list[dict[str, Any]]:
 
 
 def _has_advanced_grid_overrides(req: SimulationRequest) -> bool:
-    """Indica se o usuário definiu overrides geométricos/mistura avançados de grade na GUI."""
+    """Returns whether the user defined advanced grid geometry/mixing overrides in the GUI."""
     return bool(
         req.grid_template
         or req.grid_strap_thickness_mm is not None
@@ -505,7 +531,7 @@ def _apply_advanced_grid_overrides(
     grids: tuple[SpacerGridSpec, ...],
     req: SimulationRequest,
 ) -> tuple[SpacerGridSpec, ...]:
-    """Aplica template e overrides avançados da GUI sobre uma tupla de ``SpacerGridSpec``."""
+    """Applies the GUI template and advanced overrides onto a tuple of ``SpacerGridSpec``."""
     if not grids:
         return ()
     db_path = req.grids_db_path.strip() or None
@@ -571,25 +597,9 @@ def _resolve_gui_spacer_grids(
     req: SimulationRequest,
     height_m: float,
 ) -> tuple[tuple[SpacerGridSpec, ...], bool]:
-    """Resolve grades espaçadoras da GUI e retorna ``(grids, use_legacy_mid_k)``."""
+    """Resolves GUI spacer grids from YAML presets or count-first uniform config."""
     grid_preset_key = req.spacer_grid_preset.strip().lower()
     db_path = req.grids_db_path.strip() or None
-    has_adv = _has_advanced_grid_overrides(req)
-
-    if grid_preset_key == "legacy_mid":
-        if req.grid_loss_model.strip().lower() == "chun_oh_in" or has_adv:
-            base_tpl = req.grid_template or "uniform_mv_default"
-            mid_grid = SpacerGridSpec.from_template(
-                base_tpl,
-                0.5 * height_m,
-                grids_db_path=db_path,
-                loss_model=req.grid_loss_model,
-                k_loss=req.k_grid_mid,
-                vane_pattern=req.vane_pattern,
-            )
-            return _apply_advanced_grid_overrides((mid_grid,), req), False
-        return (), True
-
     grids = get_standard_spacer_grid_bank(
         grid_preset_key,
         height=height_m,
@@ -601,7 +611,7 @@ def _resolve_gui_spacer_grids(
 
 
 def _grid_spec_to_yaml_item(g: SpacerGridSpec) -> dict[str, Any]:
-    """Serializa uma ``SpacerGridSpec`` em dicionário validável de `spacer_grids.items[]`."""
+    """Serializes a ``SpacerGridSpec`` into a validated `spacer_grids.items[]` dict."""
     item: dict[str, Any] = {
         "z_center": round(g.z_center, 5),
         "strap_height": f"{g.strap_height * 1e3:.3f} mm",
@@ -646,7 +656,7 @@ def _resolve_material_labels(
     clad_material: str,
     materials_db_path: str | None = None,
 ) -> tuple[str, str]:
-    """Retorna rótulos legíveis ``(fuel_label, clad_label)`` a partir de ``MaterialDatabase``."""
+    """Returns human-readable ``(fuel_label, clad_label)`` labels from ``MaterialDatabase``."""
     try:
         mdb = MaterialDatabase.load(materials_db_path or None)
         f_lbl = mdb.get(fuel_material).display_name
@@ -656,26 +666,86 @@ def _resolve_material_labels(
         return fuel_material, clad_material
 
 
-def get_spacer_grid_presets_catalog() -> list[dict[str, str]]:
-    """Retorna o catálogo de bancos de grades espaçadoras disponíveis na GUI."""
+def get_spacer_grid_presets_catalog(
+    *,
+    user_presets_dir: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """Dynamically load spacer-grid distribution presets from built-in and user YAML folders."""
+    gdb = SpacerGridDatabase.default(user_presets_dir=user_presets_dir)
+    out: list[dict[str, Any]] = []
+    for rec in gdb.list_bank_records():
+        d = rec.to_preset_dict()
+        # Expand template defaults on each item so the frontend can inspect/edit every field immediately
+        expanded_items: list[dict[str, Any]] = []
+        for it in d.get("items", []):
+            merged: dict[str, Any] = {}
+            tpl = it.get("template")
+            if tpl and tpl in gdb.list_templates():
+                merged.update(dict(gdb.get_template(tpl).fields))
+            merged.update(it)
+            if "strap_height" in merged and "strap_height_mm" not in merged:
+                merged["strap_height_mm"] = round(float(merged["strap_height"]) * 1.0e3, 3)
+            if "strap_thickness" in merged and merged["strap_thickness"] is not None and "strap_thickness_mm" not in merged:
+                merged["strap_thickness_mm"] = round(float(merged["strap_thickness"]) * 1.0e3, 4)
+            expanded_items.append(merged)
+        d["items"] = expanded_items
+        if d.get("uniform_grid"):
+            ug = dict(d["uniform_grid"])
+            if "strap_height" in ug and "strap_height_mm" not in ug:
+                ug["strap_height_mm"] = round(float(ug["strap_height"]) * 1.0e3, 3)
+            if "strap_thickness" in ug and ug["strap_thickness"] is not None and "strap_thickness_mm" not in ug:
+                ug["strap_thickness_mm"] = round(float(ug["strap_thickness"]) * 1.0e3, 4)
+            d["uniform_grid"] = ug
+        out.append(d)
+    return out
+
+
+def get_universal_variable_paths_catalog() -> list[dict[str, Any]]:
+    """Categorized YAML target paths across all PySubchannel levels for Dakota Studio."""
     return [
-        {"id": "legacy_mid", "name": "Grade central única (K_mid)"},
-        {"id": "none", "name": "Sem grades espaçadoras"},
-        {"id": "uniform_mv", "name": "5 Grades Misturadoras Uniformes (MV)"},
-        {"id": "santos_2012_cdtn_5x5", "name": "Santos (2012) CDTN 5×5 (3 grades protótipo ASC — Anexo A)"},
-        {"id": "westinghouse_17x17", "name": "Westinghouse 17×17 (8 estruturais + 3 IFMs)"},
-        {"id": "westinghouse_17x17_no_ifm", "name": "Westinghouse 17×17 (8 estruturais, sem IFM)"},
-        {"id": "kwu_16x16", "name": "KWU / Angra 2 16×16 (9 grades)"},
-        {"id": "psbt_b5", "name": "OECD/NEA PSBT B5 (17 grades reais)"},
+        # Operating
+        {"name": "mass_flux", "category": "Operating", "label": "Mass Flux G [kg/(m²·s)]", "target": "operating.mass_flux", "type": "continuous", "lower": 2400.0, "upper": 4000.0, "unit": ""},
+        {"name": "total_mass_flow", "category": "Operating", "label": "Total Mass Flow [kg/s]", "target": "operating.total_mass_flow", "type": "continuous", "lower": 200.0, "upper": 400.0, "unit": ""},
+        {"name": "q_rod_avg", "category": "Operating", "label": "Linear Power q' [kW/m]", "target": "operating.q_rod_avg", "type": "continuous", "lower": 16.0, "upper": 30.0, "unit": "kW/m"},
+        {"name": "total_power", "category": "Operating", "label": "Total Power [MW]", "target": "operating.total_power", "type": "continuous", "lower": 100.0, "upper": 500.0, "unit": "MW"},
+        {"name": "pressure_out", "category": "Operating", "label": "Outlet Pressure [MPa]", "target": "operating.pressure_out", "type": "continuous", "lower": 14.0, "upper": 16.5, "unit": "MPa"},
+        {"name": "t_inlet", "category": "Operating", "label": "Inlet Temperature [C]", "target": "operating.t_inlet", "type": "continuous", "lower": 280.0, "upper": 305.0, "unit": "C"},
+        {"name": "hot_rod_factor", "category": "Operating", "label": "Hot Rod Factor [-]", "target": "operating.hot_rod_factor", "type": "continuous", "lower": 1.0, "upper": 1.6, "unit": ""},
+        {"name": "radial_peaking_factor", "category": "Operating", "label": "Radial Peaking Factor [-]", "target": "operating.radial_peaking_factor", "type": "continuous", "lower": 1.05, "upper": 1.55, "unit": ""},
+        # Geometry
+        {"name": "pitch", "category": "Geometry", "label": "Rod Pitch [mm]", "target": "geometry.pitch", "type": "continuous", "lower": 11.8, "upper": 14.0, "unit": "mm"},
+        {"name": "rod_diameter", "category": "Geometry", "label": "Rod Diameter [mm]", "target": "geometry.rod_diameter", "type": "continuous", "lower": 8.8, "upper": 10.4, "unit": "mm"},
+        {"name": "height", "category": "Geometry", "label": "Active Height [m]", "target": "geometry.height", "type": "continuous", "lower": 2.5, "upper": 4.2, "unit": "m"},
+        {"name": "lower_nozzle_k", "category": "Geometry", "label": "Core Lower Nozzle K [-]", "target": "geometry.nozzles.lower.k_loss", "type": "continuous", "lower": 1.0, "upper": 4.0, "unit": ""},
+        {"name": "upper_nozzle_k", "category": "Geometry", "label": "Core Upper Nozzle K [-]", "target": "geometry.nozzles.upper.k_loss", "type": "continuous", "lower": 0.5, "upper": 3.0, "unit": ""},
+        # Spacer Grids
+        {"name": "vane_angle_deg", "category": "Spacer Grids", "label": "MV Vane Angle [deg]", "target": "spacer_grids.items.*.vane_angle_deg", "type": "continuous", "lower": 12.0, "upper": 38.0, "unit": ""},
+        {"name": "blockage_ratio", "category": "Spacer Grids", "label": "Grid Blockage Ratio ε [-]", "target": "spacer_grids.items.*.blockage_ratio", "type": "continuous", "lower": 0.14, "upper": 0.34, "unit": ""},
+        {"name": "k_loss_grid", "category": "Spacer Grids", "label": "Grid Loss Coeff K [-]", "target": "spacer_grids.items.*.k_loss", "type": "continuous", "lower": 0.4, "upper": 1.6, "unit": ""},
+        {"name": "spacer_grid_preset", "category": "Spacer Grids", "label": "Spacer Grid Bank (DB)", "target": "", "type": "dict", "db_source": "spacer_grids.banks"},
+        {"name": "spacer_grid_template", "category": "Spacer Grids", "label": "Spacer Grid Template (DB)", "target": "", "type": "dict", "db_source": "spacer_grids.templates"},
+        # Fuel & Materials
+        {"name": "h_gap", "category": "Fuel & Materials", "label": "Gap Conductance h_gap [W/(m²·K)]", "target": "fuel.h_gap", "type": "continuous", "lower": 5000.0, "upper": 20000.0, "unit": ""},
+        {"name": "clad_material", "category": "Fuel & Materials", "label": "Cladding Material (DB)", "target": "", "type": "dict", "db_source": "materials.clad"},
+        {"name": "fuel_material", "category": "Fuel & Materials", "label": "Fuel Material (DB)", "target": "", "type": "dict", "db_source": "materials.fuel"},
+        {"name": "rod_preset", "category": "Fuel & Materials", "label": "Fuel Rod Preset (DB)", "target": "", "type": "dict", "db_source": "materials.rod_presets"},
+        # Solver
+        {"name": "beta_mixing", "category": "Solver", "label": "Turbulent Mixing β_T [-]", "target": "solver.beta_mixing", "type": "continuous", "lower": 0.002, "upper": 0.04, "unit": ""},
+        {"name": "beus_theta_m", "category": "Solver", "label": "Beus Peak Multiplier Θ_M [-]", "target": "solver.beus_theta_m", "type": "continuous", "lower": 2.0, "upper": 8.0, "unit": ""},
+        # Transient
+        {"name": "kinetics_preset", "category": "Transient", "label": "Point Kinetics Preset (DB)", "target": "", "type": "dict", "db_source": "kinetics"},
+        # Neutronics / OpenMC
+        {"name": "fuel_enrichment", "category": "Neutronics", "label": "UO2 Enrichment [wt%]", "target": "neutronics.materials.fuel.enrichment_wt_pct", "type": "continuous", "lower": 2.0, "upper": 5.0, "unit": ""},
+        {"name": "boron_ppm", "category": "Neutronics", "label": "Soluble Boron [ppm]", "target": "neutronics.materials.coolant.boron_ppm", "type": "continuous", "lower": 0.0, "upper": 1800.0, "unit": ""},
     ]
 
 
 def get_optimization_variables_catalog() -> list[dict[str, Any]]:
-    """Retorna o catálogo de variáveis parametrizáveis exibido na aba Otimização & Dakota."""
+    """Returns the catalog of parameterizable variables shown in the Optimization & Dakota tab."""
     return [
         {
             "name": "mass_flux",
-            "label": "Fluxo Mássico G [kg/(m²·s)]",
+            "label": "Mass Flux G [kg/(m²·s)]",
             "target": "operating.mass_flux",
             "default_lower": 2600.0,
             "default_upper": 4000.0,
@@ -683,7 +753,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "q_rod_kw_m",
-            "label": "Potência Linear q' [kW/m]",
+            "label": "Linear Power q' [kW/m]",
             "target": "operating.q_rod_avg",
             "default_lower": 16.0,
             "default_upper": 30.0,
@@ -691,7 +761,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "pressure_mpa",
-            "label": "Pressão de Saída [MPa]",
+            "label": "Outlet Pressure [MPa]",
             "target": "operating.pressure_out",
             "default_lower": 14.0,
             "default_upper": 16.5,
@@ -699,7 +769,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "t_inlet_k",
-            "label": "Temperatura de Entrada [K]",
+            "label": "Inlet Temperature [K]",
             "target": "operating.t_inlet_k",
             "default_lower": 555.0,
             "default_upper": 580.0,
@@ -707,7 +777,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "beta_mixing",
-            "label": "Mistura Turbulenta β_T [-]",
+            "label": "Turbulent Mixing β_T [-]",
             "target": "solver.beta_mixing",
             "default_lower": 0.002,
             "default_upper": 0.040,
@@ -715,7 +785,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "radial_peaking_factor",
-            "label": "Pico Radial Cossenoidal [-]",
+            "label": "Cosine Radial Peaking [-]",
             "target": "operating.radial_peaking_factor",
             "default_lower": 1.05,
             "default_upper": 1.55,
@@ -723,7 +793,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "pitch_mm",
-            "label": "Pitch das Varetas [mm]",
+            "label": "Rod Pitch [mm]",
             "target": "assembly.pitch",
             "default_lower": 11.8,
             "default_upper": 14.0,
@@ -731,7 +801,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "rod_diameter_mm",
-            "label": "Diâmetro da Vareta [mm]",
+            "label": "Rod Diameter [mm]",
             "target": "assembly.rod_diameter",
             "default_lower": 8.8,
             "default_upper": 10.4,
@@ -739,7 +809,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "h_gap",
-            "label": "Condutância do Gap h_gap [W/(m²·K)]",
+            "label": "Gap Conductance h_gap [W/(m²·K)]",
             "target": "fuel.h_gap",
             "default_lower": 5000.0,
             "default_upper": 20000.0,
@@ -747,7 +817,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "vane_angle_deg",
-            "label": "Ângulo das Aletas MV [°]",
+            "label": "MV Vane Angle [°]",
             "target": "spacer_grids.mv.vane_angle_deg",
             "default_lower": 12.0,
             "default_upper": 40.0,
@@ -755,7 +825,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "blockage_ratio",
-            "label": "Razão de Bloqueio das Grades ε [-]",
+            "label": "Grid Blockage Ratio ε [-]",
             "target": "spacer_grids.mv.blockage_ratio",
             "default_lower": 0.14,
             "default_upper": 0.34,
@@ -763,7 +833,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
         },
         {
             "name": "k_loss_mv",
-            "label": "Perda K das Grades MV [-]",
+            "label": "MV Grid Loss Coefficient K [-]",
             "target": "spacer_grids.mv.k_loss",
             "default_lower": 0.40,
             "default_upper": 1.60,
@@ -773,7 +843,7 @@ def get_optimization_variables_catalog() -> list[dict[str, Any]]:
 
 
 def _resolve_guide_tube_positions(req: SimulationRequest) -> list[tuple[int, int]]:
-    """Resolve as coordenadas (ry, rx) dos tubos guias conforme arranjo e posições."""
+    """Resolves guide-tube (ry, rx) coordinates from the arrangement and custom positions."""
     arr = req.guide_tube_arrangement.strip().lower()
     if arr == "custom":
         return [(int(p[0]), int(p[1])) for p in req.guide_tube_positions]
@@ -781,7 +851,7 @@ def _resolve_guide_tube_positions(req: SimulationRequest) -> list[tuple[int, int
 
 
 def _request_from_simulation_input(sim: SimulationInput, *, preset_label: str) -> SimulationRequest:
-    """Gera um ``SimulationRequest`` resumido a partir de um ``SimulationInput`` para metadados da GUI."""
+    """Builds a summarized ``SimulationRequest`` from a ``SimulationInput`` for GUI metadata."""
     op = sim.operating
     s = sim.solver
     fu = sim.fuel
@@ -849,6 +919,9 @@ def _request_from_simulation_input(sim: SimulationInput, *, preset_label: str) -
         radial_profile=op.radial_profile,
         radial_peaking_factor=op.radial_peaking_factor,
         axial_profile=op.axial_profile,
+        axial_sine_shift=float(op.axial_sine_shift),
+        axial_poly_coeffs=[float(c) for c in op.axial_poly_coeffs] if op.axial_poly_coeffs else None,
+        axial_poly_coord=op.axial_poly_coord,
         total_power_kw=(op.total_power * 1e-3) if op.total_power is not None else None,
         fluid_source=sim.fluid.source,
         two_phase=s.two_phase,
@@ -939,14 +1012,6 @@ class _StudyJob:
     result: StudyResult | None = None
 
 
-def _atomic_write_text(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
-    return path
-
-
 _INTERNAL_RES_FILES = frozenset(
     {
         "manifest.json",
@@ -959,14 +1024,7 @@ _INTERNAL_RES_FILES = frozenset(
 )
 
 
-def _sanitize_json_obj(val: Any) -> Any:
-    if isinstance(val, float):
-        return val if math.isfinite(val) else None
-    if isinstance(val, dict):
-        return {k: _sanitize_json_obj(v) for k, v in val.items()}
-    if isinstance(val, (list, tuple)):
-        return [_sanitize_json_obj(v) for v in val]
-    return val
+_sanitize_json_obj = _sanitize_json
 
 
 def _classify_artifact_file(p: Path) -> tuple[str, str]:
@@ -1115,7 +1173,17 @@ def _load_coupling_metadata(res_dir: Path) -> dict[str, Any] | None:
                         rows.append(parsed_row)
                 if rows:
                     last = rows[-1]
-                    return {
+                    bu_rows: list[dict[str, Any]] = []
+                    for bu_cand in (target / "burnup_history.csv", target.parent / "burnup_history.csv"):
+                        if bu_cand.is_file():
+                            try:
+                                with bu_cand.open("r", encoding="utf-8", newline="") as bfh:
+                                    for brow in csv.DictReader(bfh):
+                                        bu_rows.append(dict(brow))
+                            except OSError:
+                                pass
+                            break
+                    out_meta: dict[str, Any] = {
                         "source": cand.name,
                         "iterations": len(rows),
                         "k_eff": last.get("k_eff"),
@@ -1123,6 +1191,9 @@ def _load_coupling_metadata(res_dir: Path) -> dict[str, Any] | None:
                         "converged": bool(last.get("converged", False)),
                         "history": rows,
                     }
+                    if bu_rows:
+                        out_meta["burnup_history"] = bu_rows
+                    return out_meta
             except OSError:
                 continue
     return None
@@ -1149,7 +1220,7 @@ def _resolve_target_result_dir(raw_dir: str | Path) -> Path:
     if target.is_file():
         target = target.parent
     if not target.is_dir():
-        raise FileNotFoundError(f"Pasta de resultado não encontrada: '{target}'.")
+        raise FileNotFoundError(f"Result directory not found: '{target}'.")
     if (target / "manifest.json").is_file():
         return target
     nested = list_result_dirs(target, max_depth=1)
@@ -1158,10 +1229,10 @@ def _resolve_target_result_dir(raw_dir: str | Path) -> Path:
     if len(nested) > 1:
         names = ", ".join(str(r.get("dir_name", "")) for r in nested[:8])
         raise FileNotFoundError(
-            f"Foram encontradas múltiplas pastas *_RES em '{target}': {names}. Selecione uma delas diretamente."
+            f"Multiple *_RES folders were found in '{target}': {names}. Select one of them directly."
         )
     raise FileNotFoundError(
-        f"Pasta de resultado válida (com manifest.json) não encontrada em '{target}'."
+        f"No valid result directory (with manifest.json) found in '{target}'."
     )
 
 
@@ -1189,7 +1260,7 @@ def build_gui_result_from_built_session(
     converged_override: bool | None = None,
     coupling_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Serializa uma `BuiltSimulation` já resolvida em `gui_result.json` sem rodar o solver."""
+    """Serializes an already-solved `BuiltSimulation` into `gui_result.json` without running the solver."""
     svc = SimulationService(persist_state=False)
     eff_metrics = _normalize_metrics_dict(
         metrics if metrics is not None else built.session.last_metrics,
@@ -1210,7 +1281,7 @@ def build_gui_result_from_built_session(
 
 
 class SimulationService:
-    """Orquestra casos YAML em arquivo, resultados `<workdir>/<NOME>_RES/`, IC e acoplamentos."""
+    """Orchestrates YAML case files, `<workdir>/<NAME>_RES/` results, ICs, and couplings."""
 
     def __init__(
         self,
@@ -1219,17 +1290,29 @@ class SimulationService:
         output_dir: str | Path | None = None,
         state_file: Path | None = None,
         persist_state: bool | None = None,
+        user_presets_dir: str | Path | None = None,
     ) -> None:
         self._backend = NumbaCPUBackend()
         self._fluid_cache: dict[str, FluidTable2D] = {}
         self._lock = threading.Lock()
+        self._user_presets_dir: Path | None = (
+            Path(user_presets_dir).expanduser().resolve()
+            if user_presets_dir is not None
+            else None
+        )
         eff_wd = workdir if workdir is not None else output_dir
-        # Quando testes passam workdir/output_dir explícito sem state_file, não polui ~/.pysubchannel
+        # When tests pass an explicit workdir/output_dir without state_file, avoid polluting ~/.pysubchannel
         eff_persist = (state_file is not None) or (eff_wd is None) if persist_state is None else persist_state
         self.workspace = WorkspaceManager(
             initial_workdir=eff_wd,
             state_file=state_file,
             persist_state=eff_persist,
+        )
+        self.feature_flags: FeatureFlags = get_feature_flags()
+        self.presets = PresetManager(self.workspace.workdir)
+        self.gui_logger = GUILogger(
+            self.workspace.workdir / "logs" / "pysubchannel_gui.log",
+            workdir=self.workspace.workdir,
         )
         self._last_artifacts: _LastSimulationArtifacts | None = None
         self._loaded_transient_frames: list[dict[str, Any]] = []
@@ -1281,12 +1364,16 @@ class SimulationService:
             return self.workspace.active_result_dir() / "vtk"
         return self.workspace.workdir / "_vtk"
 
-    def _dakota_output_dir(self) -> Path:
+    def _dakota_output_dir(self, study_name: str | None = None) -> Path:
         if self._last_result_dir is not None:
-            return self._last_result_dir / "dakota"
-        if self.workspace.active_file is not None:
-            return self.workspace.active_result_dir() / "dakota"
-        return self.workspace.workdir / "_dakota"
+            base = self._last_result_dir / "dakota"
+        elif self.workspace.active_file is not None:
+            base = self.workspace.active_result_dir() / "dakota"
+        else:
+            base = self.workspace.workdir / "_dakota"
+        if study_name:
+            return base / sanitize_case_stem(study_name)
+        return base
 
     def _coupling_output_dir(self) -> Path:
         if self._last_result_dir is not None:
@@ -1315,17 +1402,79 @@ class SimulationService:
             self._fluid_cache[requested] = table
         return table, requested
 
-    # ==================== BOOTSTRAP, WORKSPACE & ARQUIVOS (v0.5.3) ====================
+    def get_models_catalog(self, category: str | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Return live pluggable closure metadata catalog from ``ModelRegistry``."""
+        from pysubchannel.closures import ModelRegistry
+
+        return ModelRegistry.to_catalog_dict(category)
+
+    # ==================== BOOTSTRAP, WORKSPACE & FILES (v0.5.3) ====================
 
     def get_bootstrap_payload(self) -> dict[str, Any]:
+        self.feature_flags = get_feature_flags()
+        coolant_list = [
+            {
+                "id": "light_water",
+                "label": "Light Water (H₂O — IAPWS / PWR)",
+                "experimental": False,
+                "single_phase_only": False,
+            },
+            {
+                "id": "heavy_water",
+                "label": "Heavy Water (D₂O — CoolProp)",
+                "experimental": False,
+                "single_phase_only": False,
+            },
+            {
+                "id": "custom_npz",
+                "label": "Custom Table (.npz)",
+                "experimental": False,
+                "single_phase_only": False,
+            },
+        ]
+        if self.feature_flags.enable_experimental_coolants:
+            for cid in sorted(EXPERIMENTAL_COOLANTS):
+                coolant_list.append(
+                    {
+                        "id": cid,
+                        "label": f"{cid.upper()} (1-Phase CoolProp)",
+                        "experimental": True,
+                        "single_phase_only": True,
+                    }
+                )
         return {
             "version": __version__,
+            "models": self.get_models_catalog(),
+            "feature_flags": self.feature_flags.to_dict(),
+            "available_coolants": coolant_list,
+            "standard_coolants": sorted(STANDARD_COOLANTS),
+            "gui_log_path": str(self.gui_logger.log_path),
+            "presets": {
+                "assemblies": self.presets.list_presets("assemblies"),
+                "full_cores": self.presets.list_presets("full_cores"),
+                "couplings": self.presets.list_presets("couplings"),
+            },
+            "presets_dirs": {
+                "user": str(self.presets.user_root),
+                "builtin": str(self.presets.builtin_root),
+            },
             "coolprop_available": is_coolprop_available(),
             "pyamg_available": is_pyamg_available(),
             "dakota_available": is_dakota_available(),
+            "dakota_wsl_available": is_dakota_wsl_available(),
+            "dakota_algorithms": get_algorithms_catalog(),
+            "dakota_metrics_catalog": get_metrics_catalog(),
+            "dakota_linked_presets": get_linked_presets_catalog(),
+            "dakota_variable_paths": get_universal_variable_paths_catalog(),
             "databases": get_databases_catalog(),
             "guide_tube_arrangements": get_guide_tube_arrangements_catalog(),
-            "spacer_grid_presets": get_spacer_grid_presets_catalog(),
+            "spacer_grid_presets": get_spacer_grid_presets_catalog(
+                user_presets_dir=self._user_presets_dir
+            ),
+            "grid_presets_dirs": {
+                "builtin": str(get_builtin_grid_presets_dir()),
+                "user": str(get_user_grid_presets_dir(self._user_presets_dir)),
+            },
             "optimization_variables": get_optimization_variables_catalog(),
             "examples_by_theme": list_examples_by_theme(),
             "workspace": self.workspace.get_state_dict(),
@@ -1334,11 +1483,361 @@ class SimulationService:
             "default_heterogeneous_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
         }
 
+    def list_grid_presets(self) -> dict[str, Any]:
+        """List all built-in and user YAML spacer-grid distribution presets."""
+        return {
+            "ok": True,
+            "builtin_dir": str(get_builtin_grid_presets_dir()),
+            "user_dir": str(get_user_grid_presets_dir(self._user_presets_dir)),
+            "presets": get_spacer_grid_presets_catalog(user_presets_dir=self._user_presets_dir),
+        }
+
+    def save_user_grid_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Save a custom spacer-grid distribution as a YAML file in the user presets directory."""
+        preset_id = str(payload.get("id") or payload.get("name") or "").strip()
+        if not preset_id:
+            raise ValueError("Provide a non-empty preset name / ID.")
+
+        # Normalize GUI mm units into strict SI before writing YAML
+        norm_payload = dict(payload)
+        raw_uni = payload.get("uniform_grid")
+        if isinstance(raw_uni, Mapping):
+            uni_si: dict[str, Any] = {}
+            for k, v in raw_uni.items():
+                if v is None or v == "":
+                    continue
+                if k == "strap_height_mm":
+                    uni_si["strap_height"] = round(float(v) * 1.0e-3, 6)
+                elif k == "strap_thickness_mm":
+                    uni_si["strap_thickness"] = round(float(v) * 1.0e-3, 7)
+                else:
+                    uni_si[k] = v
+            norm_payload["uniform_grid"] = uni_si
+
+        raw_items = payload.get("items")
+        if isinstance(raw_items, list):
+            si_items: list[dict[str, Any]] = []
+            for it in raw_items:
+                if not isinstance(it, Mapping):
+                    continue
+                si_it: dict[str, Any] = {}
+                for k, v in it.items():
+                    if v is None or v == "":
+                        continue
+                    if k == "strap_height_mm":
+                        si_it["strap_height"] = round(float(v) * 1.0e-3, 6)
+                    elif k == "strap_thickness_mm":
+                        si_it["strap_thickness"] = round(float(v) * 1.0e-3, 7)
+                    else:
+                        si_it[k] = v
+                si_items.append(si_it)
+            norm_payload["items"] = si_items
+
+        saved = SpacerGridDatabase.save_user_preset(
+            preset_id,
+            norm_payload,
+            user_presets_dir=self._user_presets_dir,
+            overwrite=bool(payload.get("overwrite", True)),
+        )
+        return {
+            "ok": True,
+            "preset": saved.to_preset_dict(),
+            "builtin_dir": str(get_builtin_grid_presets_dir()),
+            "user_dir": str(get_user_grid_presets_dir(self._user_presets_dir)),
+            "presets": get_spacer_grid_presets_catalog(user_presets_dir=self._user_presets_dir),
+        }
+
+    def delete_user_grid_preset(self, preset_id: str) -> dict[str, Any]:
+        """Delete a user-saved YAML spacer-grid preset (built-in presets are protected)."""
+        deleted = SpacerGridDatabase.delete_user_preset(
+            preset_id,
+            user_presets_dir=self._user_presets_dir,
+        )
+        if not deleted:
+            raise FileNotFoundError(f"User spacer-grid preset '{preset_id}' was not found.")
+        return {
+            "ok": True,
+            "deleted": preset_id,
+            "presets": get_spacer_grid_presets_catalog(user_presets_dir=self._user_presets_dir),
+        }
+
     def set_workdir(self, path: str | Path) -> dict[str, Any]:
         self.workspace.set_workdir(path)
+        self.presets = PresetManager(self.workspace.workdir)
+        try:
+            self.gui_logger.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self.gui_logger = GUILogger(
+            self.workspace.workdir / "logs" / "pysubchannel_gui.log",
+            workdir=self.workspace.workdir,
+        )
         return {
             "workspace": self.workspace.get_state_dict(),
             "results_in_workdir": self.workspace.list_results(),
+            "presets": {
+                "assemblies": self.presets.list_presets("assemblies"),
+                "full_cores": self.presets.list_presets("full_cores"),
+                "couplings": self.presets.list_presets("couplings"),
+            },
+            "gui_log_path": str(self.gui_logger.log_path),
+        }
+
+    # ==================== WORKFLOW PRESETS, VALIDATION & GUI LOGGING ====================
+
+    def list_workflow_presets(self, category: str | None = None) -> dict[str, Any]:
+        if category:
+            return {
+                "ok": True,
+                "category": category,
+                "presets": self.presets.list_presets(category),
+                "user_dir": str(self.presets.category_dir(category, builtin=False)),
+            }
+        return {
+            "ok": True,
+            "presets": {
+                "assemblies": self.presets.list_presets("assemblies"),
+                "full_cores": self.presets.list_presets("full_cores"),
+                "couplings": self.presets.list_presets("couplings"),
+            },
+            "user_dir": str(self.presets.user_root),
+        }
+
+    def load_workflow_preset(self, category: str, name: str) -> dict[str, Any]:
+        data, path = self.presets.load_preset(category, name, base_dir=self.workspace.workdir)
+        self.gui_logger.log_preset_event("load", category, name, path=path)
+        sim_yaml = ""
+        parsed: dict[str, Any] | None = None
+        preset_stem = str(data.get("name") or path.stem)
+        full_input_name = f"{sanitize_case_stem(preset_stem)}_full_input.yaml"
+        if category in ("assembly", "assemblies"):
+            from pysubchannel.config.resolver import resolve_input_mapping
+
+            res_m = resolve_input_mapping(
+                {"assembly_preset": str(path)},
+                workdir=self.workspace.workdir,
+                base_dir=self.workspace.workdir,
+                feature_flags=self.feature_flags,
+                preset_manager=self.presets,
+            )
+            raw_yaml = yaml.safe_dump(res_m.merged_dict, sort_keys=False, allow_unicode=True)
+            sim_obj = SimulationInput.from_yaml(
+                raw_yaml, source_name=full_input_name, base_dir=self.workspace.workdir
+            )
+            full_doc = {
+                "metadata": {
+                    "presets_merged": list(res_m.presets_merged),
+                    "source_preset": str(path),
+                    "expanded_from_preset": True,
+                },
+                **sim_obj.to_dict(),
+            }
+            sim_yaml = yaml.safe_dump(
+                full_doc, sort_keys=False, allow_unicode=True, default_flow_style=False
+            )
+            parsed = parse_yaml_for_gui(sim_yaml, base_dir=self.workspace.workdir)
+        elif category in ("full_core", "full_cores", "core"):
+            from pysubchannel.config.resolver import resolve_input_mapping
+
+            res_m = resolve_input_mapping(
+                {"full_core_preset": str(path)},
+                workdir=self.workspace.workdir,
+                base_dir=self.workspace.workdir,
+                feature_flags=self.feature_flags,
+                preset_manager=self.presets,
+            )
+            raw_yaml = yaml.safe_dump(res_m.merged_dict, sort_keys=False, allow_unicode=True)
+            sim_obj = SimulationInput.from_yaml(
+                raw_yaml, source_name=full_input_name, base_dir=self.workspace.workdir
+            )
+            full_doc = {
+                "metadata": {
+                    "presets_merged": list(res_m.presets_merged),
+                    "source_preset": str(path),
+                    "coolant_override_applied": bool(res_m.coolant_override_applied),
+                    "expanded_from_preset": True,
+                },
+                **sim_obj.to_dict(),
+            }
+            sim_yaml = yaml.safe_dump(
+                full_doc, sort_keys=False, allow_unicode=True, default_flow_style=False
+            )
+            parsed = parse_yaml_for_gui(sim_yaml, base_dir=self.workspace.workdir)
+        elif category in ("coupling", "couplings"):
+            from pysubchannel.config.resolver import _coupling_preset_to_sim_sections
+            from pysubchannel.config.schema import CouplingPresetConfig
+
+            cp = CouplingPresetConfig.model_validate(data)
+            sim_yaml = yaml.safe_dump(
+                _coupling_preset_to_sim_sections(cp), sort_keys=False, allow_unicode=True
+            )
+        return {
+            "ok": True,
+            "category": category,
+            "name": preset_stem,
+            "full_input_name": full_input_name,
+            "path": str(path),
+            "preset": data,
+            "yaml": sim_yaml,
+            "sim_yaml": sim_yaml,
+            "parsed": parsed,
+        }
+
+    def save_workflow_preset(
+        self,
+        category: str,
+        name: str,
+        data: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        dst = self.presets.save_preset(category, name, data, overwrite=True)
+        self.gui_logger.log_preset_event("save", category, name, path=dst)
+        return {
+            "ok": True,
+            "category": category,
+            "name": name,
+            "path": str(dst),
+            "presets": self.presets.list_presets(category),
+        }
+
+    def delete_workflow_preset(self, category: str, name: str) -> dict[str, Any]:
+        deleted = self.presets.delete_preset(category, name)
+        if not deleted:
+            raise FileNotFoundError(f"User preset '{name}' not found in '{category}' (built-in presets are protected).")
+        self.gui_logger.log_preset_event("delete", category, name)
+        return {
+            "ok": True,
+            "category": category,
+            "deleted": name,
+            "presets": self.presets.list_presets(category),
+        }
+
+    def validate_core_assemblies(self, assemblies_spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Strictly validate multi-assembly total axial length and outer lateral box compatibility."""
+        resolved: dict[str, AssemblyPresetConfig] = {}
+        for slot_key, ref in assemblies_spec.items():
+            if isinstance(ref, Mapping):
+                resolved[str(slot_key)] = AssemblyPresetConfig.model_validate(dict(ref))
+            else:
+                assy_cfg, _ = self.presets.load_assembly_preset(str(ref), base_dir=self.workspace.workdir)
+                resolved[str(slot_key)] = assy_cfg
+        try:
+            report = validate_multi_assembly_compatibility(resolved, tol_m=1.0e-6)
+        except Exception as exc:  # noqa: BLE001
+            self.gui_logger.log_validation_error("full_reactor_multi_assembly", str(exc))
+            return {"ok": False, "compatible": False, "error": str(exc)}
+        return {"ok": True, **report}
+
+    def preview_core_flow_profile(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Compute and validate core inlet flow factors for preview in the Full Reactor tab."""
+        from pysubchannel.config.resolver import _extract_core_active_coords
+
+        mode = str(payload.get("mode") or "uniform").strip().lower()
+        core_geom = dict(payload.get("core_geometry") or {})
+        if not core_geom:
+            core_geom = {
+                "preset": str(payload.get("preset") or "beavrs_17x17"),
+                "symmetry": str(payload.get("symmetry") or "quarter"),
+            }
+            if payload.get("n_assemblies_side") is not None:
+                core_geom["n_assemblies_side"] = int(payload["n_assemblies_side"])
+            if payload.get("core_mask"):
+                core_geom["core_mask"] = payload["core_mask"]
+        active_coords, core_shape = _extract_core_active_coords(core_geom)
+        try:
+            if mode == "center_deviation":
+                dev_pct = float(payload.get("center_deviation_pct", 0.0))
+                shape = str(payload.get("center_deviation_shape") or "linear")
+                factors = generate_center_deviation_flow_factors(
+                    active_coords,
+                    core_shape=core_shape,
+                    deviation_pct=dev_pct,
+                    shape=shape,
+                )
+            elif mode == "imported":
+                raw_imp = payload.get("imported_text") or payload.get("imported_factors") or ""
+                factors = parse_imported_flow_profile(raw_imp, active_coords)
+            else:
+                factors = {c: 1.0 for c in active_coords}
+        except Exception as exc:  # noqa: BLE001
+            self.gui_logger.log_validation_error("core_inlet_flow", str(exc))
+            return {"ok": False, "error": str(exc)}
+
+        vals = list(factors.values())
+        mean_v = float(sum(vals) / max(len(vals), 1))
+        return {
+            "ok": True,
+            "mode": mode,
+            "n_assemblies": len(factors),
+            "min_factor": round(min(vals), 6),
+            "max_factor": round(max(vals), 6),
+            "mean_factor": round(mean_v, 12),
+            "conservation_err": abs(mean_v - 1.0),
+            "factors": {f"{ay},{ax}": round(v, 6) for (ay, ax), v in factors.items()},
+        }
+
+    def log_client_event(
+        self,
+        event_type: str,
+        message: str,
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.gui_logger.log_client_event(event_type, message, extra=extra)
+        return {"ok": True}
+
+    def shutdown_all(self) -> dict[str, Any]:
+        """Cancel all active simulations, coupling workflows, and Dakota studies for clean exit."""
+        cancelled_sims: list[str] = []
+        cancelled_studies: list[str] = []
+        with self._lock:
+            sim_jobs = list(self._sim_jobs.values())
+            study_jobs = list(self._study_jobs.values())
+            self._active_sim_id = None
+
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        for sjob in sim_jobs:
+            if sjob.status == "running" and not sjob.cancel_event.is_set():
+                sjob.cancel_event.set()
+                with sjob.cond:
+                    sjob.events.append(
+                        {
+                            "type": "log",
+                            "ts": ts,
+                            "level": "warn",
+                            "message": "Application Exit requested — cancelling active simulation cleanly.",
+                        }
+                    )
+                    sjob.cond.notify_all()
+                cancelled_sims.append(sjob.job_id)
+
+        for djob in study_jobs:
+            if djob.status == "running" and not djob.cancel_event.is_set():
+                djob.cancel_event.set()
+                with djob.cond:
+                    djob.events.append(
+                        {
+                            "type": "log",
+                            "ts": ts,
+                            "level": "warn",
+                            "message": "Application Exit requested — cancelling active Dakota study cleanly.",
+                        }
+                    )
+                    djob.cond.notify_all()
+                cancelled_studies.append(djob.job_id)
+
+        self.gui_logger.log_client_event(
+            "shutdown",
+            "Clean application shutdown requested from GUI",
+            extra={
+                "cancelled_simulations": cancelled_sims,
+                "cancelled_studies": cancelled_studies,
+            },
+        )
+        self.gui_logger.flush()
+        return {
+            "ok": True,
+            "shutting_down": True,
+            "cancelled_simulations": cancelled_sims,
+            "cancelled_studies": cancelled_studies,
         }
 
     def new_case(self, kind: str = "bundle") -> dict[str, Any]:
@@ -1376,7 +1875,7 @@ class SimulationService:
             ckpt_path = res_dir / "checkpoint.npz"
             if not snap_yaml.strip() or not ckpt_path.is_file():
                 raise ValueError(
-                    f"A pasta '{res_dir.name}' não possui gui_result.json nem checkpoint.npz/input_snapshot.yaml para reconstrução."
+                    f"Folder '{res_dir.name}' has neither gui_result.json nor checkpoint.npz/input_snapshot.yaml for reconstruction."
                 )
             sim = SimulationInput.from_yaml(
                 snap_yaml,
@@ -1420,7 +1919,7 @@ class SimulationService:
         ckpt_path = res_dir / "checkpoint.npz"
         if not snap_yaml.strip() or not ckpt_path.is_file():
             raise RuntimeError(
-                "Execute a simulação na sessão atual para exportar arquivos VTK (.vtu)."
+                "Run the simulation in the current session to export VTK (.vtu) files."
             )
         sim = SimulationInput.from_yaml(
             snap_yaml,
@@ -1445,14 +1944,14 @@ class SimulationService:
         )
         if art is None:
             raise RuntimeError(
-                "Não foi possível reconstruir artefatos VTK a partir da pasta de resultado."
+                "Unable to reconstruct VTK artifacts from the result directory."
             )
         return art
 
     def open_case(self, file_path: str | Path) -> dict[str, Any]:
         target = Path(file_path).expanduser().resolve()
         if not target.is_file():
-            raise FileNotFoundError(f"Arquivo de caso não encontrado: '{target}'.")
+            raise FileNotFoundError(f"Case file not found: '{target}'.")
         yaml_text = target.read_text(encoding="utf-8")
         is_ex = is_example_file(yaml_text, target)
         parsed = parse_yaml_for_gui(yaml_text, base_dir=target.parent, file_path=target)
@@ -1511,7 +2010,7 @@ class SimulationService:
         }
 
     def open_case_content(self, filename: str, yaml_text: str) -> dict[str, Any]:
-        """Importa conteúdo YAML vindo do navegador (`<input type="file">` / Drag-and-Drop)."""
+        """Imports YAML content uploaded from the browser (`<input type="file">` / drag-and-drop)."""
         clean_name = Path(filename or "caso_importado.yaml").name or "caso_importado.yaml"
         stem = sanitize_case_stem(clean_name)
         is_ex = is_example_file(yaml_text, None)
@@ -1578,14 +2077,14 @@ class SimulationService:
                 "ok": False,
                 "requires_save_as": True,
                 "is_example_protected": False,
-                "reason": "Caso ainda não foi salvo. Escolha um arquivo em 'Salvar Como'.",
+                "reason": "Case has not been saved yet. Choose a file via 'Save As'.",
             }
         if self.workspace.active_is_example or is_example_file(yaml_text, active):
             return {
                 "ok": False,
                 "requires_save_as": True,
                 "is_example_protected": True,
-                "reason": "Este arquivo está protegido como exemplo (is_example: true). Use 'Salvar Como' para criar sua cópia editável.",
+                "reason": "This file is protected as an example (is_example: true). Use 'Save As' to create an editable copy.",
             }
         _atomic_write_text(active, yaml_text)
         res_dir = resolve_result_dir(active, self.workspace.workdir)
@@ -1622,13 +2121,13 @@ class SimulationService:
             return {
                 "ok": False,
                 "is_example_protected": True,
-                "reason": "Não é permitido gravar ou sobrescrever arquivos dentro da pasta oficial `examples/`. Escolha outra pasta.",
+                "reason": "Writing or overwriting files inside the official `examples/` directory is not allowed. Choose another folder.",
             }
         if dst.is_file() and is_example_file(dst.read_text(encoding="utf-8"), dst):
             return {
                 "ok": False,
                 "is_example_protected": True,
-                "reason": f"O arquivo de destino '{dst.name}' está protegido como exemplo (is_example: true). Escolha outro nome.",
+                "reason": f"Destination file '{dst.name}' is protected as an example (is_example: true). Choose another name.",
             }
 
         out_yaml = strip_example_flag_from_yaml(yaml_text, keep_as_example=bool(keep_as_example))
@@ -1713,7 +2212,7 @@ class SimulationService:
             return {
                 "ok": False,
                 "status": "invalid_case",
-                "message": f"Não foi possível determinar a malha do caso atual: {exc}",
+                "message": f"Could not determine the mesh of the current case: {exc}",
             }
         g = built.session.geom
         return inspect_checkpoint_compatibility(
@@ -1732,15 +2231,23 @@ class SimulationService:
             file_path=active,
         )
 
-    def patch_yaml_case(self, base_yaml_text: str, form_state: dict[str, Any]) -> dict[str, Any]:
+    def patch_yaml_case(
+        self,
+        base_yaml_text: str,
+        form_state: dict[str, Any],
+        *,
+        expand_full: bool = False,
+    ) -> dict[str, Any]:
         active = self.workspace.active_file
         return patch_yaml_from_form(
             base_yaml_text,
             form_state,
             base_dir=active.parent if active is not None else self.workspace.workdir,
+            workdir=self.workspace.workdir,
+            expand_full=expand_full,
         )
 
-    # ==================== EXPORTAÇÕES SOB DEMANDA ====================
+    # ==================== ON-DEMAND EXPORTS ====================
 
     def export_last_vtk(self) -> dict[str, Any]:
         with self._lock:
@@ -1751,7 +2258,7 @@ class SimulationService:
             with self._lock:
                 self._last_artifacts = art
         if art is None:
-            raise RuntimeError("Execute a simulação na sessão atual para exportar arquivos VTK (.vtu).")
+            raise RuntimeError("Run the simulation in the current session to export VTK (.vtu) files.")
 
         out_dir = self._vtk_output_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1778,7 +2285,7 @@ class SimulationService:
             }
 
         if art.mode == "psbt_s1" or art.n_rods < 1:
-            raise ValueError("A exportação 3D VTK de feixe está disponível para arranjos com varetas.")
+            raise ValueError("3D bundle VTK export is only available for arrangements with fuel rods.")
 
         sub_path = export_subchannels_vtu(
             out_dir / f"{safe_name}_subchannels.vtu",
@@ -1841,9 +2348,9 @@ class SimulationService:
             art = self._last_artifacts
             frames = art.transient_frames if (art is not None and art.transient_frames) else self._loaded_transient_frames
         if not frames:
-            raise RuntimeError("Nenhum resultado transiente disponível.")
+            raise RuntimeError("No transient result available.")
         if idx < 0 or idx >= len(frames):
-            raise ValueError(f"Índice de frame inválido: {idx}. Intervalo válido: [0, {len(frames) - 1}].")
+            raise ValueError(f"Invalid frame index: {idx}. Valid range: [0, {len(frames) - 1}].")
         return copy.deepcopy(frames[idx])
 
     def export_transient_artifacts(self, include_pvd: bool = True) -> dict[str, Any]:
@@ -1852,7 +2359,7 @@ class SimulationService:
             records = art.transient_records if (art is not None and art.transient_records) else self._loaded_transient_records
             preset_name = art.preset if art is not None else (self.workspace.active_file.stem if self.workspace.active_file else "transient")
         if not records:
-            raise RuntimeError("Nenhum resultado transiente disponível para exportação.")
+            raise RuntimeError("No transient result available for export.")
 
         out_dir = self._vtk_output_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1897,12 +2404,13 @@ class SimulationService:
                 )
         return {"output_dir": str(out_dir.resolve()), "files": files}
 
-    # ==================== EXECUÇÃO UNIFICADA DE CASO YAML ====================
+    # ==================== UNIFIED YAML CASE EXECUTION ====================
 
     def _maybe_get_cached_fluid_for_sim(self, sim: SimulationInput) -> tuple[FluidTable2D | None, str | None]:
         fl = sim.fluid
         if (
-            fl.source not in ("auto", "iapws", "analytic")
+            getattr(fl, "coolant", "light_water") != "light_water"
+            or fl.source not in ("auto", "iapws", "analytic")
             or fl.cache_path is not None
             or fl.constant_properties
             or fl.p_min is not None
@@ -1929,25 +2437,118 @@ class SimulationService:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         log_callback: Callable[[str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        precompiled: Any | None = None,
     ) -> dict[str, Any]:
         eff_file = Path(case_file).resolve() if case_file is not None else self.workspace.active_file
         base_dir = eff_file.parent if eff_file is not None else self.workspace.workdir
-        sim = SimulationInput.from_yaml(
-            yaml_text,
-            source_name=eff_file or "gui_editor.yaml",
-            base_dir=base_dir,
-            source_path=eff_file,
+
+        if precompiled is not None:
+            compiled = precompiled
+        else:
+            raw_probe = yaml.safe_load(yaml_text) if yaml_text.strip() else {}
+            probe_name = (
+                str(raw_probe.get("case", {}).get("name") or "").strip()
+                if isinstance(raw_probe, Mapping) and isinstance(raw_probe.get("case"), Mapping)
+                else ""
+            )
+            if not (
+                isinstance(raw_probe, Mapping)
+                and any(
+                    k in raw_probe
+                    for k in ("assembly_preset", "full_core_preset", "coupling_preset", "assembly_presets")
+                )
+            ):
+                SimulationInput.from_yaml(
+                    yaml_text,
+                    source_name=eff_file or "gui_editor.yaml",
+                    base_dir=base_dir,
+                    source_path=eff_file,
+                )
+            # STRICT ONE-INPUT-FILE CONTRACT: compile RUN_NAME_full_input_XXXX.yaml and execute from it
+            compiled = compile_resolved_input(
+                yaml_text,
+                output_dir=self.workspace.workdir,
+                workdir=self.workspace.workdir,
+                run_name=eff_file.stem if eff_file is not None else (probe_name or "pysubchannel_run"),
+                base_dir=base_dir,
+                feature_flags=self.feature_flags,
+                preset_manager=self.presets,
+            )
+
+        sim = SimulationInput.from_file(compiled.resolved_input_path)
+        if base_dir != compiled.resolved_input_path.parent:
+            if sim.fluid.cache_path and not (compiled.resolved_input_path.parent / sim.fluid.cache_path).exists():
+                sim = replace(sim, base_dir=base_dir)
+            elif sim.initial_condition and sim.initial_condition.source and not (
+                compiled.resolved_input_path.parent / sim.initial_condition.source
+            ).exists():
+                sim = replace(sim, base_dir=base_dir)
+
+        self.gui_logger.log_run_launch(
+            compiled.paths.run_name,
+            resolved_input_path=compiled.resolved_input_path,
+            log_path=compiled.log_path,
+            mode=sim.mode,
+            command="gui:run_yaml_text",
         )
-        return self._run_simulation_input(
-            sim,
-            yaml_text=yaml_text,
-            case_file=eff_file,
-            save_results=save_results,
-            source_kind="yaml",
-            progress_callback=progress_callback,
-            log_callback=log_callback,
-            cancel_event=cancel_event,
-        )
+
+        with RunLogger(
+            compiled.log_path,
+            run_name=compiled.paths.run_name,
+            run_number=compiled.paths.run_number_str,
+            mode=sim.mode,
+            input_path=eff_file,
+            resolved_input_path=compiled.resolved_input_path,
+            output_path=self.workspace.workdir,
+            working_directory=self.workspace.workdir,
+            presets_used=compiled.presets_merged,
+            echo_to_console=False,
+            ui_callback=log_callback,
+        ) as rl:
+            for w_msg in compiled.warnings:
+                rl.log_message("warn", w_msg)
+            rl.log_message("info", f"Compiled resolved input: {compiled.resolved_input_path}")
+
+            def _wrapped_log(lvl: str, msg: str) -> None:
+                rl.log_message(lvl, msg)
+
+            payload = self._run_simulation_input(
+                sim,
+                yaml_text=yaml_text,
+                case_file=eff_file,
+                save_results=save_results,
+                source_kind="yaml",
+                progress_callback=progress_callback,
+                log_callback=_wrapped_log,
+                cancel_event=cancel_event,
+            )
+
+        payload.setdefault("meta", {})
+        payload["meta"]["resolved_input_file"] = str(compiled.resolved_input_path)
+        payload["meta"]["resolved_input_name"] = compiled.resolved_input_path.name
+        payload["meta"]["resolved_yaml"] = compiled.resolved_yaml_text
+        payload["meta"]["run_log_file"] = str(compiled.log_path)
+        payload["meta"]["run_number"] = compiled.paths.run_number_str
+        arts = payload["meta"].setdefault("artifacts", [])
+        if isinstance(arts, list):
+            arts.append(
+                {
+                    "kind": "resolved_input",
+                    "name": compiled.resolved_input_path.name,
+                    "path": str(compiled.resolved_input_path),
+                    "download_url": f"/api/download-artifact?path={quote(str(compiled.resolved_input_path))}",
+                }
+            )
+            arts.append(
+                {
+                    "kind": "run_log",
+                    "name": compiled.log_path.name,
+                    "path": str(compiled.log_path),
+                    "download_url": f"/api/download-artifact?path={quote(str(compiled.log_path))}",
+                }
+            )
+        self._remember_artifacts(payload)
+        return payload
 
     def _run_simulation_input(
         self,
@@ -1978,7 +2579,7 @@ class SimulationService:
         is_trans = bool(sim.transient is not None and sim.transient.enabled)
         stem = sanitize_case_stem(case_file or sim.case.name)
         res_dir = resolve_result_dir(case_file or sim.case.name, self.workspace.workdir)
-        _log("info", f"Caso validado: '{sim.case.name}', modo='{sim.mode}', transiente={is_trans}.")
+        _log("info", f"Case validated: '{sim.case.name}', mode='{sim.mode}', transient={is_trans}.")
 
         use_cache = not (
             is_trans
@@ -1987,9 +2588,9 @@ class SimulationService:
         )
         cached_tbl, cached_src = self._maybe_get_cached_fluid_for_sim(sim) if use_cache else (None, None)
         built = build_simulation(sim, fluid_table=cached_tbl, fluid_source_label=cached_src)
-        _log("info", f"Tabela termodinâmica pronta: {built.actual_fluid_source.upper()}.")
+        _log("info", f"Thermodynamic property table ready: {built.actual_fluid_source.upper()}.")
         if cancel_event is not None and cancel_event.is_set():
-            raise SimulationCancelledError("Simulação interrompida pelo usuário após compilação.")
+            raise SimulationCancelledError("Simulation stopped by user after build.")
 
         geom = built.session.geom
         iter_cb = (
@@ -2006,11 +2607,11 @@ class SimulationService:
             if sim.outputs.vtk_pvd:
                 trans_export_dir = res_dir / "vtk"
             if built.initial_condition_checkpoint is not None:
-                _log("info", f"Condição inicial (transiente): {built.initial_condition_checkpoint}")
+                _log("info", f"Initial condition (transient): {built.initial_condition_checkpoint}")
             _log(
                 "info",
-                f"Iniciando marcha transiente [{built.schedule_bundle.t_start:.2f}, {built.schedule_bundle.t_end:.2f}] s "
-                f"(dt={built.schedule_bundle.dt:.3f} s, {geom.n_ch} canais, {geom.n_z} planos).",
+                f"Starting transient march [{built.schedule_bundle.t_start:.2f}, {built.schedule_bundle.t_end:.2f}] s "
+                f"(dt={built.schedule_bundle.dt:.3f} s, {geom.n_ch} channels, {geom.n_z} planes).",
             )
             try:
                 trans_res = TransientRunner.run(
@@ -2053,15 +2654,16 @@ class SimulationService:
                 )
                 _log(
                     "info",
-                    f"Warm-start aplicado de '{built.initial_condition_checkpoint.name}' "
+                    f"Warm-start applied from '{built.initial_condition_checkpoint.name}' "
                     f"(interp_axial={ic_info['interpolated_axial']}, n_z: {ic_info['src_n_z']}→{ic_info['dst_n_z']}).",
                 )
             _log(
                 "info",
-                f"Malha compilada: {geom.n_ch} canais, {geom.n_gap} gaps, {geom.n_z} planos "
-                f"({geom.n_z * geom.n_ch:,} incógnitas). Iniciando solver SIMPLE...",
+                f"Mesh built: {geom.n_ch} channels, {geom.n_gap} gaps, {geom.n_z} planes "
+                f"({geom.n_z * geom.n_ch:,} unknowns). Starting SIMPLE solver...",
             )
-            metrics = built.session.solve_monitored(
+            metrics = _solve_steady_with_optional_lateral_heat_loss(
+                built,
                 progress_callback=iter_cb,
                 cancel_event=cancel_event,
             )
@@ -2224,7 +2826,7 @@ class SimulationService:
                 self._loaded_transient_records = trans_records
                 self._loaded_core_drilldowns = core_drilldowns
             self._remember_artifacts(payload)
-            _log("ok", f"Resultados salvos em '{res_dir}'.")
+            _log("ok", f"Results saved to '{res_dir}'.")
             if exported_extra.get("vtk_multiblock"):
                 _log("ok", f"ParaView MultiBlock: '{exported_extra['vtk_multiblock']}'.")
             elif exported_extra.get("vtk_core"):
@@ -2275,10 +2877,18 @@ class SimulationService:
                 case_name=sim.case.name,
                 log_callback=None if (trans_res is not None and not trans_res.converged_all) else log_callback,
             )
+            hot_coord = tuple(payload.get("core", {}).get("hot_assembly") or ())
             if built.core_model.n_assemblies <= 60:
                 for slot in built.core_model.assembly_slots:
                     try:
-                        core_drilldowns[f"{slot.ay},{slot.ax}"] = self.get_last_core_assembly_drilldown(slot.ay, slot.ax)
+                        inc_bv = (
+                            built.core_model.n_assemblies <= 16
+                            or slot.fidelity == "pin_by_pin"
+                            or (slot.ay, slot.ax) == hot_coord
+                        )
+                        core_drilldowns[f"{slot.ay},{slot.ax}"] = self.get_last_core_assembly_drilldown(
+                            slot.ay, slot.ax, include_bundle_view=inc_bv
+                        )
                     except Exception:  # noqa: BLE001
                         continue
             with self._lock:
@@ -2354,7 +2964,7 @@ class SimulationService:
                     a_sim = float(np.interp(z_m, geom.z_nodes, alpha_profile))
                     benchmark_info = {
                         "run_id": built.benchmark_info["run_id"],
-                        "label": f"PSBT Ex. 2 — Feixe 5×5 B5 (Run {built.benchmark_info['run_id']})",
+                        "label": f"PSBT Ex. 2 — 5×5 Bundle B5 (Run {built.benchmark_info['run_id']})",
                         "regime": "bundle_two_phase",
                         "z_meas_m": z_m,
                         "alpha_exp": a_exp,
@@ -2446,15 +3056,39 @@ class SimulationService:
         *,
         case_file: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Valida o YAML sincronamente (modo Banana) e inicia execução assíncrona com SSE."""
+        """Compiles `RUN_NAME_full_input_XXXX.yaml`, validates synchronously (Banana mode), and launches SSE run."""
         eff_file = Path(case_file).resolve() if case_file is not None else self.workspace.active_file
         base_dir = eff_file.parent if eff_file is not None else self.workspace.workdir
-        sim = SimulationInput.from_yaml(
-            yaml_text,
-            source_name=eff_file or "gui_editor.yaml",
-            base_dir=base_dir,
-            source_path=eff_file,
+        raw_probe = yaml.safe_load(yaml_text) if yaml_text.strip() else {}
+        probe_name = (
+            str(raw_probe.get("case", {}).get("name") or "").strip()
+            if isinstance(raw_probe, Mapping) and isinstance(raw_probe.get("case"), Mapping)
+            else ""
         )
+        if not (
+            isinstance(raw_probe, Mapping)
+            and any(
+                k in raw_probe
+                for k in ("assembly_preset", "full_core_preset", "coupling_preset", "assembly_presets")
+            )
+        ):
+            SimulationInput.from_yaml(
+                yaml_text,
+                source_name=eff_file or "gui_editor.yaml",
+                base_dir=base_dir,
+                source_path=eff_file,
+            )
+
+        compiled = compile_resolved_input(
+            yaml_text,
+            output_dir=self.workspace.workdir,
+            workdir=self.workspace.workdir,
+            run_name=eff_file.stem if eff_file is not None else (probe_name or "pysubchannel_run"),
+            base_dir=base_dir,
+            feature_flags=self.feature_flags,
+            preset_manager=self.presets,
+        )
+        sim = SimulationInput.from_file(compiled.resolved_input_path)
         with self._lock:
             prev_id = self._active_sim_id
             prev_job = self._sim_jobs.get(prev_id) if prev_id else None
@@ -2489,6 +3123,7 @@ class SimulationService:
                     progress_callback=_progress_cb,
                     log_callback=_log_cb,
                     cancel_event=job.cancel_event,
+                    precompiled=compiled,
                 )
                 with job.cond:
                     job.result = res
@@ -2496,14 +3131,14 @@ class SimulationService:
                     job.events.append({"type": "done", "result": res})
                     job.cond.notify_all()
             except SimulationCancelledError as exc:
-                _log_cb("warn", f"Simulação encerrada pelo usuário: {exc}")
+                _log_cb("warn", f"Simulation stopped by user: {exc}")
                 with job.cond:
                     job.status = "cancelled"
                     job.error = str(exc)
                     job.events.append({"type": "cancelled", "message": str(exc)})
                     job.cond.notify_all()
             except Exception as exc:  # noqa: BLE001
-                _log_cb("error", f"Erro na simulação: {exc}")
+                _log_cb("error", f"Simulation error: {exc}")
                 with job.cond:
                     job.status = "error"
                     job.error = str(exc)
@@ -2516,6 +3151,10 @@ class SimulationService:
             "preset": sim.case.name,
             "mode": sim.mode,
             "status": "running",
+            "resolved_input_file": str(compiled.resolved_input_path),
+            "resolved_input_name": compiled.resolved_input_path.name,
+            "resolved_yaml": compiled.resolved_yaml_text,
+            "run_log_file": str(compiled.log_path),
         }
 
     @staticmethod
@@ -2523,7 +3162,7 @@ class SimulationService:
         progress_callback: Callable[[dict[str, Any]], None] | None,
         log_callback: Callable[[str, str], None] | None,
     ) -> Callable[[dict[str, Any]], None]:
-        """Cria monitor de convergência que gera logs de iteração e detecta oscilações/fallbacks."""
+        """Creates a convergence monitor that emits iteration logs and detects oscillations/fallbacks."""
         best_res_p = float("inf")
         best_res_h = float("inf")
         last_pyamg_fb = 0
@@ -2575,21 +3214,21 @@ class SimulationService:
                 last_pyamg_fb = py_fb
                 log_callback(
                     "warn",
-                    f"Iter {it}: 'pcg_pyamg' apresentou instabilidade/não convergência linear — "
-                    "acionado fallback automático para PCG 2-níveis (Line-TDMA + Galerkin).",
+                    f"Iter {it}: 'pcg_pyamg' showed instability/linear non-convergence — "
+                    "automatic fallback triggered to 2-level PCG (Line-TDMA + Galerkin).",
                 )
 
             if info.get("used_direct_fallback") and not warned_direct_fb:
                 warned_direct_fb = True
                 log_callback(
                     "warn",
-                    f"Iter {it}: solver iterativo ({eff_s}) recorreu ao fallback direto (SuperLU).",
+                    f"Iter {it}: iterative solver ({eff_s}) fell back to direct solver (SuperLU).",
                 )
 
             if not info.get("lin_ok", True):
                 log_callback(
                     "warn",
-                    f"Iter {it}: sistema linear P' ({eff_s}) não atingiu tolerância interna.",
+                    f"Iter {it}: P' linear system ({eff_s}) did not reach inner tolerance.",
                 )
 
             stride = 1 if (n_unk >= 1000 or it <= 10 or conv or it == max_it) else (2 if it <= 30 else 5)
@@ -2608,15 +3247,356 @@ class SimulationService:
                     warned_osc = True
                     log_callback(
                         "warn",
-                        f"Oscilação ou convergência lenta detectada (iter {it}, res_P={rp:.2e}, "
-                        f"res_H={rh:.2e}). Se não estabilizar, clique em Parar, reduza os fatores "
-                        "de relaxação (ṁ / w' / P') ou selecione o solver 'pcg_2level'.",
+                        f"Oscillation or slow convergence detected (iter {it}, res_P={rp:.2e}, "
+                        f"res_H={rh:.2e}). If it does not stabilize, click Stop, reduce the relaxation "
+                        "factors (ṁ / w' / P'), or select the 'pcg_2level' solver.",
                     )
 
         return _on_iter
 
-    def get_last_core_assembly_drilldown(self, ay: int, ax: int) -> dict[str, Any]:
-        """Retorna o mapa 2D local e perfis axiais de um elemento do núcleo (em memória ou carregado de `*_RES`)."""
+    def _build_core_assembly_bundle_view(
+        self,
+        *,
+        core: CoreModel,
+        state: SubchannelState,
+        spec: FuelRodSpec | None,
+        fstate: FuelRodState | None,
+        ay: int,
+        ax: int,
+    ) -> dict[str, Any]:
+        """Build an Assembly-tab-compatible `bundle_view` payload for a selected Full Reactor assembly."""
+        geom = core.geometry
+        slot = core.get_slot(ay, ax)
+        ny, nx = int(slot.ny_local), int(slot.nx_local)
+        ch_grid = np.asarray(slot.local_grid_channel_ids, dtype=np.int32)
+        chs = ch_grid.reshape(-1)
+        n_ch_loc = int(chs.size)
+        n_z = int(geom.n_z)
+        z_mid = 0.5 * (geom.z_nodes[:-1] + geom.z_nodes[1:])
+        height_m = float(geom.z_nodes[-1] - geom.z_nodes[0])
+
+        x0_b, y0_b, x1_b, y1_b = slot.bounds
+        width_x = max(float(x1_b - x0_b), 1.0e-6)
+        width_y = max(float(y1_b - y0_b), 1.0e-6)
+
+        # Build local cell edge coordinates in [0, width_x] and [0, width_y]
+        pin_pitch = float(core.pin_pitch)
+        if slot.fidelity == "pin_by_pin" and nx > 2 and abs((nx - 2) * pin_pitch) < width_x:
+            wd_x = 0.5 * (width_x - (nx - 2) * pin_pitch)
+            edges_x = [0.0, wd_x] + [wd_x + c * pin_pitch for c in range(1, nx - 1)] + [width_x]
+        else:
+            edges_x = np.linspace(0.0, width_x, nx + 1, dtype=np.float64).tolist()
+        if slot.fidelity == "pin_by_pin" and ny > 2 and abs((ny - 2) * pin_pitch) < width_y:
+            wd_y = 0.5 * (width_y - (ny - 2) * pin_pitch)
+            edges_y = [0.0, wd_y] + [wd_y + c * pin_pitch for c in range(1, ny - 1)] + [width_y]
+        else:
+            edges_y = np.linspace(0.0, width_y, ny + 1, dtype=np.float64).tolist()
+
+        ch_types: list[str] = []
+        for iy in range(ny):
+            for ix in range(nx):
+                if ny == 1 and nx == 1:
+                    ch_types.append("lumped")
+                elif slot.fidelity == "lumped_4ch":
+                    ch_types.append(f"quad({iy},{ix})")
+                else:
+                    is_x = ix == 0 or ix == nx - 1
+                    is_y = iy == 0 or iy == ny - 1
+                    if is_x and is_y:
+                        ch_types.append("corner")
+                    elif is_x or is_y:
+                        ch_types.append("edge")
+                    else:
+                        ch_types.append("interior")
+
+        grid_elevs = [
+            round(float(z_mid[n]), 5)
+            for n in range(n_z)
+            if geom.has_spacer_grid_at_cell(n, chs)
+        ]
+
+        def _mid_loc(arr: np.ndarray) -> np.ndarray:
+            sub = arr[:, chs]
+            return 0.5 * (sub[:-1, :] + sub[1:, :])
+
+        g_node_loc = state.mass_flow[:, chs] / np.maximum(geom.area[None, chs], 1.0e-30)
+        g_cell_loc = 0.5 * (g_node_loc[:-1, :] + g_node_loc[1:, :])
+
+        def _clean_dnbr(val: float) -> float | None:
+            if not math.isfinite(val) or val >= 1.0e6:
+                return None
+            return round(val, 4)
+
+        dnbr_sub = state.dnbr[:, chs]
+        dnbr_cell = [
+            [_clean_dnbr(float(dnbr_sub[n, j])) for j in range(n_ch_loc)] for n in range(n_z)
+        ]
+
+        hot_ch_loc = int(np.argmax(state.enthalpy[-1, chs]))
+        cold_ch_loc = int(np.argmin(state.enthalpy[-1, chs]))
+        fin_dnbr = dnbr_sub[np.isfinite(dnbr_sub) & (dnbr_sub < 1.0e6)]
+        min_dnbr = float(np.min(fin_dnbr)) if fin_dnbr.size > 0 else None
+
+        fdh_out = state.f_delta_h[-1, chs]
+        fdh_ch = int(np.argmax(fdh_out))
+        fdh_max = float(fdh_out[fdh_ch])
+        fq_sub = state.f_q[:, chs]
+        fq_flat = int(np.argmax(fq_sub))
+        fq_z_idx, fq_ch = divmod(fq_flat, n_ch_loc)
+        fq_max = float(fq_sub[fq_z_idx, fq_ch])
+        fr_sub = state.f_radial[chs]
+        fr_max = float(np.max(fr_sub))
+
+        fields_cell: dict[str, Any] = {
+            "temperature_K": np.round(_mid_loc(state.temperature), 3).tolist(),
+            "pressure_MPa": np.round(_mid_loc(state.pressure) * 1e-6, 5).tolist(),
+            "pressure_drop_kPa": np.round(_mid_loc(state.pressure_drop_total) * 1e-3, 4).tolist(),
+            "pressure_drop_local_kPa": np.round(state.pressure_drop_local[:, chs] * 1e-3, 4).tolist(),
+            "pressure_drop_friction_kPa": np.round(_mid_loc(state.pressure_drop_friction) * 1e-3, 4).tolist(),
+            "loss_coeff_local": np.round(state.loss_coeff_local[:, chs], 4).tolist(),
+            "loss_coeff_cum": np.round(_mid_loc(state.loss_coeff_cum), 4).tolist(),
+            "k_grid_eff": np.round(state.k_grid_eff[:, chs], 4).tolist(),
+            "enthalpy_kJ_kg": np.round(_mid_loc(state.enthalpy) * 1e-3, 3).tolist(),
+            "density_kg_m3": np.round(_mid_loc(state.density), 3).tolist(),
+            "mass_flux_kg_m2s": np.round(g_cell_loc, 2).tolist(),
+            "axial_velocity_m_s": np.round(_mid_loc(state.axial_velocity), 4).tolist(),
+            "void_fraction": np.round(_mid_loc(state.void_fraction), 5).tolist(),
+            "quality_eq": np.round(_mid_loc(state.quality_eq), 5).tolist(),
+            "quality_flow": np.round(_mid_loc(state.quality_flow), 5).tolist(),
+            "linear_power_kW_m": np.round(state.linear_power[:, chs] * 1e-3, 3).tolist(),
+            "f_delta_h": np.round(state.f_delta_h[1:, chs], 4).tolist(),
+            "f_q": np.round(fq_sub, 4).tolist(),
+            "htc_grid_mult": np.round(geom.htc_grid_mult[:, chs], 4).tolist(),
+            "f_chf_grid": np.round(state.f_chf_grid[:, chs], 4).tolist(),
+            "dnbr": dnbr_cell,
+        }
+        if fstate is not None:
+            fields_cell["t_clad_outer_K"] = np.round(state.t_clad_outer[:, chs], 2).tolist()
+            fields_cell["t_fuel_doppler_K"] = np.round(state.t_fuel_avg[:, chs], 2).tolist()
+
+        fields_node: dict[str, Any] = {
+            "temperature_K": np.round(state.temperature[:, chs], 3).tolist(),
+            "pressure_MPa": np.round(state.pressure[:, chs] * 1e-6, 5).tolist(),
+            "pressure_drop_kPa": np.round(state.pressure_drop_total[:, chs] * 1e-3, 4).tolist(),
+            "pressure_drop_friction_kPa": np.round(state.pressure_drop_friction[:, chs] * 1e-3, 4).tolist(),
+            "loss_coeff_cum": np.round(state.loss_coeff_cum[:, chs], 4).tolist(),
+            "enthalpy_kJ_kg": np.round(state.enthalpy[:, chs] * 1e-3, 3).tolist(),
+            "density_kg_m3": np.round(state.density[:, chs], 3).tolist(),
+            "mass_flux_kg_m2s": np.round(g_node_loc, 2).tolist(),
+            "axial_velocity_m_s": np.round(state.axial_velocity[:, chs], 4).tolist(),
+            "void_fraction": np.round(state.void_fraction[:, chs], 5).tolist(),
+            "quality_eq": np.round(state.quality_eq[:, chs], 5).tolist(),
+            "quality_flow": np.round(state.quality_flow[:, chs], 5).tolist(),
+            "f_delta_h": np.round(state.f_delta_h[:, chs], 4).tolist(),
+        }
+
+        # Extract rods belonging to this core assembly slot from RodTopology
+        topo = core.rod_topology
+        slot_rod_ids = np.nonzero(topo.rod_assembly_idx == slot.slot_index)[0]
+        n_slot_rods = int(slot_rod_ids.size)
+        rod_centers_m: list[list[float]] = []
+        pin_types: list[str] = []
+        pin_radii_m: list[float] = []
+        rod_labels: list[str] = []
+        default_rod_d = float(spec.r_clad_outer * 2.0) if spec is not None else 0.0095
+        n_gt_slot = 0
+        for local_r_idx, r_glob_raw in enumerate(slot_rod_ids.tolist()):
+            r_glob = int(r_glob_raw)
+            is_gt = bool(topo.rod_is_guide_tube[r_glob])
+            is_coarse = bool(topo.rod_is_coarse[r_glob])
+            pin_types.append("guide_tube" if is_gt else "fuel")
+            if is_gt:
+                n_gt_slot += 1
+            d_r = (
+                float(topo.rod_diameter[r_glob])
+                if topo.rod_diameter is not None
+                else default_rod_d
+            )
+            pin_radii_m.append(round(0.5 * d_r, 6))
+            if not is_coarse:
+                rx_loc = float(topo.rod_xy[r_glob, 0]) - float(x0_b)
+                ry_loc = float(topo.rod_xy[r_glob, 1]) - float(y0_b)
+                rod_centers_m.append([round(rx_loc, 6), round(ry_loc, 6)])
+                ly = int(topo.rod_local_ij[r_glob, 0])
+                lx = int(topo.rod_local_ij[r_glob, 1])
+                rod_labels.append(
+                    f"Guide Tube #{local_r_idx} (rx={lx}, ry={ly})"
+                    if is_gt
+                    else f"Rod #{local_r_idx} (rx={lx}, ry={ly})"
+                )
+            else:
+                rod_labels.append(f"Representative Rod #{local_r_idx} ({slot.fidelity})")
+
+        n_fuel_rods_slot = n_slot_rods - n_gt_slot
+        fuel_payload: dict[str, Any] | None = None
+        hot_rod_loc = 0
+        if spec is not None and fstate is not None and n_slot_rods > 0:
+            dr_f = spec.r_fuel / spec.n_fuel_rings
+            dr_c = (spec.r_clad_outer - spec.r_clad_inner) / spec.n_clad_rings
+            r_nodes_mm = [
+                round(((k + 0.5) * dr_f) * 1e3, 4) for k in range(spec.n_fuel_rings)
+            ] + [
+                round((spec.r_clad_inner + (k + 0.5) * dr_c) * 1e3, 4)
+                for k in range(spec.n_clad_rings)
+            ]
+            t_mid_all = 0.5 * (state.temperature[:-1, :] + state.temperature[1:, :])
+            t_bulk_rod = np.empty((n_z, n_slot_rods), dtype=np.float64)
+            for j, r_glob_raw in enumerate(slot_rod_ids.tolist()):
+                r_glob = int(r_glob_raw)
+                p0 = int(topo.rod_ch_ptr[r_glob])
+                p1 = int(topo.rod_ch_ptr[r_glob + 1])
+                if p1 > p0:
+                    c_idx = topo.rod_ch_indices[p0:p1]
+                    w_c = topo.rod_ch_weights[p0:p1]
+                    w_sum = float(np.sum(w_c))
+                    t_bulk_rod[:, j] = (t_mid_all[:, c_idx] @ w_c) / max(w_sum, 1.0e-30)
+                else:
+                    t_bulk_rod[:, j] = np.mean(t_mid_all[:, chs], axis=1)
+
+            cl_sub = fstate.t_fuel_centerline[:, slot_rod_ids]
+            max_cl = np.max(cl_sub, axis=0)
+            gt_sub = np.asarray([pt == "guide_tube" for pt in pin_types], dtype=np.bool_)
+            if not np.all(gt_sub):
+                hot_rod_loc = int(np.argmax(np.where(gt_sub, -np.inf, max_cl)))
+            else:
+                hot_rod_loc = int(np.argmax(max_cl))
+
+            fuel_mat_label, clad_mat_label = _resolve_material_labels(
+                spec.fuel_material,
+                spec.clad_material,
+                spec.materials_db_path,
+            )
+            n_rods_side_est = max(1, int(round(math.sqrt(max(n_slot_rods, 1)))))
+            fuel_payload = {
+                "n_rods_side": n_rods_side_est,
+                "n_rods_tot": n_slot_rods,
+                "n_fuel_rods": n_fuel_rods_slot,
+                "n_guide_tubes": n_gt_slot,
+                "pin_types": pin_types,
+                "rod_labels": rod_labels,
+                "fuel_material": spec.fuel_material,
+                "fuel_material_label": fuel_mat_label,
+                "clad_material": spec.clad_material,
+                "clad_material_label": clad_mat_label,
+                "n_fuel_rings": spec.n_fuel_rings,
+                "n_clad_rings": spec.n_clad_rings,
+                "r_fuel_mm": round(spec.r_fuel * 1e3, 4),
+                "r_clad_inner_mm": round(spec.r_clad_inner * 1e3, 4),
+                "r_clad_outer_mm": round(spec.r_clad_outer * 1e3, 4),
+                "h_gap": spec.h_gap,
+                "r_nodes_mm": r_nodes_mm,
+                "hot_rod": hot_rod_loc,
+                "t_radial_K": np.round(fstate.t_radial[:, slot_rod_ids, :], 2).tolist(),
+                "t_fuel_centerline_K": np.round(cl_sub, 2).tolist(),
+                "t_fuel_surface_K": np.round(fstate.t_fuel_surface[:, slot_rod_ids], 2).tolist(),
+                "t_fuel_avg_K": np.round(fstate.t_fuel_avg[:, slot_rod_ids], 2).tolist(),
+                "t_fuel_doppler_K": np.round(fstate.t_fuel_doppler[:, slot_rod_ids], 2).tolist(),
+                "t_clad_inner_K": np.round(fstate.t_clad_inner[:, slot_rod_ids], 2).tolist(),
+                "t_clad_outer_K": np.round(fstate.t_clad_outer[:, slot_rod_ids], 2).tolist(),
+                "t_bulk_K": np.round(t_bulk_rod, 2).tolist(),
+                "htc_W_m2K": np.round(fstate.htc[:, slot_rod_ids], 1).tolist(),
+                "linear_power_kW_m": np.round(fstate.linear_power[:, slot_rod_ids] * 1e-3, 3).tolist(),
+            }
+
+        outlet_table: list[dict[str, Any]] = []
+        for j in range(n_ch_loc):
+            cid = int(chs[j])
+            c_dnbr = state.dnbr[:, cid]
+            c_fin = c_dnbr[np.isfinite(c_dnbr) & (c_dnbr < 1.0e6)]
+            outlet_table.append(
+                {
+                    "ch": j,
+                    "global_ch": cid,
+                    "type": ch_types[j],
+                    "m_out_kg_s": round(float(state.mass_flow[-1, cid]), 5),
+                    "g_out_kg_m2s": round(float(g_node_loc[-1, j]), 1),
+                    "v_out_m_s": round(float(state.axial_velocity[-1, cid]), 3),
+                    "delta_p_kPa": round(float(state.pressure_drop_total[-1, cid] * 1e-3), 3),
+                    "k_loss_total": round(float(state.loss_coeff_cum[-1, cid]), 3),
+                    "t_out_K": round(float(state.temperature[-1, cid]), 2),
+                    "h_out_kJ_kg": round(float(state.enthalpy[-1, cid] * 1e-3), 2),
+                    "void_out": round(float(state.void_fraction[-1, cid]), 4),
+                    "x_flow_out": round(float(state.quality_flow[-1, cid]), 4),
+                    "f_delta_h": round(float(state.f_delta_h[-1, cid]), 4),
+                    "f_radial": round(float(state.f_radial[cid]), 4),
+                    "f_q_max": round(float(np.max(state.f_q[:, cid])), 4),
+                    "min_dnbr": round(float(np.min(c_fin)), 3) if c_fin.size > 0 else None,
+                }
+            )
+
+        q_slot_w = float(np.sum(state.linear_power[:, chs] * geom.dz[:, None]))
+        return {
+            "meta": {
+                "preset": f"Assembly ({ay}, {ax}) [{slot.assembly_type} · {slot.fidelity}]",
+                "mode": "bundle",
+                "is_core_drilldown": True,
+                "core_ay": ay,
+                "core_ax": ax,
+                "assembly_type": slot.assembly_type,
+                "fidelity": slot.fidelity,
+                "n_rods": int(round(math.sqrt(len(rod_centers_m)))) if rod_centers_m else 0,
+                "n_fuel_rods": n_fuel_rods_slot,
+                "n_guide_tubes": n_gt_slot,
+                "n_side": ny,
+                "n_side_x": nx,
+                "n_ch": n_ch_loc,
+                "n_gap": 0,
+                "n_z": n_z,
+                "height_m": height_m,
+                "rod_diameter_m": default_rod_d,
+                "guide_tube_diameter_m": default_rod_d,
+                "solve_fuel": fuel_payload is not None,
+                "fuel_material_label": fuel_payload["fuel_material_label"] if fuel_payload else "",
+                "clad_material_label": fuel_payload["clad_material_label"] if fuel_payload else "",
+            },
+            "geometry": {
+                "z_nodes": np.round(geom.z_nodes, 5).tolist(),
+                "z_mid": np.round(z_mid, 5).tolist(),
+                "grid_elevations_m": grid_elevs,
+                "edges_m": edges_x,
+                "edges_x_m": edges_x,
+                "edges_y_m": edges_y,
+                "rod_centers_m": rod_centers_m,
+                "rod_radius_m": round(0.5 * default_rod_d, 6),
+                "pin_types": pin_types,
+                "pin_radii_m": pin_radii_m,
+                "channel_types": ch_types,
+                "area_mm2": np.round(geom.area[chs] * 1e6, 3).tolist(),
+                "dh_mm": np.round(geom.dh[chs] * 1e3, 3).tolist(),
+                "f_radial": np.round(fr_sub, 4).tolist(),
+            },
+            "fields_cell": fields_cell,
+            "fields_node": fields_node,
+            "fuel": fuel_payload,
+            "summary": {
+                "hot_channel": hot_ch_loc,
+                "cold_channel": cold_ch_loc,
+                "hot_rod": hot_rod_loc,
+                "t_outlet_max_K": round(float(np.max(state.temperature[-1, chs])), 2),
+                "t_outlet_avg_K": round(float(np.mean(state.temperature[-1, chs])), 2),
+                "max_void": round(float(np.max(state.void_fraction[:, chs])), 5),
+                "min_dnbr": round(min_dnbr, 3) if min_dnbr is not None else None,
+                "f_delta_h": round(fdh_max, 4),
+                "f_delta_h_channel": fdh_ch,
+                "f_q": round(fq_max, 4),
+                "f_q_channel": int(fq_ch),
+                "f_q_z_m": round(float(z_mid[fq_z_idx]), 4),
+                "f_radial_max": round(fr_max, 4),
+                "delta_p_kPa": round(float(np.mean(state.pressure_drop_total[-1, chs]) * 1e-3), 3),
+                "delta_p_friction_kPa": round(float(np.mean(state.pressure_drop_friction[-1, chs]) * 1e-3), 3),
+                "total_power_kW": round(q_slot_w * 1e-3, 2),
+            },
+            "outlet_table": outlet_table,
+        }
+
+    def get_last_core_assembly_drilldown(
+        self,
+        ay: int,
+        ax: int,
+        *,
+        include_bundle_view: bool = True,
+    ) -> dict[str, Any]:
+        """Returns the local 2D map, axial profiles, and full Assembly-compatible `bundle_view` of a core assembly."""
         with self._lock:
             art = self._last_artifacts
             loaded_dd = self._loaded_core_drilldowns
@@ -2648,10 +3628,19 @@ class SimulationService:
                     for v in state.dnbr[:, hot_ch]
                 ],
             }
+            if include_bundle_view:
+                grid["bundle_view"] = self._build_core_assembly_bundle_view(
+                    core=core,
+                    state=state,
+                    spec=art.spec,
+                    fstate=art.fstate,
+                    ay=ay,
+                    ax=ax,
+                )
             return grid
         if loaded_dd and key in loaded_dd:
             return copy.deepcopy(loaded_dd[key])
-        raise RuntimeError("Nenhuma simulação de núcleo multi-escala disponível para drill-down.")
+        raise RuntimeError("No multiscale core simulation available for drill-down.")
 
     def _package_core_payload(
         self,
@@ -2669,7 +3658,7 @@ class SimulationService:
         case_name: str | None = None,
         log_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
-        """Empacota resultado de núcleo multi-escala (homogêneo ou heterogêneo) para a GUI."""
+        """Packages a multiscale core result (homogeneous or heterogeneous) for the GUI."""
         geom = core_model.geometry
         m_in_tot = float(np.sum(state.mass_flow[0, :]))
         m_planes = np.sum(state.mass_flow, axis=1)
@@ -2701,7 +3690,7 @@ class SimulationService:
             conv_core = bool(metrics.get("converged", 1.0) >= 0.5)
             log_callback(
                 "ok" if conv_core else "warn",
-                f"Concluído em {elapsed_s:.2f} s ({int(metrics.get('iterations', 0))} iters) | "
+                f"Completed in {elapsed_s:.2f} s ({int(metrics.get('iterations', 0))} iters) | "
                 f"Δm={mass_err:.2e} | ΔE={energy_err:.2e} | "
                 f"T_out,max={float(np.max(state.temperature[-1, active_mask])):.2f} K.",
             )
@@ -2797,12 +3786,7 @@ class SimulationService:
         grid_elevs = [
             round(float(z_mid[n]), 5)
             for n in range(geom.n_z)
-            if float(np.max(geom.k_grid[n, :])) > 0.0
-            or float(np.max(geom.grid_rehme_eps2[n, :])) > 0.0
-            or (
-                geom.grid_chun_oh_params.shape[0] > 0
-                and float(np.max(geom.grid_chun_oh_params[n, :, 0])) > 0.0
-            )
+            if geom.has_spacer_grid_at_cell(n)
         ]
         f_lbl_core, c_lbl_core = _resolve_material_labels(
             spec.fuel_material if spec is not None else req.fuel_material,
@@ -3003,12 +3987,7 @@ class SimulationService:
         grid_elevs = [
             float(z_mid[n])
             for n in range(n_z)
-            if float(np.max(geom.k_grid[n, :])) > 0.0
-            or float(np.max(geom.grid_rehme_eps2[n, :])) > 0.0
-            or (
-                geom.grid_chun_oh_params.shape[0] > 0
-                and float(np.max(geom.grid_chun_oh_params[n, :, 0])) > 0.0
-            )
+            if geom.has_spacer_grid_at_cell(n)
         ]
 
         def _mid(arr: np.ndarray) -> np.ndarray:
@@ -3099,7 +4078,7 @@ class SimulationService:
                 for k in range(spec.n_clad_rings)
             ]
 
-            # Temperatura bulk média ao redor de cada vareta para anotar o contorno convectivo
+            # Average bulk temperature around each rod to annotate the convective boundary
             t_bulk_rod = np.empty((n_z, n_rods * n_rods), dtype=np.float64)
             t_mid_ch = _mid(state.temperature)
             for ry in range(n_rods):
@@ -3311,209 +4290,245 @@ class SimulationService:
             "outlet_table": outlet_table,
         }
 
-    # ==================== ESTUDOS PARAMÉTRICOS, OTIMIZAÇÃO E DAKOTA ====================
+    # ==================== PARAMETRIC STUDIES, OPTIMIZATION & DAKOTA ====================
 
     def build_case_spec_from_gui(self, payload: dict[str, Any]) -> OptimizationCaseSpec:
-        """Traduz a configuração atual da GUI + parâmetros da aba Otimização em `OptimizationCaseSpec`."""
+        """Translate GUI Dakota payload into a unified `OptimizationCaseSpec`."""
         base_yaml = payload.get("base_yaml")
-        if isinstance(base_yaml, str) and base_yaml.strip():
-            _sim_b = SimulationInput.from_yaml(base_yaml, base_dir=self.workspace.active_file.parent if self.workspace.active_file else None)
-            base_req = _request_from_simulation_input(_sim_b, preset_label=_sim_b.case.name)
-        else:
-            base_req = SimulationRequest.from_dict(dict(payload.get("base_request") or {}))
+        has_yaml = isinstance(base_yaml, str) and bool(base_yaml.strip())
+        if not has_yaml:
+            base_req_raw = payload.get("base_request")
+            req_map = dict(base_req_raw) if isinstance(base_req_raw, Mapping) else {}
+            kind = "core" if str(req_map.get("mode", "")).strip().lower() == "core" else "bundle"
+            synth_yaml = create_new_case_yaml(kind)
+            if req_map:
+                try:
+                    patched = patch_yaml_from_form(synth_yaml, req_map)
+                    if patched.get("yaml"):
+                        synth_yaml = str(patched["yaml"])
+                except Exception:  # noqa: BLE001
+                    pass
+            base_yaml = synth_yaml
+
         raw_vars = payload.get("variables") or []
         if not isinstance(raw_vars, list) or len(raw_vars) == 0:
-            raise ValueError("Selecione ao menos 1 variável para o estudo paramétrico/otimização.")
-        if len(raw_vars) > 5:
-            raise ValueError("Limite de 5 variáveis simultâneas pela interface web.")
+            raise ValueError("Select at least 1 variable for the parametric/optimization study.")
 
+        study_name = str(payload.get("name") or "gui_dakota_study").strip()
+        ref_base_dir = (
+            str(self.workspace.active_file.parent.resolve())
+            if self.workspace.active_file is not None
+            else str(self.workspace.workdir.resolve())
+        )
         cat_by_name = {v["name"]: v for v in get_optimization_variables_catalog()}
-        variables: list[VariableSpec] = []
-        for item in raw_vars:
-            vname = str(item.get("name", "")).strip()
-            meta = cat_by_name.get(vname, {})
-            target = str(item.get("target") or meta.get("target") or "")
-            scale = float(item.get("scale", meta.get("scale", 1.0)))
-            lower = float(item["lower"])
-            upper = float(item["upper"])
-            init_val = None if item.get("initial") in (None, "") else float(item["initial"])
-            variables.append(
-                VariableSpec(
-                    name=vname,
-                    target=target,
-                    lower=lower,
-                    upper=upper,
-                    initial=init_val,
-                    scale=scale,
-                )
-            )
+        norm_vars: list[dict[str, Any]] = []
+        for raw_v in raw_vars:
+            if not isinstance(raw_v, Mapping):
+                continue
+            vd = dict(raw_v)
+            vtype = str(vd.get("type") or vd.get("var_type") or "continuous").strip().lower()
+            if (
+                not vd.get("target")
+                and vtype not in ("dict", "linked")
+                and not vd.get("db_source")
+                and not vd.get("options")
+            ):
+                meta = cat_by_name.get(str(vd.get("name", "")).strip(), {})
+                if meta.get("target"):
+                    vd["target"] = meta["target"]
+                if "scale" not in vd and "scale" in meta:
+                    vd["scale"] = meta["scale"]
+            norm_vars.append(vd)
 
-        raw_objectives = payload.get("objectives")
-        responses: list[ResponseSpec] = []
-        seen_obj_names: set[str] = set()
-        if isinstance(raw_objectives, list) and len(raw_objectives) > 0:
-            if len(raw_objectives) > 4:
-                raise ValueError("Limite de 4 objetivos simultâneos pela interface web.")
-            for obj_item in raw_objectives:
-                m_name = str(obj_item.get("metric") or obj_item.get("name") or "").strip()
+        study_dict: dict[str, Any] = {
+            "name": study_name,
+            "reference_case": (
+                str(self.workspace.active_file.resolve())
+                if self.workspace.active_file is not None
+                else None
+            ),
+            "reference_yaml": base_yaml,
+            "reference_base_dir": ref_base_dir,
+            "pareto_selection": str(payload.get("pareto_selection", "utopia")).strip().lower(),
+            "variables": norm_vars,
+            "responses": list(payload.get("responses") or []),
+            "algorithm": dict(payload.get("algorithm") or {}),
+            "execution": dict(payload.get("execution") or {}),
+        }
+        if not study_dict["responses"] and isinstance(payload.get("objectives"), list):
+            resps: list[dict[str, Any]] = []
+            for obj in payload["objectives"]:
+                m_name = str(obj.get("metric") or obj.get("name") or "").strip()
                 if not m_name:
                     continue
-                if m_name in seen_obj_names:
-                    raise ValueError(f"Objetivo duplicado na configuração: '{m_name}'.")
-                seen_obj_names.add(m_name)
-                o_sense = str(obj_item.get("sense", "minimize")).strip().lower()
-                o_weight = float(obj_item.get("weight", 1.0))
-                responses.append(
-                    ResponseSpec(
-                        name=m_name,
-                        metric=m_name,
-                        kind="objective",
-                        sense=o_sense,
-                        weight=o_weight,
-                    )
-                )
-        if not responses:
-            # Retrocompatibilidade com payload de objetivo único (`objective` + `sense`)
+                r_d: dict[str, Any] = {
+                    "name": str(obj.get("name") or m_name),
+                    "metric": m_name,
+                    "kind": "objective",
+                    "sense": str(obj.get("sense", "minimize")).strip().lower(),
+                    "weight": float(obj.get("weight", 1.0)),
+                }
+                if obj.get("target_value") not in (None, ""):
+                    r_d["target_value"] = float(obj["target_value"])
+                if obj.get("expression"):
+                    r_d["expression"] = str(obj["expression"])
+                resps.append(r_d)
+            for con in payload.get("constraints") or []:
+                if not isinstance(con, Mapping):
+                    continue
+                resps.append(dict(con))
+            study_dict["responses"] = resps
+        if not study_dict["responses"] and payload.get("objective"):
             obj_metric = str(payload.get("objective", "min_dnbr")).strip()
             obj_sense = str(payload.get("sense", "maximize")).strip().lower()
-            seen_obj_names.add(obj_metric)
-            responses.append(
-                ResponseSpec(name=obj_metric, metric=obj_metric, kind="objective", sense=obj_sense)
-            )
+            study_dict["responses"] = [
+                {"name": obj_metric, "metric": obj_metric, "kind": "objective", "sense": obj_sense}
+            ]
+        algo_d = study_dict["algorithm"]
+        algo_d.setdefault("method", str(payload.get("method", "nsga2")))
+        algo_d.setdefault("dakota_method", str(payload.get("dakota_method", "moga")))
+        algo_d.setdefault("samples", int(payload.get("n_samples", 16)))
+        algo_d.setdefault("seed", int(payload.get("seed", 42)))
+        exe_d = study_dict["execution"]
+        exe_d.setdefault("engine", str(payload.get("engine", "native")))
+        exe_d.setdefault("n_workers", int(payload.get("n_workers", 1)))
+        exe_d.setdefault("warm_start", bool(payload.get("warm_start", True)))
+        exe_d.setdefault("artifact_policy", str(payload.get("artifact_policy", "minimal")))
+        exe_d.setdefault("resume", bool(payload.get("resume", False)))
+        if payload.get("external_launcher"):
+            exe_d["external_launcher"] = str(payload["external_launcher"])
+        return case_spec_from_dict(study_dict)
 
-        pareto_selection = str(payload.get("pareto_selection", "utopia")).strip().lower()
-        lim_raw = payload.get("limits") or {}
-        dnbr_min = float(lim_raw.get("dnbr_min", 1.30))
-        t_fuel_max = float(lim_raw.get("t_fuel_centerline_max_k", 2800.0))
-        t_clad_max = float(lim_raw.get("t_clad_outer_max_k", 650.0))
-        dp_max_pa = float(lim_raw.get("delta_p_max_kpa", 300.0)) * 1.0e3
-        void_max = float(lim_raw.get("max_void_limit", 0.70))
-        vel_max = float(lim_raw.get("max_velocity_m_s", 8.0))
+    def run_study_pretest(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run static pre-test evaluation (and optional timed probe) for Dakota Studio."""
+        spec = self.build_case_spec_from_gui(payload)
+        algo_d = payload.get("algorithm") or {}
+        exe_d = payload.get("execution") or {}
+        method = str(payload.get("method") or algo_d.get("method") or spec.algorithm.method)
+        engine = str(payload.get("engine") or exe_d.get("engine") or spec.execution.engine)
+        n_workers = int(payload.get("n_workers") or exe_d.get("n_workers") or spec.execution.n_workers)
+        run_probe = bool(payload.get("run_probe", False))
+        n_probe = max(1, min(2, int(payload.get("n_probe", 1))))
+        rep = run_pretest(
+            spec,
+            method=method,
+            engine=engine,
+            n_workers=n_workers,
+            run_probe=run_probe,
+            n_probe=n_probe,
+            fluid=None,
+        )
+        return rep.to_dict()
 
-        for cname, cmetric, clb, cub in (
-            ("min_dnbr", "min_dnbr", dnbr_min, None),
-            ("delta_p_core_pa", "delta_p_core_pa", None, dp_max_pa),
-            ("max_t_clad_outer_k", "max_t_clad_outer_k", None, t_clad_max),
-        ):
-            if cname not in seen_obj_names:
-                responses.append(
-                    ResponseSpec(
-                        name=cname,
-                        metric=cmetric,
-                        kind="constraint",
-                        lower_bound=clb,
-                        upper_bound=cub,
-                    )
-                )
-        for extra in ("pec_index", "pumping_power_w", "f_delta_h"):
-            if all(r.name != extra for r in responses):
-                responses.append(ResponseSpec(name=extra, metric=extra, kind="response"))
+    def preview_dakota_deck(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Generate live Dakota `.in` deck preview and compatibility diagnostics."""
+        from pysubchannel.optimization.algorithms import check_algorithm_compatibility
 
-        bc = base_req.boundary_condition.strip().lower()
-        base_cfg = {
-            "assembly": {
-                "n_rods": base_req.n_rods,
-                "pitch": base_req.pitch_mm * 1.0e-3,
-                "rod_diameter": base_req.rod_diameter_mm * 1.0e-3,
-                "height": base_req.height_m,
-                "n_z": base_req.n_z,
-                "wall_distance": None if bc == "symmetry" else base_req.wall_distance_mm * 1.0e-3,
-                "boundary_condition": bc,
-                "guide_tube_arrangement": base_req.guide_tube_arrangement,
-                "guide_tube_positions": base_req.guide_tube_positions,
-                "guide_tube_diameter": (
-                    None
-                    if base_req.guide_tube_diameter_mm is None
-                    else base_req.guide_tube_diameter_mm * 1.0e-3
-                ),
-                "decay_superposition": base_req.decay_superposition,
-            },
-            "spacer_grids": {
-                "preset": base_req.spacer_grid_preset,
-                "loss_model": base_req.grid_loss_model,
-                "vane_pattern": base_req.vane_pattern,
-                "k_grid_mid": base_req.k_grid_mid,
-            },
-            "operating": {
-                "pressure_out": base_req.pressure_mpa * 1.0e6,
-                "mass_flux": base_req.mass_flux,
-                "t_inlet_k": base_req.t_inlet_c + 273.15,
-                "q_rod_avg": base_req.q_rod_kw_m * 1.0e3,
-                "axial_profile": base_req.axial_profile,
-                "radial_profile": base_req.radial_profile,
-                "hot_rod_factor": base_req.hot_rod_factor,
-                "radial_peaking_factor": base_req.radial_peaking_factor,
-                "radial_power_map": base_req.radial_power_map,
-            },
-            "fluid": {
-                "source": base_req.fluid_source,
-                "cache_path": None,
-            },
-            "solver": {
-                "max_outer_iter": base_req.max_outer_iter,
-                "tol_pressure": max(base_req.tol_pressure, 1e-7),
-                "tol_enthalpy": max(base_req.tol_enthalpy, 1e-7),
-                "relax_axial_flow": base_req.relax_axial_flow,
-                "relax_crossflow": base_req.relax_crossflow,
-                "relax_pressure": base_req.relax_pressure,
-                "beta_mixing": base_req.beta_mixing,
-                "two_phase": base_req.two_phase,
-                "void_model": base_req.void_model,
-                "subcooled_boiling": base_req.subcooled_boiling,
-                "subcooled_boiling_model": base_req.subcooled_boiling_model,
-                "two_phase_mixing_model": base_req.two_phase_mixing_model,
-                "beus_theta_m": base_req.beus_theta_m,
-                "void_drift_model": base_req.void_drift_model,
-                "void_drift_km": base_req.void_drift_km,
-                "chf_model": base_req.chf_model,
-                "vane_crossflow_mode": base_req.vane_crossflow_mode,
-            },
-            "fuel": {
-                "enabled": base_req.solve_fuel,
-                "h_gap": base_req.h_gap,
-                "n_fuel_rings": base_req.n_fuel_rings,
-                "n_clad_rings": base_req.n_clad_rings,
-            },
-            "limits": {
-                "dnbr_min": dnbr_min,
-                "t_fuel_centerline_max_k": t_fuel_max,
-                "t_clad_outer_max_k": t_clad_max,
-                "delta_p_max_pa": dp_max_pa,
-                "max_void_limit": void_max,
-                "max_velocity_m_s": vel_max,
-            },
+        spec = self.build_case_spec_from_gui(payload)
+        algo_d = payload.get("algorithm") or {}
+        exe_d = payload.get("execution") or {}
+        dmethod = str(
+            payload.get("dakota_method")
+            or algo_d.get("dakota_method")
+            or ("moga" if spec.is_multi_objective else "sampling")
+        ).strip().lower()
+        samples = max(2, int(payload.get("n_samples") or algo_d.get("samples") or spec.algorithm.effective_max_evals))
+        n_workers = max(1, int(payload.get("n_workers") or exe_d.get("n_workers") or spec.execution.n_workers))
+        engine = str(payload.get("engine") or exe_d.get("engine") or "dakota_external")
+        deck = generate_dakota_deck(
+            spec,
+            method=dmethod,
+            samples=samples,
+            concurrency=n_workers,
+            batch=(n_workers <= 1),
+            case_file=f"{sanitize_case_stem(spec.name)}.yaml",
+            seed=int(payload.get("seed") or algo_d.get("seed") or 42),
+        )
+        compat = [c.to_dict() for c in check_algorithm_compatibility(spec, dmethod, engine=engine)]
+        return {
+            "method": dmethod,
+            "deck": deck,
+            "compatibility": compat,
+            "dakota_available": is_dakota_available(),
+            "dakota_wsl_available": is_dakota_wsl_available(),
         }
 
-        study_name = str(payload.get("name") or f"gui_{base_req.preset}_study").strip()
-        return OptimizationCaseSpec(
-            name=study_name,
-            base_config=base_cfg,
-            variables=tuple(variables),
-            responses=tuple(responses),
-            warm_start=bool(payload.get("warm_start", True)),
-            pareto_selection=pareto_selection,
-        )
+    def apply_study_design_to_yaml(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Patch the reference YAML with selected/recommended evaluation variable values."""
+        job_id = payload.get("job_id")
+        eval_id = payload.get("eval_id")
+        variables = payload.get("variables")
+        base_yaml = payload.get("base_yaml")
+
+        spec: OptimizationCaseSpec | None = None
+        if job_id:
+            with self._lock:
+                job = self._study_jobs.get(str(job_id))
+            if job is not None:
+                spec = job.spec
+                if base_yaml is None and spec.reference_yaml:
+                    base_yaml = spec.reference_yaml
+                if variables is None:
+                    snap = self.get_study_status(str(job_id))
+                    if eval_id:
+                        match = next((r for r in snap["records"] if str(r.get("eval_id")) == str(eval_id)), None)
+                        if match:
+                            variables = match.get("variables")
+                    elif snap.get("best"):
+                        variables = snap["best"].get("variables")
+        if spec is None:
+            spec = self.build_case_spec_from_gui(payload)
+            if base_yaml is None:
+                base_yaml = spec.reference_yaml
+
+        if not isinstance(base_yaml, str) or not base_yaml.strip():
+            raise ValueError("Reference YAML is required to apply a design back to the workspace.")
+        if not isinstance(variables, Mapping):
+            raise ValueError("No variable values found to apply.")
+
+        ref_base = Path(spec.reference_base_dir).resolve() if spec.reference_base_dir else self.workspace.workdir.resolve()
+        patched_dict, sim = patch_reference_yaml(base_yaml, spec.variables, variables, base_dir=ref_base)
+        patched_yaml = yaml.safe_dump(patched_dict, sort_keys=False, allow_unicode=True)
+        parsed_gui = parse_yaml_for_gui(patched_yaml, base_dir=ref_base)
+        return {
+            "yaml": patched_yaml,
+            "mode": sim.mode,
+            "case_name": sim.case.name,
+            "variables_applied": dict(variables),
+            "parsed": parsed_gui,
+        }
 
     def start_study(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Inicia um estudo paramétrico/multi-objetivo em thread de fundo com SSE em tempo real."""
+        """Starts a parametric/multi-objective study in a background thread with real-time SSE."""
         spec = self.build_case_spec_from_gui(payload)
-        method = str(payload.get("method", "nsga2" if spec.is_multi_objective else "lhs")).strip().lower()
+        method = str(payload.get("method", spec.algorithm.method or ("nsga2" if spec.is_multi_objective else "lhs"))).strip().lower()
         dakota_method = str(
-            payload.get("dakota_method", "moga" if spec.is_multi_objective else "lhs")
+            payload.get("dakota_method", spec.algorithm.dakota_method or ("moga" if spec.is_multi_objective else "lhs"))
         ).strip().lower()
+        engine = str(payload.get("engine", spec.execution.engine or "native")).strip().lower()
         pareto_selection = spec.pareto_selection
-        n_samples = max(2, min(int(payload.get("n_samples", 16)), 200))
-        n_workers = max(1, min(int(payload.get("n_workers", 1)), 8))
-        seed = int(payload.get("seed", 42))
+        n_samples = max(2, min(int(payload.get("n_samples", spec.algorithm.effective_max_evals)), 500))
+        n_workers = max(1, min(int(payload.get("n_workers", spec.execution.n_workers)), 16))
+        seed = int(payload.get("seed", spec.algorithm.seed))
+        resume = bool(payload.get("resume", spec.execution.resume))
 
-        if method == "dakota_external" and not is_dakota_available():
+        if method == "dakota_external" or engine == "dakota_external":
+            if not is_dakota_available(spec.execution.dakota_executable):
+                raise ValueError(
+                    "External executable 'dakota' not found on PATH. "
+                    "Use native methods, 'dakota_wsl' on Windows/WSL, or export the .in deck."
+                )
+        if engine == "dakota_wsl" and not is_dakota_wsl_available(spec.execution.wsl_distro):
             raise ValueError(
-                "Executável externo 'dakota' não encontrado no PATH. "
-                "Use 'nsga2', 'lhs', 'grid_2d', 'sweep_1d' ou 'scipy_opt', ou exporte o deck .in."
+                "Dakota executable not found inside WSL. Install Dakota in WSL or switch engine to 'native'."
             )
 
-        fluid_source = str(spec.base_config.get("fluid", {}).get("source", "analytic"))
-        fluid, _ = self._get_fluid_table(fluid_source)
+        out_dir = resolve_dakota_study_dir(
+            spec,
+            output_dir=str(self._dakota_output_dir(spec.name)),
+            workdir=self.workspace.workdir,
+        )
+        fluid: FluidTable2D | None = None
 
         job_id = uuid.uuid4().hex[:12]
         job = _StudyJob(
@@ -3546,6 +4561,10 @@ class SimulationService:
                     cancel_event=job.cancel_event,
                     dakota_method=dakota_method,
                     pareto_selection=pareto_selection,
+                    engine=engine,
+                    resume=resume,
+                    work_dir=out_dir,
+                    persist_bundle=True,
                 )
                 with job.cond:
                     job.result = res
@@ -3594,7 +4613,7 @@ class SimulationService:
         with self._lock:
             job = self._study_jobs.get(job_id)
         if job is None:
-            raise KeyError(f"Estudo '{job_id}' não encontrado.")
+            raise KeyError(f"Study '{job_id}' not found.")
         job.cancel_event.set()
         return {"job_id": job_id, "cancelling": True}
 
@@ -3602,7 +4621,7 @@ class SimulationService:
         with self._lock:
             job = self._study_jobs.get(job_id)
         if job is None:
-            raise KeyError(f"Estudo '{job_id}' não encontrado.")
+            raise KeyError(f"Study '{job_id}' not found.")
         with job.cond:
             recs = [ev["record"] for ev in job.events if ev.get("type") == "evaluation"]
             best = None
@@ -3638,11 +4657,11 @@ class SimulationService:
             }
 
     def iter_study_events(self, job_id: str) -> Iterator[dict[str, Any]]:
-        """Gerador bloqueante para streaming SSE em tempo real de cada avaliação."""
+        """Blocking generator for real-time SSE streaming of each evaluation."""
         with self._lock:
             job = self._study_jobs.get(job_id)
         if job is None:
-            raise KeyError(f"Estudo '{job_id}' não encontrado.")
+            raise KeyError(f"Study '{job_id}' not found.")
 
         cursor = 0
         while True:
@@ -3668,7 +4687,7 @@ class SimulationService:
         job_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Exporta `.yaml`, deck `.in` do Dakota e histórico `.csv` para download na GUI."""
+        """Exports `.yaml`, Dakota `.in` deck, and `.csv` history for download in the GUI."""
         dk_dir = self._dakota_output_dir()
         dk_dir.mkdir(parents=True, exist_ok=True)
         job: _StudyJob | None = None
@@ -3686,7 +4705,7 @@ class SimulationService:
             samples = max(2, int(payload.get("n_samples", 20)))
             n_workers = max(1, int(payload.get("n_workers", 1)))
         else:
-            raise ValueError("Informe `job_id` ou `payload` para exportar artefatos Dakota.")
+            raise ValueError("Provide `job_id` or `payload` to export Dakota artifacts.")
 
         safe_stem = "".join(c if (c.isalnum() or c in "_-") else "_" for c in spec.name) or "study"
         yaml_name = f"{safe_stem}.yaml"
@@ -3828,10 +4847,10 @@ class SimulationService:
 
         return {"output_dir": str(dk_dir.resolve()), "files": files}
 
-    # ==================== SIMULAÇÃO ASSÍNCRONA COM LOG SSE E PARADA ====================
+    # ==================== ASYNCHRONOUS SIMULATION WITH SSE LOG & STOP ====================
 
     def cancel_simulation(self, job_id: str | None = None) -> dict[str, Any]:
-        """Solicita parada imediata da simulação informada (ou da simulação ativa)."""
+        """Requests immediate stop of the specified simulation (or the active simulation)."""
         with self._lock:
             target_id = job_id or self._active_sim_id
             job = self._sim_jobs.get(target_id) if target_id else None
@@ -3845,7 +4864,7 @@ class SimulationService:
                         "type": "log",
                         "ts": ts,
                         "level": "warn",
-                        "message": "Sinal de parada (STOP) enviado — aguardando término seguro da etapa atual...",
+                        "message": "Stop signal (STOP) sent — waiting for the current step to finish safely...",
                     }
                 )
                 job.cond.notify_all()
@@ -3856,7 +4875,7 @@ class SimulationService:
         with self._lock:
             job = self._sim_jobs.get(job_id)
         if job is None:
-            raise KeyError(f"Simulação '{job_id}' não encontrada.")
+            raise KeyError(f"Simulation '{job_id}' not found.")
         with job.cond:
             logs = [ev for ev in job.events if ev.get("type") == "log"]
             return {
@@ -3869,11 +4888,11 @@ class SimulationService:
             }
 
     def iter_simulation_events(self, job_id: str) -> Iterator[dict[str, Any]]:
-        """Gerador SSE de eventos em tempo real (log, progress, done, cancelled, error)."""
+        """Real-time SSE event generator (log, progress, done, cancelled, error)."""
         with self._lock:
             job = self._sim_jobs.get(job_id)
         if job is None:
-            raise KeyError(f"Simulação '{job_id}' não encontrada.")
+            raise KeyError(f"Simulation '{job_id}' not found.")
 
         cursor = 0
         while True:
@@ -3893,11 +4912,11 @@ class SimulationService:
             if is_terminal and cursor >= len(job.events):
                 return
 
-    # ==================== ARQUIVO YAML ÚNICO & VALIDADOR "BANANA" (v0.3.1 / v0.3.2) ====================
+    # ==================== SINGLE YAML FILE & "BANANA" VALIDATOR (v0.3.1 / v0.3.2) ====================
 
     def validate_yaml_text(self, yaml_text: str) -> dict[str, Any]:
-        """Valida YAML de simulação (com diagnóstico 'banana') ou de banco customizado (materiais/grades)."""
-        # Detecção inteligente de templates/bancos YAML customizados (materiais ou grades)
+        """Validates a simulation YAML (with 'banana' diagnostics) or a custom database (materials/grids)."""
+        # Smart detection of custom YAML templates/databases (materials or spacer grids)
         try:
             raw_probe = yaml.safe_load(yaml_text)
         except yaml.YAMLError:
@@ -3920,8 +4939,8 @@ class SimulationService:
                         else []
                     )
                     summary_lines = [
-                        f"Banco de Materiais válido ({len(mdb.list_names())} materiais disponíveis após mesclagem).",
-                        f"Entradas definidas neste arquivo: {', '.join(str(k) for k in added_mats) or '(apenas presets)'}",
+                        f"Valid Materials Database ({len(mdb.list_names())} materials available after merge).",
+                        f"Entries defined in this file: {', '.join(str(k) for k in added_mats) or '(presets only)'}",
                     ]
                     for mk in added_mats[:8]:
                         m = mdb.get(str(mk))
@@ -3931,19 +4950,19 @@ class SimulationService:
                             f"k(1200K)={m.conductivity(1200.0):.2f} W/(m·K)"
                         )
                     summary_lines.append(
-                        "Salve como `.yaml` e aponte em `fuel.materials_db` ou em Opções Avançadas -> Materiais."
+                        "Save as `.yaml` and reference it in `fuel.materials_db` or under Advanced Options -> Materials."
                     )
                     return {
                         "ok": True,
                         "mode": "materials_db",
                         "case_name": "materials_db",
-                        "description": "Banco customizado de materiais sólidos",
+                        "description": "Custom solid materials database",
                         "summary_lines": summary_lines,
                     }
                 except Exception as exc:  # noqa: BLE001
                     return {
                         "ok": False,
-                        "error": f"Erro ao validar banco de materiais YAML:\n{exc}",
+                        "error": f"Error validating YAML materials database:\n{exc}",
                         "n_issues": 1,
                         "has_banana": False,
                         "issues": [],
@@ -3965,22 +4984,22 @@ class SimulationService:
                         else []
                     )
                     summary_lines = [
-                        f"Banco de Grades válido ({len(gdb.list_templates())} templates, {len(gdb.list_banks())} bancos após mesclagem).",
-                        f"Templates neste arquivo: {', '.join(str(k) for k in added_tpls) or '(nenhum)'}",
-                        f"Bancos axiais neste arquivo: {', '.join(str(k) for k in added_banks) or '(nenhum)'}",
-                        "Salve como `.yaml` e aponte em `spacer_grids.grids_db` ou em Opções Avançadas -> Grade Espaçadora.",
+                        f"Valid Spacer-Grid Database ({len(gdb.list_templates())} templates, {len(gdb.list_banks())} banks after merge).",
+                        f"Templates in this file: {', '.join(str(k) for k in added_tpls) or '(none)'}",
+                        f"Axial banks in this file: {', '.join(str(k) for k in added_banks) or '(none)'}",
+                        "Save as `.yaml` and reference it in `spacer_grids.grids_db` or under Advanced Options -> Spacer Grid.",
                     ]
                     return {
                         "ok": True,
                         "mode": "grids_db",
                         "case_name": "grids_db",
-                        "description": "Banco customizado de grades espaçadoras",
+                        "description": "Custom spacer-grid database",
                         "summary_lines": summary_lines,
                     }
                 except Exception as exc:  # noqa: BLE001
                     return {
                         "ok": False,
-                        "error": f"Erro ao validar banco de grades YAML:\n{exc}",
+                        "error": f"Error validating YAML spacer-grid database:\n{exc}",
                         "n_issues": 1,
                         "has_banana": False,
                         "issues": [],
@@ -4008,44 +5027,44 @@ class SimulationService:
 
         op = sim.operating
         lines: list[str] = [
-            f"Caso: {sim.case.name} (modo: {sim.mode})",
-            f"Pressão saída: {op.pressure_out * 1e-6:.3f} MPa | T_entrada: {op.t_inlet - 273.15:.2f} °C ({op.t_inlet:.2f} K)",
+            f"Case: {sim.case.name} (mode: {sim.mode})",
+            f"Outlet pressure: {op.pressure_out * 1e-6:.3f} MPa | T_inlet: {op.t_inlet - 273.15:.2f} °C ({op.t_inlet:.2f} K)",
         ]
         if sim.mode == "core" and sim.core is not None:
             c = sim.core
             n_active = sum(1 for row in c.core_mask for cell in row if cell)
             lines.append(
-                f"Núcleo: {n_active} elementos ({len(c.core_mask)}×{len(c.core_mask[0])}), "
-                f"simetria={c.symmetry}, fidelidade base={c.default_fidelity}, n_z={c.n_z}, "
+                f"Core: {n_active} assemblies ({len(c.core_mask)}×{len(c.core_mask[0])}), "
+                f"symmetry={c.symmetry}, base fidelity={c.default_fidelity}, n_z={c.n_z}, "
                 f"H={c.assembly.height:.3f} m"
             )
             if c.assembly_types:
                 names = ", ".join(t.name for t in c.assembly_types)
                 lines.append(
-                    f"Heterogêneo (v0.3.2): {len(c.assembly_types)} tipo(s) customizado(s) [{names}]"
+                    f"Heterogeneous (v0.3.2): {len(c.assembly_types)} custom type(s) [{names}]"
                 )
             if op.total_power is not None and op.total_mass_flow is not None:
                 lines.append(
-                    f"Potência total: {op.total_power * 1e-6:.2f} MW | Vazão total: {op.total_mass_flow:.2f} kg/s"
+                    f"Total power: {op.total_power * 1e-6:.2f} MW | Total flow rate: {op.total_mass_flow:.2f} kg/s"
                 )
         elif sim.mode == "bundle" and sim.bundle is not None:
             b = sim.bundle
             lines.append(
-                f"Feixe {b.n_rods}×{b.n_rods}: P={b.pitch * 1e3:.2f} mm, D={b.rod_diameter * 1e3:.2f} mm, "
-                f"H={b.height:.3f} m, n_z={b.n_z}, tubos guias={len(b.guide_tube_positions)}"
+                f"Bundle {b.n_rods}×{b.n_rods}: P={b.pitch * 1e3:.2f} mm, D={b.rod_diameter * 1e3:.2f} mm, "
+                f"H={b.height:.3f} m, n_z={b.n_z}, guide tubes={len(b.guide_tube_positions)}"
             )
             if op.q_rod_avg is not None:
-                lines.append(f"Potência linear média: {op.q_rod_avg * 1e-3:.2f} kW/m")
+                lines.append(f"Average linear power: {op.q_rod_avg * 1e-3:.2f} kW/m")
             elif op.total_power is not None:
-                lines.append(f"Potência total: {op.total_power * 1e-3:.2f} kW")
+                lines.append(f"Total power: {op.total_power * 1e-3:.2f} kW")
         elif sim.mode == "psbt" and sim.psbt is not None:
             p = sim.psbt
             lines.append(
                 f"Benchmark PSBT: {p.benchmark.upper()} (run_id={p.run_id or 'custom'}), n_z={p.n_z}"
             )
         lines.append(
-            f"Solver: bifásico={sim.solver.two_phase}, void={sim.solver.void_model}, "
-            f"CHF={sim.solver.chf_model}, vareta 1D={sim.fuel.enabled} "
+            f"Solver: two-phase={sim.solver.two_phase}, void={sim.solver.void_model}, "
+            f"CHF={sim.solver.chf_model}, 1D rod={sim.fuel.enabled} "
             f"({sim.fuel.fuel_material} / {sim.fuel.clad_material})"
         )
         return {
@@ -4116,14 +5135,17 @@ class SimulationService:
         return session, assembly, total_power_w
 
     def get_coupling_status(self) -> dict[str, Any]:
-        """Retorna disponibilidade das dependências opcionais e opções do Estúdio v0.5.0."""
+        """Returns availability of optional dependencies and v0.5.0 Studio options."""
         from pysubchannel import __version__
         from pysubchannel.coupling import PRECICE_SCENARIOS, get_coupling_availability
 
         avail = get_coupling_availability()
+        avail["docker"] = shutil.which("docker") is not None
         return {
             "version": __version__,
             "dependencies": avail,
+            "openmc_cross_sections_env": os.environ.get("OPENMC_CROSS_SECTIONS", ""),
+            "openmc_chain_file_env": os.environ.get("OPENMC_CHAIN_FILE", ""),
             "precice_scenarios": list(PRECICE_SCENARIOS),
             "relaxation_schemes": ["picard", "robbins_monro", "aitken"],
             "fmi_inlet_bc_types": ["enthalpy", "temperature"],
@@ -4131,8 +5153,181 @@ class SimulationService:
             "structural_modes": ["robin_neumann", "dirichlet_deformation"],
         }
 
+    def prepare_openmc_case_from_yaml(
+        self,
+        yaml_text: str,
+        *,
+        case_file: str | Path | None = None,
+        backend_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Prepare single-file OpenMC scripts (and XMLs when backend allows) without running transport."""
+        from pysubchannel.coupling.openmc.builder import prepare_openmc_case
+
+        eff_file = Path(case_file).resolve() if case_file is not None else self.workspace.active_file
+        base_dir = eff_file.parent if eff_file is not None else self.workspace.workdir
+        sim = SimulationInput.from_yaml(
+            yaml_text,
+            source_name=eff_file or "gui_editor.yaml",
+            base_dir=base_dir,
+            source_path=eff_file,
+        )
+        prepared = prepare_openmc_case(
+            sim,
+            workdir=self.workspace.workdir,
+            backend_override=backend_override,
+        )
+        files_out: list[dict[str, Any]] = []
+        preview: dict[str, str] = {}
+        for fp in prepared.generated_files:
+            resolved = fp.resolve()
+            self._allowed_artifact_paths.add(os.path.normcase(str(resolved)))
+            size_b = resolved.stat().st_size if resolved.is_file() else 0
+            files_out.append(
+                {
+                    "name": resolved.name,
+                    "path": str(resolved),
+                    "size_bytes": int(size_b),
+                    "download_url": f"/api/download-artifact?path={quote(str(resolved).replace(os.sep, '/'), safe='')}",
+                }
+            )
+            if resolved.is_file() and size_b <= 200_000 and resolved.suffix.lower() in (".py", ".xml", ".json"):
+                try:
+                    preview[resolved.name] = resolved.read_text(encoding="utf-8")[:16_000]
+                except OSError:
+                    pass
+        return {
+            "ok": True,
+            "case_name": prepared.case_name,
+            "status": prepared.status,
+            "xml_generated": bool(prepared.xml_generated),
+            "backend_requested": prepared.backend_requested,
+            "backend_resolved": prepared.backend_resolved,
+            "openmc_dir": str(prepared.openmc_dir),
+            "result_dir": str(prepared.result_dir),
+            "files": files_out,
+            "preview": preview,
+            "message": prepared.message,
+        }
+
+    def start_openmc_coupling_job(
+        self,
+        yaml_text: str,
+        *,
+        case_file: str | Path | None = None,
+        run_immediately: bool | None = None,
+        run_mode: str | None = None,
+        backend_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Start an async single-file OpenMC prepare/coupled/isothermal/depletion job streaming SSE."""
+        from pysubchannel.coupling.openmc.runner import run_openmc_workflow
+
+        eff_file = Path(case_file).resolve() if case_file is not None else self.workspace.active_file
+        base_dir = eff_file.parent if eff_file is not None else self.workspace.workdir
+        sim = SimulationInput.from_yaml(
+            yaml_text,
+            source_name=eff_file or "gui_editor.yaml",
+            base_dir=base_dir,
+            source_path=eff_file,
+        )
+        with self._lock:
+            prev_id = self._active_sim_id
+            prev_job = self._sim_jobs.get(prev_id) if prev_id else None
+        if prev_job is not None and prev_job.status == "running":
+            prev_job.cancel_event.set()
+
+        job_id = uuid.uuid4().hex[:12]
+        job = _SimJob(job_id=job_id, preset=sim.case.name)
+        with self._lock:
+            self._sim_jobs[job_id] = job
+            self._active_sim_id = job_id
+
+        def _push(ev: dict[str, Any]) -> None:
+            with job.cond:
+                job.events.append(ev)
+                job.cond.notify_all()
+
+        def _worker() -> None:
+            try:
+                wf = run_openmc_workflow(
+                    sim,
+                    run_immediately=run_immediately,
+                    run_mode=run_mode,
+                    backend=backend_override,
+                    workdir=self.workspace.workdir,
+                    progress_callback=lambda ev: _push(ev),
+                    cancel_event=job.cancel_event,
+                )
+                for fp in wf.prepared.generated_files:
+                    self._allowed_artifact_paths.add(os.path.normcase(str(fp.resolve())))
+                for fp in wf.exported_files.values():
+                    self._allowed_artifact_paths.add(os.path.normcase(str(fp.resolve())))
+
+                if wf.status == "cancelled":
+                    with job.cond:
+                        job.status = "cancelled"
+                        job.error = wf.message
+                        job.events.append({"type": "cancelled", "message": wf.message})
+                        job.cond.notify_all()
+                    return
+
+                done_payload: dict[str, Any]
+                if wf.status == "completed":
+                    loaded = self.load_result_dir(str(wf.prepared.result_dir))
+                    done_payload = dict(loaded.get("result") or loaded)
+                    done_payload["openmc_workflow"] = {
+                        "status": wf.status,
+                        "openmc_dir": str(wf.prepared.openmc_dir),
+                        "xml_generated": wf.prepared.xml_generated,
+                        "k_eff": wf.k_eff,
+                        "k_eff_std": wf.k_eff_std,
+                        "converged": wf.converged,
+                        "iterations": wf.iterations,
+                        "burnup_history": list(wf.burnup_history),
+                        "coupling_history": list(wf.coupling_history),
+                        "message": wf.message,
+                    }
+                else:
+                    done_payload = {
+                        "openmc_workflow": {
+                            "status": wf.status,
+                            "openmc_dir": str(wf.prepared.openmc_dir),
+                            "xml_generated": wf.prepared.xml_generated,
+                            "message": wf.message,
+                            "files": [
+                                {
+                                    "name": p.name,
+                                    "path": str(p),
+                                    "download_url": f"/api/download-artifact?path={quote(str(p).replace(os.sep, '/'), safe='')}",
+                                }
+                                for p in wf.prepared.generated_files
+                            ],
+                        }
+                    }
+
+                with job.cond:
+                    job.result = done_payload
+                    job.status = "done"
+                    job.events.append({"type": "done", "result": done_payload})
+                    job.cond.notify_all()
+            except Exception as exc:  # noqa: BLE001
+                ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                _push({"type": "log", "ts": ts, "level": "error", "message": str(exc)})
+                with job.cond:
+                    job.status = "error"
+                    job.error = str(exc)
+                    job.events.append({"type": "error", "error": str(exc)})
+                    job.cond.notify_all()
+
+        threading.Thread(target=_worker, name=f"openmc-sim-{job_id}", daemon=True).start()
+        return {
+            "job_id": job_id,
+            "preset": sim.case.name,
+            "mode": sim.mode,
+            "status": "running",
+        }
+
     def run_coupling_openmc_demo(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Executa acoplamento OpenMC (surrogate) 1:1 com estudo GCI opcional."""
+        """Runs a 1:1 OpenMC (surrogate) coupling with an optional GCI study."""
         from pysubchannel.coupling import (
             OpenMCCoupler,
             OpenMCCouplingConfig,
@@ -4144,7 +5339,7 @@ class SimulationService:
         n_z = max(4, min(int(payload.get("n_z", 12)), 36))
         scheme = str(payload.get("relaxation_scheme", "aitken")).strip().lower()
         if scheme not in ("picard", "robbins_monro", "aitken"):
-            raise ValueError(f"relaxation_scheme inválido: '{scheme}'.")
+            raise ValueError(f"Invalid relaxation_scheme: '{scheme}'.")
         omega = max(0.05, min(float(payload.get("omega", 0.5)), 1.0))
         max_iter = max(2, min(int(payload.get("max_iterations", 15)), 50))
         mc_noise = max(0.0, min(float(payload.get("mc_noise_rel", 0.0)), 0.05))
@@ -4210,7 +5405,7 @@ class SimulationService:
                 or len(raw_levels) != 3
                 or len({int(v) for v in raw_levels}) != 3
             ):
-                raise ValueError("gci_levels deve conter 3 inteiros distintos (ex.: [6, 12, 24]).")
+                raise ValueError("gci_levels must contain 3 distinct integers (e.g., [6, 12, 24]).")
             levels = sorted(max(4, min(int(v), 36)) for v in raw_levels)
             qoi_vals: dict[str, list[float]] = {
                 "T_out_max_K": [],
@@ -4305,13 +5500,13 @@ class SimulationService:
         }
 
     def generate_coupling_precice_config(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Gera e salva `precice-config-<scenario>.xml` no diretório de saída."""
+        """Generates and saves `precice-config-<scenario>.xml` in the output directory."""
         from pysubchannel.coupling import PRECICE_SCENARIOS, generate_precice_config_xml
 
         scenario = str(payload.get("scenario", "three_way_openfoam_subchannel_offbeat")).strip()
         if scenario not in PRECICE_SCENARIOS:
             raise ValueError(
-                f"Cenário preCICE inválido: '{scenario}'. Use um de {list(PRECICE_SCENARIOS)}."
+                f"Invalid preCICE scenario: '{scenario}'. Use one of {list(PRECICE_SCENARIOS)}."
             )
         tw = max(1.0e-4, float(payload.get("time_window_size", 0.1)))
         max_t = max(tw, float(payload.get("max_time", 1.0)))
@@ -4339,7 +5534,7 @@ class SimulationService:
         }
 
     def run_coupling_precice_demo(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Executa demonstração determinística preCICE 2/3/4-way em memória."""
+        """Runs a deterministic in-memory 2/3/4-way preCICE demonstration."""
         from pysubchannel.coupling import (
             PRECICE_SCENARIOS,
             InMemoryPreciceBroker,
@@ -4355,7 +5550,7 @@ class SimulationService:
         scenario = str(payload.get("scenario", "three_way_openfoam_subchannel_offbeat")).strip()
         if scenario not in PRECICE_SCENARIOS:
             raise ValueError(
-                f"Cenário preCICE inválido: '{scenario}'. Use um de {list(PRECICE_SCENARIOS)}."
+                f"Invalid preCICE scenario: '{scenario}'. Use one of {list(PRECICE_SCENARIOS)}."
             )
         cfd_inlet_mode = str(payload.get("cfd_inlet_mode", "mass_flow_enthalpy")).strip()
         structural_mode = str(payload.get("structural_mode", "robin_neumann")).strip()
@@ -4500,11 +5695,11 @@ class SimulationService:
         fields_list: list[str] = []
         if has_cfd:
             fields_list.append(
-                f"CFD Inlet ({cfd_inlet_mode}) & PressureOut vetorial (OpenFOAM↔PySubchannel)"
+                f"CFD Inlet ({cfd_inlet_mode}) & vector PressureOut (OpenFOAM↔PySubchannel)"
             )
         if has_off:
             fields_list.append(
-                f"Estrutural ({structural_mode}): delta_r_clad, t_bulk, htc, pressure"
+                f"Structural ({structural_mode}): delta_r_clad, t_bulk, htc, pressure"
             )
         return {
             "scenario": scenario,
@@ -4532,7 +5727,7 @@ class SimulationService:
         }
 
     def export_coupling_fmi_package(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Gera `modelDescription.xml` e pacote `.fmu` portátil no diretório de saída."""
+        """Generates `modelDescription.xml` and a portable `.fmu` package in the output directory."""
         from pysubchannel.coupling import (
             FMU_VARIABLES,
             export_fmu,
@@ -4541,7 +5736,7 @@ class SimulationService:
 
         inlet_bc_type = str(payload.get("inlet_bc_type", "enthalpy")).strip().lower()
         if inlet_bc_type not in ("enthalpy", "temperature"):
-            raise ValueError("inlet_bc_type deve ser 'enthalpy' ou 'temperature'.")
+            raise ValueError("inlet_bc_type must be 'enthalpy' or 'temperature'.")
         raw_name = str(payload.get("model_name", "PySubchannelFMU")).strip()
         model_name = "".join(ch for ch in raw_name if ch.isalnum() or ch in ("_", "-")) or "PySubchannelFMU"
 
@@ -4592,7 +5787,7 @@ class SimulationService:
         }
 
     def run_coupling_fmi_demo(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Executa co-simulação FMI 2.0 CS com `SimplePrimaryLoopModel`."""
+        """Runs an FMI 2.0 CS co-simulation with `SimplePrimaryLoopModel`."""
         from pysubchannel.coupling import (
             FMICoSimMaster,
             PySubchannelFMUSlave,
@@ -4601,7 +5796,7 @@ class SimulationService:
 
         inlet_bc_type = str(payload.get("inlet_bc_type", "enthalpy")).strip().lower()
         if inlet_bc_type not in ("enthalpy", "temperature"):
-            raise ValueError("inlet_bc_type deve ser 'enthalpy' ou 'temperature'.")
+            raise ValueError("inlet_bc_type must be 'enthalpy' or 'temperature'.")
         t_end = max(0.5, min(float(payload.get("t_end", 4.0)), 20.0))
         dt = max(0.1, min(float(payload.get("dt", 0.5)), 2.0))
         implicit = bool(payload.get("implicit", False))

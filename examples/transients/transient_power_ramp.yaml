@@ -1,9 +1,9 @@
-# PySubchannel v0.5.3 — Transiente: Rampa de Potência (+25% em 4 s)
+# PySubchannel v0.6.0 — Transient: Power Ramp (+25% in 4 s)
 
 case:
   is_example: true
   name: transient_power_ramp
-  description: "Elevação controlada de potência térmica de 100% para 125% em 4 s (feixe PWR 3x3)"
+  description: "Controlled thermal power ramp from 100% to 125% in 4 s (3x3 PWR bundle)"
 
 geometry:
   type: bundle

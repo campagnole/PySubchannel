@@ -1,10 +1,10 @@
-# Banco de Dados Modular de Cinetica Pontual 0D e Calor de Decaimento — PySubchannel
-# Todas as grandezas estao estritamente em unidades SI (s, 1/s, MeV, adimensional).
+# Modular Database of 0D Point Kinetics and Decay Heat — PySubchannel
+# All quantities are strictly in SI units (s, 1/s, MeV, dimensionless).
 schema_version: 1
 
 delayed_neutron_presets:
   u235_thermal_keepin:
-    display_name: "U-235 termico (Keepin, 1965 — 6 grupos)"
+    display_name: "Thermal U-235 (Keepin, 1965 — 6 groups)"
     citation: "Keepin, G. R. (1965), Physics of Nuclear Kinetics, Addison-Wesley, Reading, MA."
     beta_total: 0.00650
     lambda_gen: 2.0e-5
@@ -12,7 +12,7 @@ delayed_neutron_presets:
     lambda_i: [0.0124, 0.0305, 0.111, 0.301, 1.14, 3.01]
 
   pu239_thermal_keepin:
-    display_name: "Pu-239 termico (Keepin, 1965 — 6 grupos)"
+    display_name: "Thermal Pu-239 (Keepin, 1965 — 6 groups)"
     citation: "Keepin, G. R. (1965), Physics of Nuclear Kinetics, Addison-Wesley, Reading, MA."
     beta_total: 0.00210
     lambda_gen: 2.0e-5
@@ -20,16 +20,16 @@ delayed_neutron_presets:
     lambda_i: [0.0128, 0.0301, 0.124, 0.325, 1.12, 2.69]
 
   pwr_uo2_boc:
-    display_name: "PWR UO2 Inicio de Ciclo (BOC, beta_eff = 650 pcm)"
-    citation: "Baseado em Keepin (1965) para U-235 termico (parametros tipicos PWR BOC)."
+    display_name: "PWR UO2 Beginning of Cycle (BOC, beta_eff = 650 pcm)"
+    citation: "Based on Keepin (1965) for thermal U-235 (typical PWR BOC parameters)."
     beta_total: 0.00650
     lambda_gen: 2.0e-5
     beta_i: [0.0002145, 0.0014235, 0.0012740, 0.0025675, 0.0007475, 0.0002730]
     lambda_i: [0.0124, 0.0305, 0.111, 0.301, 1.14, 3.01]
 
   pwr_uo2_eoc:
-    display_name: "PWR UO2 Fim de Ciclo (EOC, beta_eff = 520 pcm)"
-    citation: "Mistura ponderada 65% U-235 / 35% Pu-239 baseada em Keepin (1965) escalada para beta_eff = 0.00520."
+    display_name: "PWR UO2 End of Cycle (EOC, beta_eff = 520 pcm)"
+    citation: "Weighted 65% U-235 / 35% Pu-239 mixture based on Keepin (1965) scaled to beta_eff = 0.00520."
     beta_total: 0.00520
     lambda_gen: 2.0e-5
     beta_i: [0.00017524, 0.00128258, 0.00104650, 0.00192842, 0.00054522, 0.00022204]
@@ -37,8 +37,8 @@ delayed_neutron_presets:
 
 decay_heat_presets:
   ans51_1979_u235_thermal:
-    display_name: "ANSI/ANS-5.1-1979 — U-235 termico (23 grupos)"
-    citation: "ANSI/ANS-5.1-1979, Table 9 (American Nuclear Society); reproduzido em US NRC NUREG/CR-5535 (RELAP5) e ANL/RERTR/TM-06/01."
+    display_name: "ANSI/ANS-5.1-1979 — Thermal U-235 (23 groups)"
+    citation: "ANSI/ANS-5.1-1979, Table 9 (American Nuclear Society); reproduced in US NRC NUREG/CR-5535 (RELAP5) and ANL/RERTR/TM-06/01."
     format: alpha_lambda
     q_fission_mev: 200.0
     alpha_mev_per_fission_s: [
@@ -55,8 +55,8 @@ decay_heat_presets:
     ]
 
   ans73_11g:
-    display_name: "Draft ANS-5.1 (1971/1973) — 11 grupos (RELAP5)"
-    citation: "ANS-5.1 Draft (1971/1973, 'ANS-73'), implementacao classica de 11 grupos em codigos RELAP5."
+    display_name: "Draft ANS-5.1 (1971/1973) — 11 groups (RELAP5)"
+    citation: "ANS-5.1 Draft (1971/1973, 'ANS-73'), classic 11-group implementation in RELAP5 codes."
     format: fraction_lambda
     q_fission_mev: 200.0
     fraction: [
@@ -69,7 +69,7 @@ decay_heat_presets:
     ]
 
 actinides:
-  citation: "ANSI/ANS-5.1-1979 (captura neutronica em U-238: cadeia U-239 -> Np-239)."
+  citation: "ANSI/ANS-5.1-1979 (neutron capture in U-238: U-239 -> Np-239 chain)."
   default_capture_ratio: 0.6
   u239:
     lambda_s_inv: 4.91e-4

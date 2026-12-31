@@ -1,0 +1,24 @@
+# Built-in Spacer Grid Distribution Preset — VERA 17x17 Standard (7 Active Grids)
+# Reference: Godfrey, A. T. (2014), VERA Specifications (CASL-U-2012-0131-004).
+# All geometric dimensions are in strict SI units (m, m^2, degrees, dimensionless).
+schema_version: 1
+id: vera_17x17
+name: "VERA 17×17 Standard (7 active grids)"
+description: "VERA 17x17 Standard (7 active grids along fueled length: 1 Inconel NMV + 6 Zry-4 MV)"
+citation: "Godfrey, A. T. (2014), VERA Specifications (CASL-U-2012-0131-004)"
+reference_height: 3.6576
+scale_with_height: true
+n_grids: 7
+spacing_mode: individual
+bottom_end_distance: 0.01933
+top_end_distance: 0.41511
+definition_mode: individual
+decay_superposition: max
+items:
+  - {template: vera_17x17_end, z_center: 0.01933}
+  - {template: vera_17x17_mid, z_center: 0.63249}
+  - {template: vera_17x17_mid, z_center: 1.15449}
+  - {template: vera_17x17_mid, z_center: 1.67649}
+  - {template: vera_17x17_mid, z_center: 2.19849}
+  - {template: vera_17x17_mid, z_center: 2.72049}
+  - {template: vera_17x17_mid, z_center: 3.24249}

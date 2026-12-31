@@ -20,10 +20,10 @@ def build_graph_coloring_kernel(
     ch_gap_ptr: np.ndarray,
     ch_gap_indices: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Coloração gulosa determinística do grafo lateral para Gauss-Seidel paralelo sem races.
+    """Deterministic greedy graph coloring of the lateral graph for race-free parallel Gauss-Seidel.
 
-    Retorna `(color_ptr, color_nodes)` em CSR: todos os subcanais dentro da mesma cor são
-    mutuamente não-adjacentes e podem ser atualizados em paralelo com `prange`.
+    Returns `(color_ptr, color_nodes)` in CSR format: all subchannels within the same color are
+    mutually non-adjacent and can be updated in parallel with `prange`.
     """
     colors = np.full(n_ch, -1, dtype=np.int32)
     max_deg = 0
@@ -79,7 +79,7 @@ def build_auto_coarse_groups_kernel(
     ch_gap_indices: np.ndarray,
     target_size: int = 24,
 ) -> tuple[np.ndarray, int]:
-    """Agregação BFS determinística do grafo lateral para o espaço grosso de 2 níveis."""
+    """Deterministic BFS aggregation of the lateral graph for the 2-level coarse space."""
     group = np.full(n_ch, -1, dtype=np.int32)
     queue = np.empty(n_ch, dtype=np.int32)
     g_id = 0
@@ -122,7 +122,7 @@ def build_coarse_topology(
     ch_gap_indices: NDArray[np.int32],
     coarse_group: NDArray[np.int32],
 ) -> tuple[NDArray[np.int32], int, NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]:
-    """Prepara índices de grupo grosso e conectividade inter-grupos (uma vez por execução)."""
+    """Prepare coarse-group indices and inter-group connectivity (once per run)."""
     if coarse_group.size == n_ch and n_ch > 0:
         uniq, inv = np.unique(coarse_group, return_inverse=True)
         grp = np.ascontiguousarray(inv, dtype=np.int32)
@@ -184,7 +184,7 @@ def assemble_pressure_correction_coo_transient(
     mass_accum: np.ndarray,
     d_comp: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Monta matriz esparsa SPD (COO) de P' com acumulação temporal e compressibilidade opcionais."""
+    """Assemble SPD sparse matrix (COO) for P' with optional time accumulation and compressibility."""
     n_z = dz.shape[0]
     n_ch = ch_gap_ptr.shape[0] - 1
     n_gap = gap_from.shape[0]
@@ -298,7 +298,7 @@ def solve_pressure_correction_pcg_ssor_transient_kernel(
     max_iter: int = 600,
     omega: float = 1.45,
 ) -> tuple[np.ndarray, float, bool]:
-    """PCG matrix-free com SSOR 3D suportando acumulação temporal e compressibilidade."""
+    """Matrix-free PCG with 3D SSOR supporting time accumulation and compressibility."""
     n_z = dz.shape[0]
     n_ch = ch_gap_ptr.shape[0] - 1
     n_gap = gap_from.shape[0]
@@ -490,7 +490,7 @@ def assemble_pressure_correction_coo(
     d_in: np.ndarray,
     m_tot_target: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Monta matriz esparsa exatamente SPD (COO) de correção de pressão P' (+ pleno opcional)."""
+    """Assemble strictly SPD sparse matrix (COO) for pressure correction P' (+ optional plenum)."""
     n_z = dz.shape[0]
     n_ch = ch_gap_ptr.shape[0] - 1
     n_gap = gap_from.shape[0]
@@ -599,7 +599,7 @@ def solve_pressure_correction_pcg_ssor_kernel(
     max_iter: int = 600,
     omega: float = 1.45,
 ) -> tuple[np.ndarray, float, bool]:
-    """PCG matrix-free com pré-condicionador 3D SSOR (com suporte opcional a pleno uniforme)."""
+    """Matrix-free PCG with 3D SSOR preconditioner (with optional uniform-plenum support)."""
     n_z = dz.shape[0]
     n_ch = ch_gap_ptr.shape[0] - 1
     n_gap = gap_from.shape[0]
@@ -646,7 +646,7 @@ def solve_pressure_correction_pcg_ssor_kernel(
     p = np.empty((n_z, n_ch), dtype=np.float64)
     ap = np.empty((n_z, n_ch), dtype=np.float64)
 
-    # Passo SSOR inicial
+    # Initial SSOR sweep
     for n in range(n_z):
         dzn = dz[n]
         for i in range(n_ch):
@@ -769,7 +769,7 @@ def solve_pressure_correction_pcg_ssor_kernel(
     return x.ravel(), x_pl, False
 
 
-# ==================== KERNELS PARALELOS (prange) DO SOLVER 2-NÍVEIS ====================
+# ==================== PARALLEL KERNELS (prange) FOR 2-LEVEL SOLVER ====================
 
 
 @njit(cache=True, parallel=True)
@@ -1024,10 +1024,10 @@ def _build_rhs_and_factor_line_tdma_parallel(
     d_in: np.ndarray,
     m_tot_target: float,
 ) -> tuple[np.ndarray, float, np.ndarray, np.ndarray, np.ndarray, float]:
-    """Monta RHS e pré-fatora os N_ch sistemas tridiagonais axiais em paralelo (prange).
+    """Assemble RHS and pre-factor the N_ch axial tridiagonal systems in parallel (prange).
 
-    Usa layout transposto `(n_ch, n_z)` para os fatores Thomas `(inv_piv, c_star, sub_diag)`
-    garantindo acesso contíguo na memória L1 durante cada varredura Line-TDMA do PCG.
+    Uses transposed layout `(n_ch, n_z)` for Thomas factors `(inv_piv, c_star, sub_diag)`
+    to guarantee contiguous L1-memory access during each Line-TDMA sweep of PCG.
     """
     n_z = dz.shape[0]
     n_ch = ch_gap_ptr.shape[0] - 1
@@ -1091,7 +1091,7 @@ def _apply_line_tdma_parallel(
     omega_s: float,
     z_out: np.ndarray,
 ) -> float:
-    """Aplica z = omega_s * D_line^{-1} r em paralelo sobre todos os subcanais (prange)."""
+    """Apply z = omega_s * D_line^{-1} r in parallel over all subchannels (prange)."""
     n_z, n_ch = r.shape
     for i in prange(n_ch):
         # Forward substitution
@@ -1101,7 +1101,7 @@ def _apply_line_tdma_parallel(
             y_curr = (r[n, i] - sub_diag[i, n] * y_prev) * inv_piv[i, n]
             z_out[n, i] = y_curr
             y_prev = y_curr
-        # Backward substitution + escala omega_s
+        # Backward substitution + omega_s scaling
         x_next = y_prev
         z_out[n_z - 1, i] = omega_s * x_next
         for n in range(n_z - 2, -1, -1):
@@ -1127,7 +1127,7 @@ def _matvec_p_prime_parallel(
     p_pl: float,
     ap_out: np.ndarray,
 ) -> float:
-    """Produto matriz-vetor simétrico matrix-free Ap = A @ p em paralelo (prange, zero races)."""
+    """Symmetric matrix-free matvec Ap = A @ p in parallel (prange, zero races)."""
     n_z, n_ch = p.shape
     ap_pl = 0.0
 
@@ -1173,7 +1173,7 @@ def _assemble_coarse_galerkin_coo(
     c_to: np.ndarray,
     gap_to_cgap: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Monta a matriz grossa de Galerkin A_c = P^T A P (dimensão N_z * N_grp [+ 1])."""
+    """Assemble the Galerkin coarse matrix A_c = P^T A P (dimension N_z * N_grp [+ 1])."""
     n_z, n_ch = d_ax.shape
     n_gap = d_lat.shape[1]
     n_cgap = c_from.shape[0]
@@ -1281,7 +1281,7 @@ def _restrict_residual_to_coarse(
     use_plenum: bool,
     r_c_out: np.ndarray,
 ) -> None:
-    """Restrição canônica r_c = P^T r (soma sobre os subcanais de cada grupo grosso)."""
+    """Canonical restriction r_c = P^T r (sum over subchannels in each coarse group)."""
     n_z, n_ch = r.shape
     r_c_out.fill(0.0)
     for n in range(n_z):
@@ -1299,7 +1299,7 @@ def _prolong_and_add_parallel(
     n_grp: int,
     z_inout: np.ndarray,
 ) -> None:
-    """Prolongamento constante por peça z += P e_c em paralelo (prange)."""
+    """Piecewise-constant prolongation z += P e_c in parallel (prange)."""
     n_z, n_ch = z_inout.shape
     for i in prange(n_ch):
         gc = coarse_group[i]
@@ -1313,7 +1313,7 @@ def _axpy_residual_parallel(
     az: np.ndarray,
     r_out: np.ndarray,
 ) -> None:
-    """r_out = r_base - az em paralelo."""
+    """r_out = r_base - az in parallel."""
     n_z, n_ch = r_base.shape
     for i in prange(n_ch):
         for n in range(n_z):
@@ -1396,10 +1396,10 @@ def solve_pressure_correction_2level(
     mass_accum: NDArray[np.float64] | None = None,
     d_comp: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], float, bool]:
-    """PCG matrix-free paralelo (prange) com pré-condicionador simétrico V-cycle de 2 níveis.
+    """Parallel matrix-free PCG (prange) with symmetric 2-level V-cycle preconditioner.
 
-    Combina suavizador Line-TDMA axial exato (prange sobre N_ch) e solução exata no espaço
-    grosso de Galerkin A_c = P^T A P (dimensão N_z * N_grp [+ 1]), incondicionalmente SPD.
+    Combines exact axial Line-TDMA smoother (prange over N_ch) with exact solve on the
+    Galerkin coarse space A_c = P^T A P (dimension N_z * N_grp [+ 1]), unconditionally SPD.
     """
     n_z = int(dz.shape[0])
     n_ch = int(ch_gap_ptr.shape[0] - 1)
@@ -1447,7 +1447,7 @@ def solve_pressure_correction_2level(
     if b_norm2 <= 1e-60:
         return x.ravel(), 0.0, True
 
-    # Monta e fatora o operador grosso de Galerkin A_c uma única vez
+    # Assemble and factor the Galerkin coarse operator A_c once
     use_coarse = n_grp >= 1 and n_grp < n_ch
     lu_c = None
     n_c_unknowns = n_z * n_grp + (1 if use_plenum else 0)
@@ -1530,15 +1530,15 @@ def solve_pressure_correction_2level(
         )
 
     def _apply_precond(r_in: NDArray[np.float64], r_pl_in: float) -> float:
-        # Pré-condicionador simétrico V-cycle de 2 níveis (incondicionalmente SPD para 0 < omega_s < 1):
-        # 1) Pré-suavização Line-TDMA axial em paralelo
+        # Symmetric 2-level V-cycle preconditioner (unconditionally SPD for 0 < omega_s < 1):
+        # 1) Parallel axial Line-TDMA pre-smoothing
         z_pl_val = _apply_line_tdma_parallel(
             r_in, r_pl_in, inv_piv, c_star, sub_diag, use_plenum, inv_pl_diag, omega_s, z
         )
         if lu_c is None:
             return z_pl_val
 
-        # 2) Correção exata no espaço grosso de Galerkin A_c = P^T A P
+        # 2) Exact correction on the Galerkin coarse space A_c = P^T A P
         az_pl = _matvec(z, z_pl_val, az)
         _axpy_residual_parallel(r_in, az, r_tmp)
         r_pl_tmp = r_pl_in - az_pl
@@ -1548,7 +1548,7 @@ def solve_pressure_correction_2level(
         if use_plenum:
             z_pl_val += float(e_c[n_z * n_grp])
 
-        # 3) Pós-suavização simétrica Line-TDMA axial
+        # 3) Symmetric axial Line-TDMA post-smoothing
         az_pl = _matvec(z, z_pl_val, az)
         _axpy_residual_parallel(r_in, az, r_tmp)
         r_pl_tmp = r_pl_in - az_pl
@@ -1568,7 +1568,7 @@ def solve_pressure_correction_2level(
 
     for pcg_it in range(max_iter):
         if cancel_event is not None and (pcg_it & 3) == 0 and cancel_event.is_set():
-            raise SimulationCancelledError("Simulação interrompida durante o solver PCG 2-níveis.")
+            raise SimulationCancelledError("Simulation interrupted during the 2-level PCG solver.")
         ap_pl = _matvec(p, p_pl, ap)
         p_ap = _dot_2d_parallel(p, ap) + (p_pl * ap_pl if use_plenum else 0.0)
         if p_ap <= 1e-60:
@@ -1619,21 +1619,21 @@ def solve_pressure_correction_pyamg(
     mass_accum: NDArray[np.float64] | None = None,
     d_comp: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], float, bool]:
-    """Resolve o sistema SPD de correção de pressão P' via AMG (pyamg, dependência opcional MIT).
+    """Solve the SPD pressure-correction system P' via AMG (pyamg, optional MIT dependency).
 
-    Usa suavizador Gauss-Seidel simétrico (garantindo pré-condicionador SPD para CG) e reutiliza
-    a hierarquia AMG em `amg_cache` por até 6 iterações externas SIMPLE quando dimensão e modo de
-    pleno são mantidos, reconstruindo automaticamente se não convergir.
+    Uses a symmetric Gauss-Seidel smoother (ensuring an SPD preconditioner for CG) and reuses
+    the AMG hierarchy in `amg_cache` for up to 6 outer SIMPLE iterations when matrix size and
+    plenum mode remain unchanged, rebuilding automatically if it fails to converge.
     """
     if cancel_event is not None and cancel_event.is_set():
-        raise SimulationCancelledError("Simulação interrompida antes do solver AMG (pyamg).")
+        raise SimulationCancelledError("Simulation interrupted before the AMG (pyamg) solver.")
 
     try:
         import pyamg
     except ImportError as exc:
         raise ImportError(
-            "O solver linear 'pcg_pyamg' requer o pacote opcional `pyamg` (MIT). "
-            'Instale com `pip install -e ".[fullcore]"` ou `pip install pyamg`.'
+            "The 'pcg_pyamg' linear solver requires the optional `pyamg` package (MIT). "
+            'Install with `pip install -e ".[fullcore]"` or `pip install pyamg`.'
         ) from exc
 
     from scipy.sparse.linalg import cg
@@ -1694,7 +1694,7 @@ def solve_pressure_correction_pyamg(
 
     def _cg_cancel_cb(_xk: NDArray[np.float64]) -> None:
         if cancel_event is not None and cancel_event.is_set():
-            raise SimulationCancelledError("Simulação interrompida durante o solver AMG (pyamg).")
+            raise SimulationCancelledError("Simulation interrupted during the AMG (pyamg) solver.")
 
     cb = _cg_cancel_cb if cancel_event is not None else None
     cache_key = (n_unknowns, bool(use_plenum))
@@ -1728,7 +1728,7 @@ def solve_pressure_correction_pyamg(
 
         if not ok and not rebuilt_now:
             if cancel_event is not None and cancel_event.is_set():
-                raise SimulationCancelledError("Simulação interrompida durante reconstrução AMG.")
+                raise SimulationCancelledError("Simulation interrupted during AMG rebuild.")
             precond = _build_amg_precond()
             if amg_cache is not None:
                 amg_cache["key"] = cache_key
@@ -1777,7 +1777,7 @@ def solve_pressure_correction_direct(
     mass_accum: NDArray[np.float64] | None = None,
     d_comp: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], float]:
-    """Resolve o sistema SPD de correção de pressão P' diretamente via SuperLU (casos pequenos)."""
+    """Solve the SPD pressure-correction system P' directly via SuperLU (small cases)."""
     n_z = int(dz.shape[0])
     n_ch = int(ch_gap_ptr.shape[0] - 1)
     n_grid = n_z * n_ch
@@ -1818,19 +1818,19 @@ def solve_pressure_correction_direct(
             m_tot_target,
         )
     if not (np.all(np.isfinite(vals)) and np.all(np.isfinite(rhs))):
-        raise ValueError("Matriz de correção de pressão singular ou não finita.")
+        raise ValueError("Pressure-correction matrix is singular or non-finite.")
     mat = coo_matrix((vals, (rows, cols)), shape=(n_unknowns, n_unknowns)).tocsr()
     diag = mat.diagonal()
     if not (np.all(np.isfinite(diag)) and np.all(np.abs(diag) > 0.0)):
-        raise ValueError("Matriz de correção de pressão singular ou não finita.")
+        raise ValueError("Pressure-correction matrix is singular or non-finite.")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", MatrixRankWarning)
             sol = np.asarray(spsolve(mat, rhs), dtype=np.float64)
     except MatrixRankWarning as exc:
-        raise ValueError("Matriz de correção de pressão singular ou não finita.") from exc
+        raise ValueError("Pressure-correction matrix is singular or non-finite.") from exc
     if not np.all(np.isfinite(sol)):
-        raise ValueError("Matriz de correção de pressão singular ou não finita.")
+        raise ValueError("Pressure-correction matrix is singular or non-finite.")
     if use_plenum:
         return np.ascontiguousarray(sol[:n_grid], dtype=np.float64), float(sol[n_grid])
     return np.ascontiguousarray(sol, dtype=np.float64), 0.0

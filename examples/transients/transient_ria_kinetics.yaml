@@ -1,12 +1,12 @@
-# PySubchannel v0.4.0 — Exemplo Transiente 3: RIA Autolimitado com Cinética Pontual 0D
-# Execute com:
-#   pysubchannel validate examples/transiente_ria_cinetica.yaml --check-build
-#   pysubchannel run examples/transiente_ria_cinetica.yaml
+# PySubchannel v0.6.0 — Transient Example 3: Self-Limiting RIA with 0D Point Kinetics
+# Run with:
+#   pysubchannel validate examples/transients/transient_ria_kinetics.yaml --check-build
+#   pysubchannel run examples/transients/transient_ria_kinetics.yaml
 
 case:
   is_example: true
   name: transiente_ria_cinetica
-  description: "Inserção de reatividade (+250 pcm) autolimitada por feedback Doppler (PKE 6 grupos + ANS-5.1)"
+  description: "Reactivity insertion (+250 pcm) self-limited by Doppler feedback (6-group PKE + ANS-5.1)"
 
 geometry:
   type: bundle

@@ -15,7 +15,7 @@ _FLUID_TABLE_1D_FIELDS = ("t_sat", "h_f", "h_g", "rho_f", "rho_g", "mu_f", "mu_g
 
 @dataclass
 class FluidTable2D:
-    """Tabela 2D (P, h) + curvas 1D de saturação (P) para consulta O(1) em Numba/C++."""
+    """2D (P, h) table + 1D saturation curves (P) for O(1) lookup in Numba/C++."""
 
     p_min: float
     p_max: float
@@ -23,13 +23,13 @@ class FluidTable2D:
     h_min: float
     h_max: float
     dh: float
-    # Campos 2D (P, h): shape (n_p, n_h)
+    # 2D fields (P, h): shape (n_p, n_h)
     rho: NDArray[np.float64]
     temp: NDArray[np.float64]
     mu: NDArray[np.float64]
     k: NDArray[np.float64]
     cp: NDArray[np.float64]
-    # Curvas de saturação 1D (P): shape (n_p,)
+    # 1D saturation curves (P): shape (n_p,)
     t_sat: NDArray[np.float64]     # [K]
     h_f: NDArray[np.float64]       # [J/kg]
     h_g: NDArray[np.float64]       # [J/kg]
@@ -37,10 +37,10 @@ class FluidTable2D:
     rho_g: NDArray[np.float64]     # [kg/m^3]
     mu_f: NDArray[np.float64]      # [Pa.s]
     mu_g: NDArray[np.float64]      # [Pa.s]
-    sigma: NDArray[np.float64]     # Tensão superficial [N/m]
+    sigma: NDArray[np.float64]     # Surface tension [N/m]
 
     def save_npz(self, path: str | Path, *, compressed: bool = False) -> Path:
-        """Serializa a tabela em formato binário `.npz` para carregamento rápido (< 5 ms)."""
+        """Serialize the table in binary `.npz` format for fast loading (< 5 ms)."""
         target = Path(path)
         if target.suffix.lower() != ".npz":
             target = target.with_suffix(".npz")
@@ -76,7 +76,7 @@ class FluidTable2D:
         try:
             tmp_path.replace(target)
         except PermissionError:
-            # No Windows, dois workers paralelos podem criar o mesmo cache simultaneamente.
+            # On Windows, two parallel workers may create the same cache simultaneously.
             if target.exists():
                 tmp_path.unlink(missing_ok=True)
             else:
@@ -85,31 +85,31 @@ class FluidTable2D:
 
     @classmethod
     def load_npz(cls, path: str | Path) -> FluidTable2D:
-        """Carrega uma tabela termodinâmica binária `.npz` garantindo arrays float64 contíguos."""
+        """Load a binary `.npz` thermodynamic table ensuring contiguous float64 arrays."""
         src = Path(path)
         if not src.exists():
-            raise FileNotFoundError(f"Arquivo de tabela termodinâmica não encontrado: {src}")
+            raise FileNotFoundError(f"Thermodynamic table file not found: {src}")
 
         with np.load(src, allow_pickle=False) as data:
             if "format_version" not in data or "bounds" not in data:
-                raise ValueError(f"Arquivo `.npz` inválido ou incompleto: {src}")
+                raise ValueError(f"Invalid or incomplete `.npz` file: {src}")
 
             version = int(np.asarray(data["format_version"]).ravel()[0])
             if version != _FLUID_TABLE_FORMAT_VERSION:
                 raise ValueError(
-                    f"Versão de formato FluidTable2D não suportada: {version} "
-                    f"(esperado {_FLUID_TABLE_FORMAT_VERSION})."
+                    f"Unsupported FluidTable2D format version: {version} "
+                    f"(expected {_FLUID_TABLE_FORMAT_VERSION})."
                 )
 
             bounds = np.asarray(data["bounds"], dtype=np.float64).ravel()
             if bounds.shape != (6,):
-                raise ValueError(f"Metadados 'bounds' inválidos em {src}: shape {bounds.shape}.")
+                raise ValueError(f"Invalid 'bounds' metadata in {src}: shape {bounds.shape}.")
 
             missing = [
                 k for k in (*_FLUID_TABLE_2D_FIELDS, *_FLUID_TABLE_1D_FIELDS) if k not in data
             ]
             if missing:
-                raise ValueError(f"Campos ausentes em {src}: {', '.join(missing)}")
+                raise ValueError(f"Missing fields in {src}: {', '.join(missing)}")
 
             arrays_2d = {
                 k: np.ascontiguousarray(data[k], dtype=np.float64) for k in _FLUID_TABLE_2D_FIELDS
@@ -120,14 +120,14 @@ class FluidTable2D:
 
         shape_2d = arrays_2d["rho"].shape
         if len(shape_2d) != 2 or shape_2d[0] < 2 or shape_2d[1] < 2:
-            raise ValueError(f"Shape 2D inválido para FluidTable2D: {shape_2d}.")
+            raise ValueError(f"Invalid 2D shape for FluidTable2D: {shape_2d}.")
         for name, arr in arrays_2d.items():
             if arr.shape != shape_2d:
-                raise ValueError(f"Campo 2D '{name}' tem shape {arr.shape}, esperado {shape_2d}.")
+                raise ValueError(f"2D field '{name}' has shape {arr.shape}, expected {shape_2d}.")
         for name, arr in arrays_1d.items():
             if arr.shape != (shape_2d[0],):
                 raise ValueError(
-                    f"Campo 1D '{name}' tem shape {arr.shape}, esperado ({shape_2d[0]},)."
+                    f"1D field '{name}' has shape {arr.shape}, expected ({shape_2d[0]},)."
                 )
 
         return cls(
@@ -144,7 +144,7 @@ class FluidTable2D:
 
 @dataclass
 class SubchannelState:
-    """Campos termohidráulicos monofásicos e bifásicos em layout SoA."""
+    """Single-phase and two-phase thermal-hydraulic fields in SoA layout."""
 
     # Shape: (n_z + 1, n_ch)
     pressure: NDArray[np.float64]
@@ -152,9 +152,9 @@ class SubchannelState:
     mass_flow: NDArray[np.float64]
     density: NDArray[np.float64]
     temperature: NDArray[np.float64]
-    quality_eq: NDArray[np.float64]     # Título termodinâmico de equilíbrio x_eq
-    quality_flow: NDArray[np.float64]   # Título real de escoamento x >= 0
-    void_fraction: NDArray[np.float64]  # Fração de vazio alpha in [0, 1]
+    quality_eq: NDArray[np.float64]     # Equilibrium thermodynamic quality x_eq
+    quality_flow: NDArray[np.float64]   # Flow quality x >= 0
+    void_fraction: NDArray[np.float64]  # Void fraction alpha in [0, 1]
 
     # Shape: (n_z + 1, n_gap)
     cross_flow: NDArray[np.float64]
@@ -163,23 +163,23 @@ class SubchannelState:
     linear_power: NDArray[np.float64]
     t_clad_outer: NDArray[np.float64]
     t_fuel_avg: NDArray[np.float64]
-    chf: NDArray[np.float64]            # Fluxo crítico de calor efetivo [W/m^2]
-    dnbr: NDArray[np.float64]           # Razão DNBR = q''_CHF,eff / q''_local
-    f_chf_grid: NDArray[np.float64]     # Fator de espaçador aplicado ao CHF (F_s) [-]
+    chf: NDArray[np.float64]            # Effective critical heat flux [W/m^2]
+    dnbr: NDArray[np.float64]           # DNBR ratio = q''_CHF,eff / q''_local
+    f_chf_grid: NDArray[np.float64]     # Spacer grid factor applied to CHF (F_s) [-]
 
-    # Fatores de canal quente dos subcanais
+    # Subchannel hot-channel factors
     f_delta_h: NDArray[np.float64]      # Shape: (n_z + 1, n_ch) — F_dH(z_n, i) [-]
     f_q: NDArray[np.float64]            # Shape: (n_z, n_ch)     — F_Q(z_n, i) [-]
     f_radial: NDArray[np.float64]       # Shape: (n_ch,)         — F_R(i) [-]
 
-    # Diagnósticos hidráulicos axiais (velocidade e perda de carga)
+    # Axial hydraulic diagnostics (velocity and pressure drop)
     axial_velocity: NDArray[np.float64]          # Shape: (n_z + 1, n_ch) — u(z_n, i) [m/s]
     pressure_drop_total: NDArray[np.float64]     # Shape: (n_z + 1, n_ch) — P_0 - P_n [Pa]
     pressure_drop_local: NDArray[np.float64]     # Shape: (n_z, n_ch)     — P_n - P_{n+1} [Pa]
-    pressure_drop_friction: NDArray[np.float64]  # Shape: (n_z + 1, n_ch) — DeltaP_irr acum. [Pa]
-    loss_coeff_local: NDArray[np.float64]        # Shape: (n_z, n_ch)     — K_loss local [-]
-    loss_coeff_cum: NDArray[np.float64]          # Shape: (n_z + 1, n_ch) — K_loss acum. [-]
-    k_grid_eff: NDArray[np.float64]              # Shape: (n_z, n_ch)     — K_grid efetivo [-]
+    pressure_drop_friction: NDArray[np.float64]  # Shape: (n_z + 1, n_ch) — cum. DeltaP_irr [Pa]
+    loss_coeff_local: NDArray[np.float64]        # Shape: (n_z, n_ch)     — local K_loss [-]
+    loss_coeff_cum: NDArray[np.float64]          # Shape: (n_z + 1, n_ch) — cum. K_loss [-]
+    k_grid_eff: NDArray[np.float64]              # Shape: (n_z, n_ch)     — effective K_grid [-]
 
     @classmethod
     def allocate(cls, n_z: int, n_ch: int, n_gap: int) -> SubchannelState:
@@ -212,7 +212,7 @@ class SubchannelState:
         )
 
     def copy(self) -> SubchannelState:
-        """Retorna cópia profunda e contígua de todos os campos SoA do estado."""
+        """Return a deep, contiguous copy of all SoA state fields."""
         return SubchannelState(
             pressure=np.ascontiguousarray(self.pressure, dtype=np.float64).copy(),
             enthalpy=np.ascontiguousarray(self.enthalpy, dtype=np.float64).copy(),

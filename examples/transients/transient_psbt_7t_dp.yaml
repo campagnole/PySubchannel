@@ -1,12 +1,12 @@
-# PySubchannel v0.4.0 — Exemplo Transiente 4: Despressurização tipo PSBT 7T-DP com Tubo Aquecedor Inconel 600
-# Execute com:
-#   pysubchannel validate examples/transiente_psbt_7t_dp.yaml --check-build
-#   pysubchannel run examples/transiente_psbt_7t_dp.yaml
+# PySubchannel v0.6.0 — Transient Example 4: PSBT 7T-DP-type Depressurization with Inconel 600 Heater Tube
+# Run with:
+#   pysubchannel validate examples/transients/transient_psbt_7t_dp.yaml --check-build
+#   pysubchannel run examples/transients/transient_psbt_7t_dp.yaml
 
 case:
   is_example: true
   name: transiente_psbt_7t_dp
-  description: "Rampa de despressurização em feixe 5x5 com tubo aquecedor elétrico Inconel 600 + BN"
+  description: "Depressurization ramp in 5x5 bundle with Inconel 600 + BN electric heater tube"
 
 geometry:
   type: bundle

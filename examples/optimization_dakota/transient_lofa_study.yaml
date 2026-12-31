@@ -1,0 +1,68 @@
+# pysubchannel-example: true
+# Embedded Universal Dakota Study — Transient LOFA Safety Margin Optimization
+case:
+  name: transient_lofa_study
+  description: "LOFA transient optimizing initial mass flux for DNBR and peak cladding temperature envelopes."
+  is_example: true
+
+geometry:
+  type: bundle
+  n_rods: 2
+  pitch: 12.6 mm
+  rod_diameter: 9.5 mm
+  height: 2.0 m
+  n_z: 8
+  boundary_condition: symmetry
+
+operating:
+  pressure_out: 15.5 MPa
+  mass_flux: 3200.0
+  t_inlet: 296 C
+  q_rod_avg: 18 kW/m
+  axial_profile: sine
+  radial_profile: uniform
+
+fluid:
+  source: analytic
+
+fuel:
+  enabled: true
+  n_fuel_rings: 5
+  n_clad_rings: 2
+
+transient:
+  enabled: true
+  t_start: 0.0 s
+  t_end: 0.6 s
+  dt: 0.2 s
+  mass_flow_factor:
+    - [0.0, 1.0]
+    - [0.6, 0.75]
+
+dakota:
+  name: lofa_margin_opt
+  pareto_selection: utopia
+  variables:
+    - name: mass_flux
+      type: stepped
+      target: operating.mass_flux
+      lower: 2800.0
+      upper: 3600.0
+      step: 400.0
+  responses:
+    - name: transient.min_dnbr_overall
+      metric: transient.min_dnbr_overall
+      kind: objective
+      sense: maximize
+    - name: transient.max_t_clad_overall_k
+      metric: transient.max_t_clad_overall_k
+      kind: objective
+      sense: minimize
+  algorithm:
+    method: sweep_1d
+    dakota_method: list_parameter_study
+    samples: 3
+  execution:
+    engine: native
+    n_workers: 1
+    artifact_policy: minimal

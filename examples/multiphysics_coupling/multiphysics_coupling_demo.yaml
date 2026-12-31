@@ -1,10 +1,9 @@
-# PySubchannel v0.5.3 — Exemplo Declarativo de Acoplamento Multifísico
+# PySubchannel v0.6.0 — Declarative Multiphysics Coupling Example
 
 case:
   is_example: true
   name: multiphysics_coupling_demo
-  description: Exemplo declarativo autocontido com seção `coupling:` (OpenMC/Serpent,
-    preCICE, FMI, GCI)
+  description: "Self-contained declarative example with `coupling:` section (OpenMC/Serpent, preCICE, FMI, GCI)"
 geometry:
   type: bundle
   n_rods: 3

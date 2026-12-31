@@ -1,4 +1,4 @@
-"""Gerenciador de pasta de trabalho (`workdir`), caso ativo e recentes da GUI (Anel 3, v0.5.3)."""
+"""Workspace (`workdir`), active case, and recent-history manager for the GUI (Ring 3, v0.5.3)."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _list_windows_drives() -> list[str]:
 
 
 class WorkspaceManager:
-    """Mantém pasta de trabalho, arquivo ativo, flag de exemplo protegido e histórico."""
+    """Maintains workspace directory, active file, protected example flag, and history."""
 
     def __init__(
         self,
@@ -122,7 +122,7 @@ class WorkspaceManager:
     def set_workdir(self, path: str | Path) -> Path:
         target = Path(path).expanduser().resolve()
         if target.exists() and not target.is_dir():
-            raise ValueError(f"O caminho informado não é um diretório: '{target}'.")
+            raise ValueError(f"The specified path is not a directory: '{target}'.")
         target.mkdir(parents=True, exist_ok=True)
         self._workdir = target
         self._push_recent_workdir(target)
@@ -170,14 +170,14 @@ class WorkspaceManager:
         }
 
     def get_shortcuts(self) -> list[dict[str, str]]:
-        """Retorna atalhos rápidos deduplicados para o navegador de arquivos embutido."""
+        """Returns deduplicated quick shortcuts for the built-in file browser."""
         home = Path.home()
         candidates: list[tuple[str, Path]] = [
-            ("Pasta de Trabalho", self._workdir),
-            ("Exemplos", get_examples_root()),
-            ("Usuário", home),
-            ("Documentos", home / "Documents"),
-            ("Área de Trabalho", home / "Desktop"),
+            ("Workspace", self._workdir),
+            ("Examples", get_examples_root()),
+            ("User", home),
+            ("Documents", home / "Documents"),
+            ("Desktop", home / "Desktop"),
         ]
         shortcuts: list[dict[str, str]] = []
         seen: set[str] = set()
@@ -196,7 +196,7 @@ class WorkspaceManager:
         return shortcuts
 
     def create_directory(self, parent_path: str | Path, name: str) -> Path:
-        """Cria uma subpasta direta dentro de `parent_path` (bloqueia traversal e `examples/`)."""
+        """Creates a direct subfolder inside `parent_path` (blocks traversal and `examples/`)."""
         raw_name = (name or "").strip()
         if (
             not raw_name
@@ -206,16 +206,16 @@ class WorkspaceManager:
             or ".." in raw_name
         ):
             raise ValueError(
-                f"Nome de pasta inválido: {name!r}. Use apenas o nome simples sem '/', '\\\\' ou '..'."
+                f"Invalid folder name: {name!r}. Use only a simple name without '/', '\\\\', or '..'."
             )
         parent = Path(parent_path).expanduser().resolve()
         if not parent.is_dir():
-            raise ValueError(f"Diretório pai inexistente: '{parent}'.")
+            raise ValueError(f"Parent directory does not exist: '{parent}'.")
         target = (parent / raw_name).resolve()
         if parent not in target.parents:
-            raise ValueError("A nova pasta precisa ser filha direta do diretório informado.")
+            raise ValueError("The new folder must be a direct child of the specified directory.")
         if is_path_inside_examples(target):
-            raise ValueError("Não é permitido criar pastas dentro do diretório protegido `examples/`.")
+            raise ValueError("Creating folders inside the protected `examples/` directory is not allowed.")
         target.mkdir(parents=False, exist_ok=True)
         return target
 
@@ -225,7 +225,7 @@ class WorkspaceManager:
         *,
         file_filter: str = "yaml",
     ) -> dict[str, Any]:
-        """Lista pastas, arquivos e atalhos para o navegador de arquivos web embutido."""
+        """Lists folders, files, and shortcuts for the built-in web file browser."""
         if path is None or not str(path).strip():
             current = self._workdir
         else:
@@ -254,7 +254,7 @@ class WorkspaceManager:
                 "shortcuts": self.get_shortcuts(),
                 "dirs": [],
                 "files": [],
-                "error": f"Sem permissão para listar '{current}': {exc}",
+                "error": f"Permission denied while listing '{current}': {exc}",
             }
 
         for item in children:

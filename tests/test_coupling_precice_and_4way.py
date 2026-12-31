@@ -11,12 +11,13 @@ from pysubchannel.core.builders import PWRAssembly
 from pysubchannel.core.fuel import FuelRodSpec
 from pysubchannel.core.properties import build_analytic_pwr_table, enthalpy_from_pt
 from pysubchannel.coupling.base import CouplingDependencyError
-from pysubchannel.coupling.openmc_adapter import SurrogateNeutronicsDriver
-from pysubchannel.coupling.orchestrator import (
+from pysubchannel.coupling.common.orchestrator import (
     Multiphysics4WayConfig,
     Multiphysics4WayOrchestrator,
 )
-from pysubchannel.coupling.precice_adapter import (
+from pysubchannel.coupling.common.relaxation import RelaxationConfig
+from pysubchannel.coupling.openmc import SurrogateNeutronicsDriver
+from pysubchannel.coupling.precice import (
     PRECICE_SCENARIOS,
     InMemoryPreciceBroker,
     PreciceCoupler,
@@ -25,7 +26,6 @@ from pysubchannel.coupling.precice_adapter import (
     create_precice_participant,
     generate_precice_config_xml,
 )
-from pysubchannel.coupling.relaxation import RelaxationConfig
 from pysubchannel.session import SubchannelSession
 
 

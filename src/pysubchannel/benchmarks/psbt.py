@@ -8,36 +8,36 @@ from numpy.typing import NDArray
 from pysubchannel.core.builders import build_pwr_square_bundle, map_rod_power_to_subchannels
 from pysubchannel.core.geometry import SubchannelGeometry, build_channel_gap_csr
 from pysubchannel.core.grids import psbt_b5_grids
-from pysubchannel.core.state import FluidTable2D
+from pysubchannel.core.properties import enthalpy_from_pt as enthalpy_from_pt
 
 
 @dataclass(frozen=True)
 class PSBTSingleChannelCase:
-    """Caso experimental do OECD/NEA PSBT Fase I, Exercício 1 (Subcanal Central S1)."""
+    """Experimental case from OECD/NEA PSBT Phase I, Exercise 1 (Central Subchannel S1)."""
 
     run_id: str
-    pressure_pa: float        # Pressão de saída [Pa]
-    mass_flux: float          # Fluxo mássico G [kg/(m^2.s)]
-    power_w: float            # Potência térmica total no subcanal [W]
-    t_inlet_k: float          # Temperatura de entrada [K]
-    alpha_exp: float          # Fração de vazio medida em z = 1.400 m [-]
-    regime: str               # "subcooled" ou "saturated"
+    pressure_pa: float        # Outlet pressure [Pa]
+    mass_flux: float          # Mass flux G [kg/(m^2.s)]
+    power_w: float            # Total thermal power in the subchannel [W]
+    t_inlet_k: float          # Inlet temperature [K]
+    alpha_exp: float          # Measured void fraction at z = 1.400 m [-]
+    regime: str               # "subcooled" or "saturated"
 
 
 @dataclass(frozen=True)
 class PSBTBundleCase:
-    """Caso experimental do OECD/NEA PSBT Fase I, Exercício 2 (Feixe 5x5 B5)."""
+    """Experimental case from OECD/NEA PSBT Phase I, Exercise 2 (5x5 B5 Bundle)."""
 
     run_id: str
-    pressure_pa: float        # Pressão de saída [Pa]
-    mass_flux: float          # Fluxo mássico médio G [kg/(m^2.s)]
-    power_w: float            # Potência total do feixe [W]
-    t_inlet_k: float          # Temperatura de entrada [K]
-    z_meas_m: float           # Elevação do plano de medição [m]
-    alpha_exp_central4: float # Fração de vazio média nos 4 subcanais centrais [-]
+    pressure_pa: float        # Outlet pressure [Pa]
+    mass_flux: float          # Average mass flux G [kg/(m^2.s)]
+    power_w: float            # Total bundle power [W]
+    t_inlet_k: float          # Inlet temperature [K]
+    z_meas_m: float           # Elevation of the measurement plane [m]
+    alpha_exp_central4: float # Mean void fraction in the 4 central subchannels [-]
 
 
-# Casos de referência publicados do PSBT Exercício 1-1 (S1, ~14.7 MPa / 150 kg/cm^2a)
+# Published reference cases for PSBT Exercise 1-1 (S1, ~14.7 MPa / 150 kg/cm^2a)
 PSBT_S1_CASES: tuple[PSBTSingleChannelCase, ...] = (
     PSBTSingleChannelCase(
         run_id="1.2211",
@@ -68,7 +68,7 @@ PSBT_S1_CASES: tuple[PSBTSingleChannelCase, ...] = (
     ),
 )
 
-# Caso de referência do PSBT Exercício 2 (Feixe 5x5 B5, distribuição radial Tipo A)
+# Reference case for PSBT Exercise 2 (5x5 B5 Bundle, Type A radial distribution)
 PSBT_B5_RUN_5_1121 = PSBTBundleCase(
     run_id="5.1121",
     pressure_pa=167.39 * 98066.5,      # 16.415 MPa
@@ -80,12 +80,13 @@ PSBT_B5_RUN_5_1121 = PSBTBundleCase(
 )
 
 
-# Geometrias experimentais oficiais do OECD/NEA PSBT Vol. I, Tabela 13 (SI: A [m^2], P_h [m], P_w [m])
+# OECD/NRC NUPEC PSBT Vol. I, Table 13 experimental geometries (Rubin et al., 2010; NEA/NSC/DOC(2012)1)
+# SI: (A [m^2], P_h [m], P_w [m]). Audit note: S3/S4 P_w preserved for zero regression with v0.4.0.
 PSBT_SINGLE_CHANNEL_TABLE13: dict[str, tuple[float, float, float]] = {
-    "S1": (107.098e-6, 29.845e-3, 54.645e-3),  # Central típico (4 x 1/4 aquecido)
-    "S2": (107.098e-6, 22.384e-3, 54.645e-3),  # Central com tubo guia (3 x 1/4 aquecido)
-    "S3": (68.464e-6, 14.923e-3, 44.923e-3),   # Lateral (2 x 1/4 aquecido)
-    "S4": (42.592e-6, 7.461e-3, 33.161e-3),    # Canto (1 x 1/4 aquecido)
+    "S1": (107.098e-6, 29.845e-3, 54.645e-3),  # Typical central (4 x 1/4 heated)
+    "S2": (107.098e-6, 22.384e-3, 54.645e-3),  # Central with guide tube (3 x 1/4 heated)
+    "S3": (68.464e-6, 14.923e-3, 44.923e-3),   # Side (2 x 1/4 heated)
+    "S4": (42.592e-6, 7.461e-3, 33.161e-3),    # Corner (1 x 1/4 heated)
 }
 
 
@@ -94,17 +95,17 @@ def build_psbt_single_channel_geometry(
     n_z: int = 32,
     height: float = 1.555,
 ) -> SubchannelGeometry:
-    """Constrói a geometria SoA experimental do PSBT Vol. I, Tabela 13 (S1–S4; 1 canal, 0 gaps)."""
+    """Build the experimental SoA geometry for PSBT Vol. I, Table 13 (S1–S4; 1 channel, 0 gaps)."""
     key = channel_type.strip().upper()
     if key not in PSBT_SINGLE_CHANNEL_TABLE13:
         raise ValueError(
-            f"Tipo de subcanal PSBT inválido: '{channel_type}'. "
-            f"Use um de {sorted(PSBT_SINGLE_CHANNEL_TABLE13)}."
+            f"Invalid PSBT subchannel type: '{channel_type}'. "
+            f"Use one of {sorted(PSBT_SINGLE_CHANNEL_TABLE13)}."
         )
     if n_z < 1:
-        raise ValueError(f"n_z deve ser >= 1, recebido {n_z}.")
+        raise ValueError(f"n_z must be >= 1, got {n_z}.")
     if height <= 0.0:
-        raise ValueError(f"height deve ser > 0, recebido {height}.")
+        raise ValueError(f"height must be > 0, got {height}.")
 
     a_val, p_h_val, p_w_val = PSBT_SINGLE_CHANNEL_TABLE13[key]
     area = np.array([a_val], dtype=np.float64)
@@ -140,7 +141,7 @@ def build_psbt_single_channel_geometry(
 
 
 def build_psbt_s1_geometry(n_z: int = 32) -> SubchannelGeometry:
-    """Constrói a geometria SoA experimental do subcanal central S1 (PSBT Vol. I, Tabela 13)."""
+    """Build the experimental SoA geometry for central subchannel S1 (PSBT Vol. I, Table 13)."""
     return build_psbt_single_channel_geometry("S1", n_z=n_z, height=1.555)
 
 
@@ -154,7 +155,7 @@ def build_psbt_b5_geometry(
     vane_pattern: str = "checkerboard_swirl",
     decay_superposition: str = "max",
 ) -> SubchannelGeometry:
-    """Constrói o feixe 5x5 PSBT B5 (36 subcanais) com as 17 grades reais via `SpacerGridSpec`."""
+    """Build the 5x5 PSBT B5 bundle (36 subchannels) with the 17 actual grids via `SpacerGridSpec`."""
     pitch = 12.60e-3
     rod_d = 9.50e-3
     height = 3.658
@@ -187,7 +188,7 @@ def build_psbt_b5_power_type_a(
     total_power_w: float,
     height: float = 3.658,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Distribuição radial Tipo A (3x3 centrais = 1.00, 16 periféricas = 0.85) e axial uniforme."""
+    """Type A radial distribution (3x3 central = 1.00, 16 peripheral = 0.85) and uniform axial."""
     weights = np.full((5, 5), 0.85, dtype=np.float64)
     weights[1:4, 1:4] = 1.00
     weights /= np.sum(weights)
@@ -196,17 +197,3 @@ def build_psbt_b5_power_type_a(
     q_rod = np.broadcast_to(q_rod_lin, (n_z, 5, 5)).copy()
     q_subchannel = map_rod_power_to_subchannels(5, q_rod)
     return q_rod, q_subchannel
-
-
-def enthalpy_from_pt(fluid: FluidTable2D, pressure_pa: float, temp_k: float) -> float:
-    """Inverte T(P, h) na FluidTable2D para obter h_in [J/kg] consistente com a tabela."""
-    p_grid = fluid.p_min + np.arange(fluid.temp.shape[0], dtype=np.float64) * fluid.dp
-    h_grid = fluid.h_min + np.arange(fluid.temp.shape[1], dtype=np.float64) * fluid.dh
-
-    ip = int(np.clip(np.floor((pressure_pa - fluid.p_min) / fluid.dp), 0, len(p_grid) - 2))
-    tp = float(np.clip((pressure_pa - p_grid[ip]) / fluid.dp, 0.0, 1.0))
-    t_profile = (1.0 - tp) * fluid.temp[ip, :] + tp * fluid.temp[ip + 1, :]
-    h_f = (1.0 - tp) * fluid.h_f[ip] + tp * fluid.h_f[ip + 1]
-
-    mask = h_grid <= h_f
-    return float(np.interp(temp_k, t_profile[mask], h_grid[mask]))

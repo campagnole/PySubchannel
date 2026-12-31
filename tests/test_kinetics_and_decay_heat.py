@@ -19,8 +19,8 @@ from pysubchannel.core.kinetics import (
 def _solve_inhour_positive_root(
     rho: float, beta_i: np.ndarray, lambda_i: np.ndarray, lambda_gen: float
 ) -> float:
-    """Resolve numericamente a maior raiz real omega da equacao inhour."""
-    # Para rho > 0, omega > 0; para rho < 0, -min(lambda_i) < omega < 0
+    """Numerically solve for the largest real root omega of the inhour equation."""
+    # For rho > 0, omega > 0; for rho < 0, -min(lambda_i) < omega < 0
     def f(om: float) -> float:
         return rho - om * lambda_gen - float(np.sum((om * beta_i) / (om + lambda_i)))
 
@@ -31,7 +31,7 @@ def _solve_inhour_positive_root(
     else:
         lo = -float(np.min(lambda_i)) + 1.0e-12
         hi = -1.0e-12
-        # Garante f(lo) > 0
+        # Ensure f(lo) > 0
         eps = 1.0e-9
         while f(-float(np.min(lambda_i)) + eps) < 0.0 and eps > 1.0e-15:
             eps *= 0.1
@@ -68,7 +68,7 @@ def test_kinetics_and_materials_databases_integrity() -> None:
     assert mdb.get("boron_nitride").cp(500.0) > 0.0
     assert mdb.get("alumina").conductivity(500.0) > 0.0
     assert mdb.get_fuel_rod_preset("psbt_heater_uniform").rod_type == "heater_tube"
-    # cp(T) dinamico ativo no UO2 e Zircaloy-4
+    # Dynamic cp(T) active for UO2 and Zircaloy-4
     assert mdb.get("uo2_95td").cp(1000.0) > mdb.get("uo2_95td").cp(300.0)
     assert mdb.get("zircaloy_4").cp(800.0) > mdb.get("zircaloy_4").cp(300.0)
 
@@ -89,7 +89,7 @@ def test_pke_reactivity_steps_inhour_and_prompt_supercritical() -> None:
     beta, lam, gen = pke.resolve_arrays()
     c0 = beta / (gen * lam)
 
-    # 1. Salto supercritico atrasado (+100 pcm) comparado a raiz dominante da equacao inhour
+    # 1. Delayed supercritical step (+100 pcm) compared to the dominant root of the inhour equation
     rho_pos = 1.0e-3
     om_pos = _solve_inhour_positive_root(rho_pos, beta, lam, gen)
     n_val, c_val = 1.0, c0.copy()
@@ -100,11 +100,11 @@ def test_pke_reactivity_steps_inhour_and_prompt_supercritical() -> None:
     for k in range(n_steps):
         n_val, c_val = step_point_kinetics_kernel(n_val, c_val, rho_pos, beta, lam, gen, dt)
         n_hist[k] = n_val
-    # Taxa assintotica d(ln n)/dt entre t=100 s e t=120 s (apos decaimento dos modos rapidos)
+    # Asymptotic rate d(ln n)/dt between t=100 s and t=120 s (after fast modes decay)
     om_num = (math.log(n_hist[-1]) - math.log(n_hist[int(100.0 / dt) - 1])) / (t_tot - 100.0)
     assert abs(om_num - om_pos) / abs(om_pos) < 0.01
 
-    # 2. Salto subcritico (-200 pcm): decai monotonicamente e aproxima raiz inhour em t longo
+    # 2. Subcritical step (-200 pcm): decays monotonically and approaches the inhour root at long t
     rho_neg = -2.0e-3
     n_sub, c_sub = 1.0, c0.copy()
     n_sub_prev = n_sub
@@ -113,7 +113,7 @@ def test_pke_reactivity_steps_inhour_and_prompt_supercritical() -> None:
         assert 0.0 < n_sub <= n_sub_prev
         n_sub_prev = n_sub
 
-    # 3. Salto pronto-supercritico (1.2 * beta): positividade e crescimento estrito
+    # 3. Prompt supercritical step (1.2 * beta): positivity and strict growth
     rho_prompt = 1.2 * float(np.sum(beta))
     n_pr, c_pr = step_point_kinetics_kernel(1.0, c0, rho_prompt, beta, lam, gen, 0.02)
     assert math.isfinite(n_pr) and n_pr > 1.0
@@ -121,7 +121,7 @@ def test_pke_reactivity_steps_inhour_and_prompt_supercritical() -> None:
 
 
 def test_decay_heat_analytic_single_group_and_dt_invariance() -> None:
-    # Caso analitico de 1 grupo sem actinideos
+    # Analytical 1-group case without actinides
     lam = np.array([0.05], dtype=np.float64)
     frac = np.array([0.04], dtype=np.float64)
     q_mev = 200.0
@@ -141,7 +141,7 @@ def test_decay_heat_analytic_single_group_and_dt_invariance() -> None:
     assert math.isclose(st0.power_imm_w + st0.power_decay_w, p0, rel_tol=1e-14)
     assert math.isclose(st0.power_decay_w / st0.power_imm_w, 0.04, rel_tol=1e-14)
 
-    # SCRAM (fission_power_factor = 0): 100 x 0.1 s == 1 x 10.0 s == analitico exp(-lam*10)
+    # SCRAM (fission_power_factor = 0): 100 x 0.1 s == 1 x 10.0 s == analytic exp(-lam*10)
     st_small = st0.copy()
     for _ in range(100):
         st_small = advance_kinetics(
@@ -158,7 +158,7 @@ def test_decay_heat_analytic_single_group_and_dt_invariance() -> None:
 
 
 def test_decay_heat_ans51_1979_reference_and_bateman_actinides() -> None:
-    # Verifica cadeia Bateman U-239 -> Np-239 contra solucao analitica exata
+    # Verify U-239 -> Np-239 Bateman chain against the exact analytical solution
     lam_u, lam_np = 4.91e-4, 3.41e-6
     e_u, e_np = 0.474, 0.419
     cap = 0.6
@@ -166,7 +166,7 @@ def test_decay_heat_ans51_1979_reference_and_bateman_actinides() -> None:
     p_imm = 1.0e6
     s_u = (cap * e_u / q_mev) * p_imm
     t_test = 3600.0
-    # Partindo de equilibrio t_op = inf e desligando P_imm = 0
+    # Starting from t_op = inf equilibrium and switching off P_imm = 0
     au0 = s_u
     anp0 = (e_np / e_u) * s_u
     _, au_t, anp_t, _ = step_decay_heat_kernel(
@@ -180,7 +180,7 @@ def test_decay_heat_ans51_1979_reference_and_bateman_actinides() -> None:
     assert math.isclose(au_t, au_exact, rel_tol=1e-13)
     assert math.isclose(anp_t, anp_exact, rel_tol=1e-13)
 
-    # Verifica curva ANSI/ANS-5.1-1979 (sem actinideos) pos-SCRAM em t = 1, 10, 100, 1000, 1e4 s
+    # Verify ANSI/ANS-5.1-1979 curve (without actinides) post-SCRAM at t = 1, 10, 100, 1000, 1e4 s
     spec = KineticsSpec(
         decay_heat=DecayHeatSpec(
             enabled=True,
@@ -190,7 +190,7 @@ def test_decay_heat_ans51_1979_reference_and_bateman_actinides() -> None:
         )
     )
     st0 = initialize_kinetics_state(spec, 1.0, 800.0, 580.0, 720.0)
-    # Valores de referencia F(t, inf) / 200 MeV (ANSI/ANS-5.1-1979 Tabela 9)
+    # Reference values F(t, inf) / 200 MeV (ANSI/ANS-5.1-1979 Table 9)
     ref_pct = {1.0: 6.159, 10.0: 4.750, 100.0: 3.102, 1000.0: 1.901, 10000.0: 0.957}
     for t_s, pct_exp in ref_pct.items():
         st_t = advance_kinetics(
@@ -212,7 +212,7 @@ def test_pke_extreme_reactivity_guard_no_overflow_or_sign_flip() -> None:
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        # 1.0 dk/k (+100000 pcm) e 200.0 dk/k nao devem gerar inf nem inverter sinal
+        # 1.0 dk/k (+100000 pcm) and 200.0 dk/k must not produce inf or flip sign
         for rho_bad in (1.0, 200.0, float("nan"), float("inf")):
             n_val, _ = step_point_kinetics_kernel(1.0, c0, rho_bad, beta, lam, gen, 0.25)
             assert math.isnan(n_val)
@@ -220,7 +220,7 @@ def test_pke_extreme_reactivity_guard_no_overflow_or_sign_flip() -> None:
         spec = KineticsSpec(pke=pke)
         st0 = initialize_kinetics_state(spec, 1.0e6, 800.0, 580.0, 720.0)
         for rho_bad in (1.0, 200.0):
-            with pytest.raises(ValueError, match="cinética pontual"):
+            with pytest.raises(ValueError, match="point kinetics"):
                 advance_kinetics(
                     spec,
                     st0,

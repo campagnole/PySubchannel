@@ -1,35 +1,39 @@
 ---
 name: add-coupling-adapter
 description: >-
-  Runbook for implementing a multiphysics coupling adapter (OpenMC, preCICE for
-  OpenFOAM/OFFBEAT, or FMI for system codes) in PySubchannel without breaking
-  the MIT core boundary, SI conventions, or conservative field mapping.
+  Runbook for implementing a multiphysics coupling adapter (OpenMC, Serpent,
+  preCICE for OpenFOAM/OFFBEAT, FMI for system codes, or a new code) in
+  PySubchannel without breaking the MIT core boundary, SI conventions, or
+  conservative field mapping.
 ---
 
-# Implementar Adaptador de Acoplamento Multifísico
+# Implement a Multiphysics Coupling Adapter (`v0.6.0` Modular Layout)
 
-Use este procedimento sempre que criar ou estender módulos em `src/pysubchannel/coupling/`.
+Use this procedure whenever creating or extending subpackages under `src/pysubchannel/coupling/` (mirrors `src/pysubchannel/closures/`).
 
-## 1. Contrato e Isolamento
-1. O adaptador deve consumir exclusivamente `CouplableThermalHydraulics` (`src/pysubchannel/coupling/base.py`) / `SubchannelSession` (`src/pysubchannel/session.py`).
-2. **Proibido** alterar kernels em `backends/` ou `core/` para acomodar formatos ou bibliotecas externas.
-3. Códigos GPL (**OpenFOAM**, **OFFBEAT**) devem operar apenas *out-of-process* via **preCICE** ou IPC.
-4. Imports de bibliotecas externas (`openmc`, `pyprecice`, `fmpy`) devem ser *lazy*, falhando com `ImportError` claro indicando o extra opcional (`pip install -e ".[coupling]"`).
+## 1. Modular Folder & Registry Contract
+1. Place every code-specific adapter in its own subpackage `src/pysubchannel/coupling/<code_name>/` (copy `src/pysubchannel/coupling/_template/` as a starting point; see `src/pysubchannel/coupling/README.md`).
+2. Reuse shared infrastructure from `src/pysubchannel/coupling/common/` (`mesh_mapper.py`, `relaxation.py`, `uncertainty.py`, `orchestrator.py`).
+3. Decorate the primary adapter/coupler class with `@register_coupling_adapter(...)` (from `pysubchannel.coupling.registry`) and import it in `<code_name>/__init__.py` so `CouplingRegistry` auto-discovers it across `pysubchannel coupling status`, YAML validation (`coupling.mode`), and `pysubchannel schema --section coupling --json`.
+4. Consume exclusively `CouplableThermalHydraulics` (`src/pysubchannel/coupling/base.py`) / `SubchannelSession` (`src/pysubchannel/session.py`). **Forbidden** to alter kernels in `backends/` or `core/` for an external code.
+5. GPL codes (**OpenFOAM**, **OFFBEAT**) must operate only *out-of-process* via **preCICE** or IPC.
+6. Imports of optional third-party libraries (`openmc`, `precice`, `pyprecice`, `fmpy`, `pythonfmu`, `h5py`) must be **strictly lazy** inside functions/methods (enforced recursively by `tests/test_architecture.py`), raising `CouplingDependencyError` with installation guidance.
 
-## 2. Fronteira de Unidades e Conservação Espacial
-1. Converta todas as grandezas externas para SI (`W/m`, `kg/s`, `J/kg`, `Pa`, `K`, `kg/m^3`) imediatamente ao receber dados e converta de volta apenas na saída do adaptador.
-2. Qualquer mapeamento de potência entre malhas (`MeshMapper`) deve garantir conservação integral da potência térmica total com erro relativo `< 1e-12`.
-3. Se houver sub-relaxação de acoplamento (Picard / Robbins-Monro / Aitken), encapsule-a no adaptador com critério de convergência explícito e logável.
+## 2. Unit Boundary and Spatial Conservation
+1. Convert all external quantities (`cm`, `eV`, `g/cm³`, `bar`, `°C`) to SI (`W/m`, `kg/s`, `J/kg`, `Pa`, `K`, `kg/m³`) immediately at the adapter boundary and convert back only at output.
+2. Any power mapping between meshes (`MeshMapper`) must guarantee integral conservation of total thermal power with relative error `< 1e-12`.
+3. Encapsulate under-relaxation (`FieldRelaxer`: Picard / Robbins-Monro / Aitken) with explicit convergence metrics.
 
-## 3. Testes Determinísticos sem Binários Externos
-Adicione testes em `tests/` usando *mocks* ou *fakes* leves para o código externo validando:
-1. Conservação de potência e vazão na fronteira (`< 1e-12`).
-2. Convergência de ao menos 2 iterações de acoplamento com *warm-start* da `SubchannelSession`.
-3. Comportamento limpo quando a dependência opcional não está instalada.
+## 3. Deterministic Tests without External Binaries
+Add tests in `tests/` using lightweight mocks/surrogates validating:
+1. `CouplingRegistry` auto-discovery and dynamic `coupling.mode` schema registration.
+2. Conservation of power and flow rate at the boundary (`< 1e-12`).
+3. Convergence of at least 2 coupling iterations with *warm-start* of `SubchannelSession`.
+4. Clean `CouplingDependencyError` behavior when the optional dependency is missing.
 
-## 4. Gates Finais
+## 4. Final Gates
 ```bash
-ruff check src tests
-mypy src/pysubchannel
-pytest -v
+python -m ruff check src tests
+python -m mypy src/pysubchannel
+python -m pytest -v
 ```

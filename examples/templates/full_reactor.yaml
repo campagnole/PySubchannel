@@ -1,0 +1,78 @@
+# PySubchannel v0.6.0 — Minimal Starter Template: Multi-Scale Full / Mini Reactor Core
+# Copy and adapt; validate with: pysubchannel validate full_reactor.yaml --json
+
+case:
+  is_example: true
+  name: full_reactor_template
+  description: "Minimal 3x3 zooming PWR mini-core (central assembly pin-by-pin + 8 coarse neighbors)"
+  schema_version: 1
+
+geometry:
+  type: core                   # Multi-scale core mode
+  name: minicore_3x3
+  core_mask:                   # 'X' = active fuel assembly, '.' = empty/reflector
+    - "XXX"
+    - "XXX"
+    - "XXX"
+  assembly_pitch: 215.0 mm     # Center-to-center assembly pitch [m]
+  n_z: 12                      # Axial control volumes (typical core: 12–24)
+  symmetry: full               # full | quarter
+  default_fidelity: lumped_1ch # lumped_1ch | lumped_4ch | pin_by_pin
+  zoom_assemblies:             # [ay, ax] 0-based coordinates resolved pin-by-pin
+    - [1, 1]
+  boundary_mode: shared        # shared | split
+  assembly:                    # Default fuel assembly definition (or preset: vera_17x17)
+    preset: vera_17x17
+    n_z: 12
+  bypass:
+    enabled: true              # Parallel baffle-barrel bypass channel
+    area_fraction: 0.06        # Fraction of active flow area (0, 1)
+    dh: 20 mm                  # Bypass hydraulic diameter [m]
+    flow_fraction: 0.05        # Target bypass mass-flow fraction [0, 0.5)
+  nozzles:
+    lower:
+      k_base: 1.8              # Lower nozzle form-loss K [-]
+    upper:
+      k_base: 1.4              # Upper nozzle form-loss K [-]
+
+operating:
+  pressure_out: 15.513 MPa     # Core outlet pressure [Pa]
+  t_inlet: 565.0 K             # Core inlet temperature [K]
+  total_power: 160 MW          # Total core thermal power [W]
+  total_mass_flow: 810 kg/s    # Total core inlet mass flow rate [kg/s]
+  is_full_core_power: true
+  is_full_core_flow: true
+  radial_profile: cosine       # uniform | cosine | custom
+  radial_peaking_factor: 1.25
+  axial_profile: sine
+
+fluid:
+  coolant: light_water
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_vera
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 5678.3 W/(m^2*K)
+  n_fuel_rings: 6
+  n_clad_rings: 2
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  chf_model: epri
+  inlet_bc_mode: uniform_pressure  # Equalizes lower-plenum ΔP across active & bypass channels
+  linear_solver: auto              # auto | direct | pcg_ssor | pcg_2level | pcg_pyamg
+  max_outer_iter: 100
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  vtk: false
+  print_summary: true

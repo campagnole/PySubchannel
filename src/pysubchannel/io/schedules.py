@@ -1,4 +1,4 @@
-"""Cronogramas temporais (inline, CSV, `.npz` e `.h5` fatiado) para o modo transiente (Anel 3)."""
+"""Time schedules (inline, CSV, `.npz`, and sliced `.h5`) for transient mode (Ring 3)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pysubchannel.io.units import parse_quantity
 
 @dataclass(frozen=True)
 class TimeSchedule:
-    """Curva escalar `f(t)` em SI com interpolação `linear` ou `step` e clamping seguro."""
+    """Scalar curve `f(t)` in SI with `linear` or `step` interpolation and safe clamping."""
 
     times: NDArray[np.float64]
     values: NDArray[np.float64]
@@ -26,14 +26,14 @@ class TimeSchedule:
         t_arr = np.ascontiguousarray(np.asarray(self.times, dtype=np.float64))
         v_arr = np.ascontiguousarray(np.asarray(self.values, dtype=np.float64))
         if t_arr.ndim != 1 or v_arr.ndim != 1 or t_arr.shape[0] != v_arr.shape[0] or t_arr.size < 1:
-            raise ValueError("TimeSchedule requer vetores 1D não vazios de mesmo tamanho.")
+            raise ValueError("TimeSchedule requires non-empty 1D arrays of the same length.")
         if np.any(~np.isfinite(t_arr)) or np.any(~np.isfinite(v_arr)):
-            raise ValueError("TimeSchedule contém valores não finitos (NaN ou Inf).")
+            raise ValueError("TimeSchedule contains non-finite values (NaN or Inf).")
         if t_arr.size >= 2 and np.any(np.diff(t_arr) <= 0.0):
-            raise ValueError("O vetor de tempos do TimeSchedule deve ser estritamente crescente.")
+            raise ValueError("The TimeSchedule time vector must be strictly increasing.")
         interp = self.interpolation.strip().lower()
         if interp not in ("linear", "step"):
-            raise ValueError(f"Interpolação inválida: '{self.interpolation}'. Use 'linear' ou 'step'.")
+            raise ValueError(f"Invalid interpolation: '{self.interpolation}'. Use 'linear' or 'step'.")
         object.__setattr__(self, "times", t_arr)
         object.__setattr__(self, "values", v_arr)
         object.__setattr__(self, "interpolation", interp)
@@ -51,10 +51,10 @@ class TimeSchedule:
         values: list[float] = []
         for idx, row in enumerate(pairs):
             if len(row) != 2:
-                raise ValueError(f"Par [{idx}] inválido: esperado [t, valor], recebido {row!r}.")
+                raise ValueError(f"Invalid pair [{idx}]: expected [t, value], received {row!r}.")
             t_val, t_err = parse_quantity(row[0], "time")
             if t_val is None:
-                raise ValueError(f"Tempo inválido no par [{idx}]: {t_err}")
+                raise ValueError(f"Invalid time in pair [{idx}]: {t_err}")
             v_val = _parse_schedule_value(row[1], value_quantity, beta_eff)
             times.append(float(t_val))
             values.append(float(v_val))
@@ -75,7 +75,7 @@ class TimeSchedule:
     ) -> TimeSchedule:
         src = Path(path)
         if not src.is_file():
-            raise FileNotFoundError(f"Arquivo CSV de cronograma não encontrado: {src}")
+            raise FileNotFoundError(f"Schedule CSV file not found: {src}")
         times: list[float] = []
         values: list[float] = []
         with src.open("r", encoding="utf-8", newline="") as fh:
@@ -84,22 +84,22 @@ class TimeSchedule:
                 if not row or not row[0].strip() or row[0].strip().startswith("#"):
                     continue
                 if len(row) < 2:
-                    raise ValueError(f"Linha {row_idx + 1} inválida em {src}: esperado 2 colunas.")
+                    raise ValueError(f"Invalid line {row_idx + 1} in {src}: expected 2 columns.")
                 c0 = row[0].strip()
                 c1 = row[1].strip()
-                # Pula cabeçalho textual na primeira linha válida
+                # Skip text header on the first valid row
                 if not times:
                     t_try, _ = parse_quantity(c0, "time")
                     if t_try is None:
                         continue
                 t_val, t_err = parse_quantity(c0, "time")
                 if t_val is None:
-                    raise ValueError(f"Tempo inválido na linha {row_idx + 1} de {src}: {t_err}")
+                    raise ValueError(f"Invalid time on line {row_idx + 1} of {src}: {t_err}")
                 v_val = _parse_schedule_value(c1, value_quantity, beta_eff)
                 times.append(float(t_val))
                 values.append(float(v_val))
         if not times:
-            raise ValueError(f"Nenhum dado numérico encontrado em {src}.")
+            raise ValueError(f"No numeric data found in {src}.")
         return cls(
             times=np.asarray(times, dtype=np.float64),
             values=np.asarray(values, dtype=np.float64),
@@ -138,32 +138,32 @@ def _parse_schedule_value(
                 elif num_str.startswith("$"):
                     num_str = num_str[1:].strip()
                 if beta_eff is None or beta_eff <= 0.0:
-                    raise ValueError("Unidade '$' requer cinética pontual ativa (beta_eff > 0).")
+                    raise ValueError("Unit '$' requires active point kinetics (beta_eff > 0).")
                 return float(num_str) * float(beta_eff)
         if s.startswith(("+$", "-$")):
             if beta_eff is None or beta_eff <= 0.0:
-                raise ValueError("Unidade '$' requer cinética pontual ativa (beta_eff > 0).")
+                raise ValueError("Unit '$' requires active point kinetics (beta_eff > 0).")
             return float(s[0] + s[2:].strip()) * float(beta_eff)
         if s.startswith("$"):
             if beta_eff is None or beta_eff <= 0.0:
-                raise ValueError("Unidade '$' requer cinética pontual ativa (beta_eff > 0).")
+                raise ValueError("Unit '$' requires active point kinetics (beta_eff > 0).")
             return float(s[1:].strip()) * float(beta_eff)
     val, err = parse_quantity(raw, quantity)
     if val is None:
-        raise ValueError(f"Valor inválido no cronograma: {err}")
+        raise ValueError(f"Invalid value in schedule: {err}")
     return float(val)
 
 
 class PowerField3DSchedule:
-    """Cronograma de potência 3D `q'(t, z, ...)` via `.npz` ou `.h5` com leitura fatiada."""
+    """3D power schedule `q'(t, z, ...)` via `.npz` or `.h5` with sliced reading."""
 
     def __init__(self, path: str | Path, *, interpolation: str = "linear") -> None:
         src = Path(path)
         if not src.is_file():
-            raise FileNotFoundError(f"Arquivo de potência 3D não encontrado: {src}")
+            raise FileNotFoundError(f"3D power file not found: {src}")
         interp = interpolation.strip().lower()
         if interp not in ("linear", "step"):
-            raise ValueError(f"Interpolação inválida: '{interpolation}'. Use 'linear' ou 'step'.")
+            raise ValueError(f"Invalid interpolation: '{interpolation}'. Use 'linear' or 'step'.")
         self.path = src
         self.interpolation = interp
         self._suffix = src.suffix.lower()
@@ -176,7 +176,7 @@ class PowerField3DSchedule:
         if self._suffix == ".npz":
             with np.load(src, allow_pickle=False) as data:
                 if "times" not in data or "power" not in data:
-                    raise ValueError(f"Arquivo `.npz` deve conter chaves 'times' e 'power': {src}")
+                    raise ValueError(f"`.npz` file must contain keys 'times' and 'power': {src}")
                 self.times = np.ascontiguousarray(data["times"], dtype=np.float64)
                 self._npz_power = np.ascontiguousarray(data["power"], dtype=np.float64)
                 self.field_shape = tuple(int(s) for s in self._npz_power.shape[1:])
@@ -185,33 +185,33 @@ class PowerField3DSchedule:
                 import h5py  # type: ignore[import-not-found]
             except ImportError as exc:
                 raise ImportError(
-                    "Leitura de potência 3D `.h5` requer `h5py`. "
-                    'Instale com `pip install -e ".[viz]"`.'
+                    "Reading 3D power `.h5` files requires `h5py`. "
+                    'Install with `pip install -e ".[viz]"`.'
                 ) from exc
             self._h5_file = h5py.File(src, "r")
             if "times" not in self._h5_file or "power" not in self._h5_file:
                 self._h5_file.close()
                 self._h5_file = None
-                raise ValueError(f"Arquivo `.h5` deve conter datasets 'times' e 'power': {src}")
+                raise ValueError(f"`.h5` file must contain datasets 'times' and 'power': {src}")
             self.times = np.ascontiguousarray(self._h5_file["times"][:], dtype=np.float64)
             self._h5_ds = self._h5_file["power"]
             self.field_shape = tuple(int(s) for s in self._h5_ds.shape[1:])
         else:
             raise ValueError(
-                f"Formato não suportado para power_3d_file: '{src.suffix}'. Use `.npz` ou `.h5`."
+                f"Unsupported format for power_3d_file: '{src.suffix}'. Use `.npz` or `.h5`."
             )
 
         if self.times.ndim != 1 or self.times.size < 1:
             self.close()
-            raise ValueError("Dataset 'times' deve ser 1D e não vazio.")
+            raise ValueError("Dataset 'times' must be 1D and non-empty.")
         if self.times.size >= 2 and np.any(np.diff(self.times) <= 0.0):
             self.close()
-            raise ValueError("Dataset 'times' deve ser estritamente crescente.")
+            raise ValueError("Dataset 'times' must be strictly increasing.")
         if len(self.field_shape) not in (2, 3):
             self.close()
             raise ValueError(
-                f"Dataset 'power' deve ter shape (n_t, n_z, n_ch/n_rods) ou (n_t, n_z, n_r, n_r), "
-                f"recebido {(int(self.times.size),) + self.field_shape}."
+                f"Dataset 'power' must have shape (n_t, n_z, n_ch/n_rods) or (n_t, n_z, n_r, n_r), "
+                f"received {(int(self.times.size),) + self.field_shape}."
             )
         n_t_power = (
             int(self._npz_power.shape[0])
@@ -221,7 +221,7 @@ class PowerField3DSchedule:
         if n_t_power != int(self.times.size):
             self.close()
             raise ValueError(
-                f"Dataset 'power' tem {n_t_power} instantes, mas 'times' tem {int(self.times.size)}."
+                f"Dataset 'power' has {n_t_power} time steps, but 'times' has {int(self.times.size)}."
             )
 
     def _get_slice(self, idx: int) -> NDArray[np.float64]:

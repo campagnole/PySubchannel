@@ -1,0 +1,38 @@
+preset_type: coupling
+name: serpent_pwr_ifc
+description: Serpent 2 IFC (Type 7 fine-mesh 1:1) PWR coupling preset
+engine: serpent
+cross_sections: null
+mapping_strategy: one_to_one
+fuel_materials:
+  - name: uo2_31
+    enrichment_wt: 3.1
+    density_g_cm3: 10.412
+    components:
+      - material: uo2_95td
+        fraction: 100.0
+        unit: wt_pct
+        enrichment_wt: 3.1
+transport:
+  inactive_batches: 20
+  total_batches: 100
+  particles_per_batch: 10000
+  temperature_method: interpolation
+depletion:
+  enabled: false
+  timesteps: [5.0, 10.0]
+  timestep_units: MWd/kg
+  normalization_mode: fission-q
+relaxation_scheme: aitken
+relaxation_omega: 0.5
+max_iterations: 20
+tol_keff_pcm: 25.0
+tol_power: 0.005
+tol_t_fuel_k: 1.0
+tol_t_cool_k: 0.1
+serpent:
+  ifc_file: serpent_th.ifc
+  power_file: serpent_power.out
+  res_file: serpent_res.m
+  material_name: water
+  ifc_type: 7

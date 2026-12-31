@@ -1,3 +1,3 @@
-"""PySubchannel: código aberto modular de análise por subcanal para PWR."""
+"""PySubchannel: modular open-source subchannel analysis code for PWRs."""
 
-__version__ = "0.5.4"
+__version__ = "0.6.0"

@@ -1,11 +1,11 @@
-"""Exemplo Onda 3 — Análise Multi-Escala de Núcleo PWR (BEAVRS 17x17).
+"""Wave 3 example — Multi-Scale PWR Core Analysis (BEAVRS 17x17).
 
-Demonstra:
-1. Núcleo 1/4 BEAVRS 17x17 em modo Zooming 2-way (elemento quente (7,8) pin-by-pin +
-   vizinhos lumped 1ch + canal de bypass + pleno inferior de pressão uniforme).
-2. Configuração de bocais inferior/superior, bloqueio local de subcanal e posição da
-   aranha de barras de controle (RCCA) no bocal superior.
-3. Condução radial 1D em varetas combustíveis (CSR) e exportação VTK binária (.vtu).
+Demonstrates:
+1. Quarter-core BEAVRS 17x17 in 2-way Zooming mode (hot assembly (7,8) pin-by-pin +
+   lumped 1ch neighbors + bypass channel + uniform-pressure lower plenum).
+2. Lower/upper nozzle configuration, local subchannel blockage, and control rod
+   spider (RCCA) position at the upper nozzle.
+3. 1D radial conduction in fuel rods (CSR) and binary VTK export (.vtu).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from pysubchannel.session import SubchannelSession
 def main() -> None:
     fluid = build_analytic_pwr_table(constant_properties=False)
 
-    # Aranha de barras de controle (RCCA) totalmente inserida em (9,9) e meia altura em (8,9)
+    # Control rod spider (RCCA) fully inserted at (9,9) and half-inserted at (8,9)
     spider = SpiderSpec.from_map(
         {(9, 9): 1.0, (8, 9): 0.5},
         k_seated=2.5,
@@ -42,7 +42,7 @@ def main() -> None:
     )
     lower_nozzle = LowerNozzleSpec.create(
         k_base=1.8,
-        subchannel_blockage={(7, 8, 5, 5): 0.50},  # bloqueio parcial de 50% num subcanal do elemento quente
+        subchannel_blockage={(7, 8, 5, 5): 0.50},  # 50% partial blockage in a subchannel of the hot assembly
     )
     upper_nozzle = UpperNozzleSpec.create(k_base=1.4, spider=spider)
 
@@ -64,9 +64,9 @@ def main() -> None:
         axial_profile="sine",
     )
     m_in, h_in, p_out = core.build_inlet_conditions(
-        17400.0,
-        565.85,
-        15.5e6,
+        17185.6,
+        566.48,
+        15.513e6,
         fluid,
         is_full_core_flow=True,
     )
@@ -87,7 +87,7 @@ def main() -> None:
         core,
         fluid,
         config=cfg,
-        fuel_spec=FuelRodSpec(n_fuel_rings=8, n_clad_rings=2),
+        fuel_spec=FuelRodSpec.from_preset("beavrs_17x17", n_fuel_rings=8, n_clad_rings=2),
     )
     session.set_core_power(q_ch, q_rod)
     session.set_inlet_bc(m_in, h_in, p_out)
@@ -105,16 +105,16 @@ def main() -> None:
         else 0.0
     )
 
-    print("=== PySubchannel v0.3.0 — Núcleo 1/4 BEAVRS 17x17 (Zooming 2-way) ===")
-    print(f"Elementos: {core.n_assemblies} | Canais: {core.geometry.n_ch} | Gaps: {core.geometry.n_gap}")
-    print(f"Tempo: {elapsed:.2f} s | Iterações SIMPLE: {int(metrics['iterations'])}")
+    print("=== PySubchannel — Quarter-Core BEAVRS 17x17 (2-way Zooming) ===")
+    print(f"Assemblies: {core.n_assemblies} | Channels: {core.geometry.n_ch} | Gaps: {core.geometry.n_gap}")
+    print(f"Time: {elapsed:.2f} s | SIMPLE iterations: {int(metrics['iterations'])}")
     print(
-        f"Conservação: massa={metrics['mass_balance_error']:.2e} | "
-        f"energia={metrics['energy_balance_error']:.2e}"
+        f"Conservation: mass={metrics['mass_balance_error']:.2e} | "
+        f"energy={metrics['energy_balance_error']:.2e}"
     )
-    print(f"Bypass: {byp_pct:.2f}% | Resíduo pleno: {metrics['res_plenum']:.2e}")
+    print(f"Bypass: {byp_pct:.2f}% | Plenum residual: {metrics['res_plenum']:.2e}")
     print(
-        f"Elemento quente ({hot.ay},{hot.ax}) [{hot.fidelity}]: "
+        f"Hot assembly ({hot.ay},{hot.ax}) [{hot.fidelity}]: "
         f"T_out,max={hot.t_out_max_k:.2f} K | α_max={hot.max_void:.4f} | "
         f"DNBR_min={hot.min_dnbr:.3f} | T_UO2,max={hot.max_t_fuel_centerline_k:.1f} K"
     )
@@ -126,7 +126,7 @@ def main() -> None:
         session.state,
         binary=True,
     )
-    print(f"Malha 3D VTK binária salva em: {vtu.resolve()}")
+    print(f"Binary 3D VTK mesh saved to: {vtu.resolve()}")
 
 
 if __name__ == "__main__":

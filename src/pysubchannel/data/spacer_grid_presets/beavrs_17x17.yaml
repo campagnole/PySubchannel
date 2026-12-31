@@ -1,0 +1,24 @@
+# Built-in Spacer Grid Distribution Preset — BEAVRS 17x17 OFA (7 Active Grids)
+# Reference: Horelik, N. et al. (2016), BEAVRS Rev. 2.0, MIT.
+# All geometric dimensions are in strict SI units (m, m^2, degrees, dimensionless).
+schema_version: 1
+id: beavrs_17x17
+name: "BEAVRS 17×17 OFA (7 active grids)"
+description: "BEAVRS 17x17 OFA (7 active grids along fueled length: 1 Inconel NMV + 6 Zry-4 MV)"
+citation: "Horelik, N. et al. (2016), BEAVRS Rev. 2.0, MIT"
+reference_height: 3.6576
+scale_with_height: true
+n_grids: 7
+spacing_mode: individual
+bottom_end_distance: 0.01679
+top_end_distance: 0.41511
+definition_mode: individual
+decay_superposition: max
+items:
+  - {template: beavrs_17x17_end_bottom, z_center: 0.01679}
+  - {template: beavrs_17x17_mid,        z_center: 0.63249}
+  - {template: beavrs_17x17_mid,        z_center: 1.15449}
+  - {template: beavrs_17x17_mid,        z_center: 1.67649}
+  - {template: beavrs_17x17_mid,        z_center: 2.19849}
+  - {template: beavrs_17x17_mid,        z_center: 2.72049}
+  - {template: beavrs_17x17_mid,        z_center: 3.24249}

@@ -3,13 +3,13 @@
 Reproduces the validation campaign of Imke & Sanchez (2012), *Validation of the
 Subchannel Code SUBCHANFLOW Using the NUPEC PWR Tests (PSBT)*, STNI 2012, Art. ID 465059,
 comparing the installed PySubchannel version against OECD/NEA PSBT experimental data,
-SUBCHANFLOW 2.1 reference results, and any stored PySubchannel baseline (default: v0.2.0).
+SUBCHANFLOW 2.1 reference results, and any stored PySubchannel baseline (default: v0.4.0).
 
 Usage examples:
     python validation/psbt/scripts/run_validation.py
     python validation/psbt/scripts/run_validation.py --sections quick
     python validation/psbt/scripts/run_validation.py --sections 3.1,3.3 --workers 4
-    python validation/psbt/scripts/run_validation.py --compare-baseline validation/psbt/results/v0.2.0/summary.json
+    python validation/psbt/scripts/run_validation.py --compare-baseline validation/psbt/results/v0.4.0/summary.json
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ PSBT_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = PSBT_ROOT.parent.parent
 DEFAULT_DATASET = PSBT_ROOT / "data" / "psbt_reference_dataset.json"
 DEFAULT_FLUID_NPZ = PSBT_ROOT / "data" / "iapws_psbt_full.npz"
-DEFAULT_BASELINE = PSBT_ROOT / "results" / "v0.2.5" / "summary.json"
+DEFAULT_BASELINE = PSBT_ROOT / "results" / "v0.4.0" / "summary.json"
 
 # Ensure local src/ is importable even if editable install was not executed
 SRC_DIR = REPO_ROOT / "src"
@@ -1220,7 +1220,7 @@ def _run_one_transient_b7_case(
         m0 = sess.solve_monitored(dt=None)
         sess.config = cfg
         if m0.get("converged", 0.0) < 0.5 or not bool(np.all(np.isfinite(sess.state.enthalpy))):
-            raise RuntimeError(f"PSBT {name} falhou na inicialização estacionária em t={t_cur:.2f} s.")
+            raise RuntimeError(f"PSBT {name} failed steady-state initialization at t={t_cur:.2f} s.")
 
     py_curves: dict[str, list[list[float]]] = {"lower": [], "middle": [], "upper": []}
 
@@ -1263,7 +1263,7 @@ def _run_one_transient_b7_case(
             met = sess.solve_monitored(dt=dt_step)
             sess.config = cfg
         if met.get("converged", 0.0) < 0.5:
-            raise RuntimeError(f"PSBT {name} não convergiu em t={t_next:.2f} s.")
+            raise RuntimeError(f"PSBT {name} did not converge at t={t_next:.2f} s.")
         case_max_mass_err = max(case_max_mass_err, float(met.get("mass_balance_error", 0.0)))
         case_max_energy_err = max(case_max_energy_err, float(met.get("energy_balance_error", 0.0)))
         t_cur = t_next
@@ -1358,7 +1358,7 @@ def run_section_34_transient_b7_dynamic(
     qs_out["transient_7t_max_mass_err"] = max_mass_err
     qs_out["transient_7t_max_energy_err"] = max_energy_err
     print(
-        f"  [Conservação 7T Trans.] max_mass_err={max_mass_err:.2e} | max_energy_err={max_energy_err:.2e}",
+        f"  [7T Trans. Conservation] max_mass_err={max_mass_err:.2e} | max_energy_err={max_energy_err:.2e}",
         flush=True,
     )
     return qs_out
@@ -1916,7 +1916,7 @@ def _run_one_transient_dnb_case(
         m0 = sess.solve_monitored(dt=None)
         sess.config = cfg
         if m0.get("converged", 0.0) < 0.5 or not bool(np.all(np.isfinite(sess.state.enthalpy))):
-            raise RuntimeError(f"PSBT {case_name} falhou na inicialização estacionária em t={t_cur:.2f} s.")
+            raise RuntimeError(f"PSBT {case_name} failed steady-state initialization at t={t_cur:.2f} s.")
 
     d_prev = float(m0.get("min_dnbr", float("inf")))
     t_prev = t_cur
@@ -1960,7 +1960,7 @@ def _run_one_transient_dnb_case(
         if met.get("converged", 0.0) < 0.5:
             if t_dnb is not None:
                 break
-            raise RuntimeError(f"PSBT {case_name} não convergiu em t={t_next:.2f} s.")
+            raise RuntimeError(f"PSBT {case_name} did not converge at t={t_next:.2f} s.")
         d_curr = float(met.get("min_dnbr", float("inf")))
         d_last = d_curr
         if t_dnb is None and d_curr <= 1.0:
@@ -2243,8 +2243,8 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
     base = json.loads(baseline_path.read_text(encoding="utf-8"))
     bver = base.get("pysubchannel_version", "baseline")
     cver = current.get("pysubchannel_version", "current")
-    print(f"\n=== Comparativo vs. Linha de Base (v{bver} -> v{cver}) ===", flush=True)
-    print(f"  {'Métrica':<34s} | {'Base v'+bver:>11s} | {'Atual v'+cver:>11s} | {'Delta':>9s} | {'SCF Ref':>9s}")
+    print(f"\n=== Comparison vs. Baseline (v{bver} -> v{cver}) ===", flush=True)
+    print(f"  {'Metric':<34s} | {'Base v'+bver:>11s} | {'Curr v'+cver:>11s} | {'Delta':>9s} | {'SCF Ref':>9s}")
     print("  " + "-" * 86)
 
     def _row(label: str, vb: float | None, vc: float | None, vs: float | None, fmt: str) -> None:
@@ -2256,7 +2256,7 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
 
     if "sec_31_mean_rmse" in current and "sec_31_mean_rmse" in base:
         _row(
-            "3.1 Subcanais S1-S4 RMSE (alpha)",
+            "3.1 Subchannels S1-S4 RMSE (alpha)",
             base["sec_31_mean_rmse"]["py_df"],
             current["sec_31_mean_rmse"]["py_df"],
             base["sec_31_mean_rmse"]["scf"],
@@ -2264,7 +2264,7 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
         )
     if "sec_32_mixing_a1" in current and "sec_32_mixing_a1" in base:
         _row(
-            "3.2 Mistura A1 RMSE [degC]",
+            "3.2 Mixing A1 RMSE [degC]",
             base["sec_32_mixing_a1"]["py_beta006_rmse_c"],
             current["sec_32_mixing_a1"]["py_beta006_rmse_c"],
             base["sec_32_mixing_a1"]["scf_fig5_rmse_c"],
@@ -2272,7 +2272,7 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
         )
     if "sec_33_mean_rmse" in current and "sec_33_mean_rmse" in base:
         _row(
-            "3.3 Feixe B5 RMSE (alpha)",
+            "3.3 Bundle B5 RMSE (alpha)",
             base["sec_33_mean_rmse"]["py"],
             current["sec_33_mean_rmse"]["py"],
             base["sec_33_mean_rmse"]["scf"],
@@ -2280,7 +2280,7 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
         )
     if "sec_34_transient_b7_mean_rmse" in current and "sec_34_transient_b7_mean_rmse" in base:
         _row(
-            "3.4 Transiente 7T RMSE (alpha)",
+            "3.4 Transient 7T RMSE (alpha)",
             base["sec_34_transient_b7_mean_rmse"]["py_qs"],
             current["sec_34_transient_b7_mean_rmse"]["py_qs"],
             base["sec_34_transient_b7_mean_rmse"]["scf_trans"],
@@ -2288,7 +2288,7 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
         )
         if "py_trans" in current["sec_34_transient_b7_mean_rmse"]:
             _row(
-                "3.4 Transiente 7T (Trans.) (alpha)",
+                "3.4 Transient 7T (Trans.) (alpha)",
                 base["sec_34_transient_b7_mean_rmse"]["py_qs"],
                 current["sec_34_transient_b7_mean_rmse"]["py_trans"],
                 base["sec_34_transient_b7_mean_rmse"]["scf_trans"],
@@ -2304,7 +2304,7 @@ def print_baseline_comparison(current: dict[str, Any], baseline_path: Path) -> N
         )
     if "sec_35_steady_dnb" in current and "sec_35_steady_dnb" in base:
         _row(
-            "3.5 DNB Todos RMSE rel [%]",
+            "3.5 DNB All RMSE rel [%]",
             base["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"],
             current["sec_35_steady_dnb"]["overall_all"]["py_rel_rmse_pct"],
             base["sec_35_steady_dnb"]["overall_all"]["scf_rel_rmse_pct"],
@@ -2344,7 +2344,7 @@ def parse_sections(spec: str) -> tuple[str, ...]:
     chosen = tuple(s.strip() for s in spec.split(",") if s.strip())
     invalid = [s for s in chosen if s not in ALL_SECTIONS]
     if invalid:
-        raise ValueError(f"Seções inválidas: {invalid}. Use 'all', 'quick' ou subconjunto de {ALL_SECTIONS}.")
+        raise ValueError(f"Invalid sections: {invalid}. Use 'all', 'quick', or a subset of {ALL_SECTIONS}.")
     return chosen
 
 
@@ -2362,112 +2362,112 @@ def main(argv: list[str] | None = None) -> int:
     warnings.filterwarnings("ignore", category=RuntimeWarning)
 
     parser = argparse.ArgumentParser(
-        description="Executa a suíte de validação OECD/NEA PSBT para o PySubchannel."
+        description="Run the OECD/NEA PSBT validation suite for PySubchannel."
     )
     parser.add_argument(
         "--sections",
         default="all",
-        help="Seções a executar: 'all', 'quick' (3.1,3.3,3.4,3.6) ou lista separada por vírgula (ex.: 3.1,3.3).",
+        help="Sections to run: 'all', 'quick' (3.1,3.3,3.4,3.6), or a comma-separated list (e.g., 3.1,3.3).",
     )
     parser.add_argument(
         "--beta",
         type=float,
         default=0.06,
-        help="Coeficiente de mistura turbulenta beta usado nas Seções 3.3–3.6 (padrão: 0.06).",
+        help="Turbulent mixing coefficient beta used in Sections 3.3–3.6 (default: 0.06).",
     )
     parser.add_argument(
         "--chf-model",
         default="epri",
         choices=("epri", "w3"),
-        help="Correlação de CHF para DNB nas Seções 3.5 e 3.6 (padrão: epri).",
+        help="CHF correlation for DNB in Sections 3.5 and 3.6 (default: epri).",
     )
     parser.add_argument(
         "--void-model",
         default="chexal_lellouche",
         choices=("chexal_lellouche", "drift_flux", "hem"),
-        help="Modelo de fração de vazio nas Seções 3.1, 3.3–3.6 (padrão: chexal_lellouche).",
+        help="Void fraction model in Sections 3.1, 3.3–3.6 (default: chexal_lellouche).",
     )
     parser.add_argument(
         "--subcooled-model",
         default="bowring",
         choices=("bowring", "saha_zuber"),
-        help="Modelo de ebulição sub-resfriada nas Seções 3.1, 3.3–3.6 (padrão: bowring).",
+        help="Subcooled boiling model in Sections 3.1, 3.3–3.6 (default: bowring).",
     )
     parser.add_argument(
         "--two-phase-mixing",
         default="beus",
         choices=("beus", "none"),
-        help="Multiplicador de mistura turbulenta bifásica nas Seções 3.3–3.6 (padrão: beus).",
+        help="Two-phase turbulent mixing multiplier in Sections 3.3–3.6 (default: beus).",
     )
     parser.add_argument(
         "--beus-theta-m",
         type=float,
         default=5.0,
-        help="Valor de pico Theta_M do multiplicador de Beus na transição slug-anular (padrão: 5.0).",
+        help="Peak Theta_M value of the Beus multiplier at the slug-annular transition (default: 5.0).",
     )
     parser.add_argument(
         "--void-drift",
         default="none",
         choices=("none", "lahey_moody"),
-        help="Modelo de deriva de vazio EMVD nas Seções 3.3–3.6 (padrão: none [EM puro]).",
+        help="EMVD void drift model in Sections 3.3–3.6 (default: none [pure EM]).",
     )
     parser.add_argument(
         "--void-drift-km",
         type=float,
         default=1.4,
-        help="Constante empírica K_M de Lahey & Moody (1977) para EMVD (padrão: 1.4).",
+        help="Lahey & Moody (1977) empirical constant K_M for EMVD (default: 1.4).",
     )
     parser.add_argument(
         "--workers",
         type=int,
         default=0,
-        help="Número de processos paralelos na Seção 3.5 DNB (0 = automático até 6).",
+        help="Number of parallel worker processes in Section 3.5 DNB (0 = auto up to 6).",
     )
     parser.add_argument(
         "--dataset",
         default=str(DEFAULT_DATASET),
-        help="Caminho para psbt_reference_dataset.json.",
+        help="Path to psbt_reference_dataset.json.",
     )
     parser.add_argument(
         "--fluid-table",
         default=str(DEFAULT_FLUID_NPZ),
-        help="Caminho para a tabela binária IAPWS-IF97 (.npz).",
+        help="Path to binary IAPWS-IF97 table (.npz).",
     )
     parser.add_argument(
         "--rebuild-fluid-table",
         action="store_true",
-        help="Regera a tabela IAPWS-IF97 via CoolProp (salva em validation/psbt/cache/).",
+        help="Rebuild IAPWS-IF97 table via CoolProp (saved in validation/psbt/cache/).",
     )
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="Diretório de saída (padrão: results/v<versão> se novo, ou results/local_run se baseline congelada).",
+        help="Output directory (default: results/v<version> if new, or results/local_run if baseline is frozen).",
     )
     parser.add_argument(
         "--overwrite-baseline",
         action="store_true",
-        help="Permite sobrescrever results/v<versão> mesmo que já exista.",
+        help="Allow overwriting results/v<version> even if it already exists.",
     )
     parser.add_argument(
         "--compare-baseline",
         default=str(DEFAULT_BASELINE),
-        help="Arquivo summary.json de linha de base para comparativo (padrão: v0.2.5).",
+        help="Baseline summary.json file for comparison (default: v0.4.0).",
     )
     parser.add_argument(
         "--skip-plots",
         action="store_true",
-        help="Não gera os gráficos comparativos ao final.",
+        help="Skip comparative plot generation at the end.",
     )
     parser.add_argument(
         "--no-png",
         action="store_true",
-        help="Gera apenas gráficos SVG (não tenta renderizar PNG via navegador headless).",
+        help="Generate SVG plots only (do not attempt headless browser PNG rendering).",
     )
     parser.add_argument(
         "--transient-dt",
         type=float,
         default=0.2,
-        help="Passo de tempo [s] para as seções transientes dinâmicas 3.4 e 3.6 (padrão: 0.2 s).",
+        help="Time step [s] for dynamic transient sections 3.4 and 3.6 (default: 0.2 s).",
     )
     args = parser.parse_args(argv)
 
@@ -2476,8 +2476,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("======================================================================", flush=True)
-    print(f" PySubchannel v{__version__} — Validação OECD/NEA PSBT (Modelo SUBCHANFLOW)", flush=True)
-    print(f" Seções: {', '.join(sections)} | beta={args.beta} | Saída: {out_dir}", flush=True)
+    print(f" PySubchannel v{__version__} — OECD/NEA PSBT Validation (SUBCHANFLOW Model)", flush=True)
+    print(f" Sections: {', '.join(sections)} | beta={args.beta} | Output: {out_dir}", flush=True)
     print("======================================================================", flush=True)
 
     t_start = time.perf_counter()
@@ -2488,7 +2488,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.rebuild_fluid_table or not fluid_path.is_file():
         cache_path = PSBT_ROOT / "cache" / "iapws_psbt_rebuilt.npz"
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        print(f"Construindo tabela IAPWS-IF97 via CoolProp em {cache_path}...", flush=True)
+        print(f"Building IAPWS-IF97 table via CoolProp in {cache_path}...", flush=True)
         fluid = build_or_load_iapws_table(
             cache_path,
             p_min=4.5e6,
@@ -2626,7 +2626,7 @@ def main(argv: list[str] | None = None) -> int:
     sum_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     print(
-        f"\nValidação concluída em {out['meta']['total_elapsed_s']:.1f}s -> {res_path}",
+        f"\nValidation completed in {out['meta']['total_elapsed_s']:.1f}s -> {res_path}",
         flush=True,
     )
     if args.compare_baseline:

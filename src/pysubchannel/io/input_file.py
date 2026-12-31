@@ -1,12 +1,13 @@
-"""Camada declarativa de arquivo único de entrada estilo OpenMC + diagnóstico 'banana'.
+"""OpenMC-style single-file declarative input layer with 'banana' diagnostics.
 
-Carrega, valida e serializa especificações completas de simulação (``bundle``,
-``core`` multi-escala e ``psbt``) em um único arquivo YAML/JSON, convertendo
-unidades explícitas opcionais para SI estrito (``float64``) na fronteira do Anel 3.
+Loads, validates, and serializes complete simulation specifications (``bundle``,
+multi-scale ``core``, and ``psbt``) in a single YAML/JSON file, converting
+optional explicit units to strict SI (``float64``) at the Ring 3 boundary.
 """
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -21,7 +22,11 @@ from pysubchannel.benchmarks.psbt import PSBT_B5_RUN_5_1121, PSBT_S1_CASES
 from pysubchannel.core.builders import get_standard_guide_tube_positions
 from pysubchannel.core.core_map import VALID_FIDELITIES
 from pysubchannel.core.database import KineticsDatabase, MaterialDatabase, SpacerGridDatabase
-from pysubchannel.core.grids import LocalAxialBlockageSpec, SpacerGridSpec
+from pysubchannel.core.grids import (
+    LocalAxialBlockageSpec,
+    SpacerGridSpec,
+    compute_uniform_grid_positions,
+)
 from pysubchannel.io.examples_catalog import (
     deep_merge_input_dicts,
     list_db_templates,
@@ -50,6 +55,11 @@ from pysubchannel.io.schema import (
     COUPLING_PRECICE_FIELDS,
     COUPLING_RELAXATION_FIELDS,
     COUPLING_SERPENT_FIELDS,
+    DAKOTA_ALGORITHM_FIELDS,
+    DAKOTA_EXECUTION_FIELDS,
+    DAKOTA_FIELDS,
+    DAKOTA_RESPONSE_FIELDS,
+    DAKOTA_VARIABLE_FIELDS,
     DECAY_HEAT_FIELDS,
     FLUID_FIELDS,
     FUEL_FIELDS,
@@ -58,6 +68,17 @@ from pysubchannel.io.schema import (
     LIMITS_FIELDS,
     LOCAL_BLOCKAGE_ITEM_FIELDS,
     LOWER_NOZZLE_FIELDS,
+    NEUTRONICS_AXIAL_STRUCTURES_FIELDS,
+    NEUTRONICS_BC_FIELDS,
+    NEUTRONICS_CONTROL_RODS_FIELDS,
+    NEUTRONICS_COOLANT_MAT_FIELDS,
+    NEUTRONICS_CORE_FIELDS,
+    NEUTRONICS_CUSTOM_MATERIAL_FIELDS,
+    NEUTRONICS_DEPLETION_FIELDS,
+    NEUTRONICS_FIELDS,
+    NEUTRONICS_FUEL_MAT_FIELDS,
+    NEUTRONICS_MATERIALS_FIELDS,
+    NEUTRONICS_TALLIES_FIELDS,
     NOZZLES_FIELDS,
     OPERATING_BUNDLE_FIELDS,
     OPERATING_CORE_FIELDS,
@@ -76,6 +97,7 @@ from pysubchannel.io.schema import (
     InputIssue,
     InputValidationError,
     format_field_expectation,
+    get_field_choices,
     is_banana_token,
     load_yaml_with_lines,
     minimal_yaml_snippet,
@@ -91,7 +113,7 @@ if TYPE_CHECKING:
     from pysubchannel.io.runner import BuiltSimulation, SimulationRunResult
 
 
-# ==================== MODELOS TIPADOS (SI ESTRITO) ====================
+# ==================== TYPED MODELS (STRICT SI) ====================
 
 
 @dataclass(frozen=True)
@@ -104,7 +126,7 @@ class CaseMetadata:
 
 @dataclass(frozen=True)
 class InitialConditionInput:
-    """Condição inicial opcional a partir de pasta `*_RES/` ou `checkpoint.npz` (v0.5.3)."""
+    """Optional initial condition from a `*_RES/` folder or `checkpoint.npz` (v0.5.3)."""
 
     enabled: bool = True
     source: str | None = None
@@ -126,6 +148,35 @@ class BundleGeometryInput:
     guide_tube_arrangement: str = "none"
     guide_tube_positions: tuple[tuple[int, int], ...] = ()
     guide_tube_diameter: float | None = None
+    control_rod_positions: tuple[tuple[int, int], ...] = ()
+    assembly_width: float | None = None
+    lower_nozzle_k: float = 0.0
+    lower_nozzle_blockage: float = 0.0
+    lower_nozzle_length: float = 0.0
+    lower_nozzle_geometry_type: str = "standard"
+    upper_nozzle_k: float = 0.0
+    upper_nozzle_blockage: float = 0.0
+    upper_nozzle_length: float = 0.0
+    upper_nozzle_geometry_type: str = "standard"
+
+    @property
+    def total_axial_length(self) -> float:
+        return float(self.lower_nozzle_length + self.height + self.upper_nozzle_length)
+
+
+@dataclass(frozen=True)
+class CoreThermalBCInput:
+    """Core outer-perimeter thermal boundary condition (§12.12.3)."""
+
+    mode: str = "adiabatic"
+    loss_model: str = "convective"
+    u_ext_w_m2k: float = 0.0
+    t_amb_k: float = 323.15
+    q_flux_w_m2: float = 0.0
+    total_loss_w: float = 0.0
+    loss_fraction: float | None = None
+    max_picard_iter: int = 12
+    tol_rel: float = 1.0e-6
 
 
 @dataclass(frozen=True)
@@ -173,7 +224,7 @@ class UpperNozzleInput:
 
 @dataclass(frozen=True)
 class CoreAssemblyTypeInput:
-    """Tipo distinto de elemento combustível dentro de um núcleo heterogêneo (v0.3.2)."""
+    """Distinct fuel assembly type within a heterogeneous core (v0.3.2)."""
 
     name: str
     assembly: BundleGeometryInput
@@ -182,8 +233,10 @@ class CoreAssemblyTypeInput:
     local_blockages: tuple[LocalAxialBlockageSpec, ...] = ()
     lower_nozzle_k: float | None = None
     lower_nozzle_blockage: float | None = None
+    lower_nozzle_length: float | None = None
     upper_nozzle_k: float | None = None
     upper_nozzle_blockage: float | None = None
+    upper_nozzle_length: float | None = None
     rod_diameter_overrides: tuple[tuple[tuple[int, int], float], ...] = ()
     rod_bowing_offsets: tuple[tuple[tuple[int, int], tuple[float, float]], ...] = ()
     fuel: FuelInput | None = None
@@ -210,6 +263,9 @@ class CoreGeometryInput:
     compute_divfree_swirl: bool = False
     assembly_types: tuple[CoreAssemblyTypeInput, ...] = ()
     assembly_type_map: tuple[tuple[tuple[int, int], str], ...] = ()
+    thermal_bc: CoreThermalBCInput = field(default_factory=CoreThermalBCInput)
+    total_axial_length: float | None = None
+    axial_coupling_method: str = "conforming"
 
 
 @dataclass(frozen=True)
@@ -226,14 +282,82 @@ class PSBTGeometryInput:
 @dataclass(frozen=True)
 class SpacerGridsInput:
     preset: str = "none"
-    k_grid_mid: float = 0.8
-    n_grids: int = 5
-    k_loss: float = 0.9
+    n_grids: int = 0
+    n_grids_explicit: bool = False
+    spacing_mode: str = "uniform"       # "uniform" | "individual"
+    bottom_end_distance: float | None = None
+    top_end_distance: float | None = None
+    definition_mode: str = "uniform"    # "uniform" | "individual"
+    grid_type: str | None = None
+    k_loss: float | None = None
     loss_model: str = "direct"
+    loss_model_explicit: bool = False
     vane_pattern: str = "checkerboard_swirl"
+    vane_pattern_explicit: bool = False
     decay_superposition: str = "max"
     grids_db: str | None = None
+    # Optional section-level geometric & mixing overrides applied to uniform grids / selected preset
+    template: str | None = None
+    strap_thickness: float | None = None
+    strap_height: float | None = None
+    strap_shape: str | None = None
+    spring_shape: str | None = None
+    dimple_shape: str | None = None
+    blockage_ratio: float | None = None
+    eps_strap: float | None = None
+    eps_spring: float | None = None
+    eps_dimple: float | None = None
+    eps_weld_up: float | None = None
+    eps_weld_down: float | None = None
+    eps_vane: float | None = None
+    vane_angle_deg: float | None = None
+    vane_blade_area: float | None = None
+    vanes_per_subchannel: float | None = None
+    vane_drag_type: str | None = None
+    chun_oh_form_mode: str | None = None
+    mixing_decay_model: str | None = None
+    delta_beta_mv: float | None = None
+    decay_length_mix_dh: float | None = None
+    decay_length_vane_dh: float | None = None
+    vane_decay_near_weight: float | None = None
+    decay_length_vane_near_dh: float | None = None
+    tdc: float | None = None
     items: tuple[SpacerGridSpec, ...] = ()
+
+    @property
+    def has_overrides(self) -> bool:
+        """True if any section-level template, geometry, or mixing override is specified."""
+        return any(
+            v is not None
+            for v in (
+                self.template,
+                self.grid_type,
+                self.strap_thickness,
+                self.strap_height,
+                self.strap_shape,
+                self.spring_shape,
+                self.dimple_shape,
+                self.blockage_ratio,
+                self.eps_strap,
+                self.eps_spring,
+                self.eps_dimple,
+                self.eps_weld_up,
+                self.eps_weld_down,
+                self.eps_vane,
+                self.vane_angle_deg,
+                self.vane_blade_area,
+                self.vanes_per_subchannel,
+                self.vane_drag_type,
+                self.chun_oh_form_mode,
+                self.mixing_decay_model,
+                self.delta_beta_mv,
+                self.decay_length_mix_dh,
+                self.decay_length_vane_dh,
+                self.vane_decay_near_weight,
+                self.decay_length_vane_near_dh,
+                self.tdc,
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -245,6 +369,9 @@ class OperatingInput:
     q_rod_avg: float | None = None
     total_power: float | None = None
     axial_profile: str = "sine"
+    axial_sine_shift: float = 0.0
+    axial_poly_coeffs: tuple[float, ...] = ()
+    axial_poly_coord: str = "normalized"
     radial_profile: str = "uniform"
     hot_rod_factor: float = 1.0
     radial_peaking_factor: float = 1.30
@@ -259,10 +386,12 @@ class OperatingInput:
     assembly_axial_profiles: tuple[tuple[tuple[int, int], tuple[float, ...]], ...] = ()
     assembly_t_inlet: tuple[tuple[tuple[int, int], float], ...] = ()
     assembly_flow_factors: tuple[tuple[tuple[int, int], float], ...] = ()
+    inlet_flow: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
 class FluidInput:
+    coolant: str = "light_water"
     source: str = "auto"
     cache_path: str | None = None
     constant_properties: bool = False
@@ -296,6 +425,7 @@ class FuelInput:
     n_insulator_rings: int = 0
     r_inner_insulator: float = 0.0
     wall_thickness_z: tuple[float, ...] | None = None
+    burnup_j_kg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -388,7 +518,7 @@ class OutputsInput:
 
 @dataclass(frozen=True)
 class CouplingInput:
-    """Especificação declarativa opcional de acoplamento multifísico (Onda 5, v0.5.0)."""
+    """Optional declarative multiphysics coupling specification (Wave 5, v0.5.0)."""
 
     mode: str = "none"
     relaxation_scheme: str = "picard"
@@ -403,6 +533,17 @@ class CouplingInput:
     gci_safety_factor: float = 1.25
     gci_mc_coverage_k: float = 2.0
     openmc_driver: str = "surrogate"
+    openmc_backend: str | None = None
+    openmc_run_immediately: bool = False
+    openmc_run_mode: str = "coupled"
+    openmc_docker_image: str = "openmc/openmc:latest"
+    openmc_doppler_formula: str = "arnold_dannels"
+    openmc_convergence_mode: str = "hierarchical"
+    openmc_tol_rms_t_cool_k: float = 0.1
+    openmc_plateau_enabled: bool = True
+    openmc_plateau_window: int = 3
+    openmc_bypass_fraction: float = 0.0
+    openmc_keep_statepoints: bool = False
     openmc_max_iterations: int = 20
     openmc_tol_power: float = 1.0e-4
     openmc_tol_t_fuel_k: float = 0.5
@@ -429,8 +570,188 @@ class CouplingInput:
 
 
 @dataclass(frozen=True)
+class NeutronicsBoundaryConditionsInput:
+    """Explicit neutronics boundary conditions on all 6 domain faces."""
+
+    x_min: str = "reflective"
+    x_max: str = "reflective"
+    y_min: str = "reflective"
+    y_max: str = "reflective"
+    z_min: str = "vacuum"
+    z_max: str = "vacuum"
+
+
+@dataclass(frozen=True)
+class NeutronicsCustomCompositionInput:
+    """Raw custom OpenMC material composition override (SI density)."""
+
+    density: float | None = None  # kg/m^3
+    elements: tuple[tuple[str, float, str], ...] = ()
+    nuclides: tuple[tuple[str, float, str], ...] = ()
+    s_alpha_beta: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NeutronicsFuelMaterialInput:
+    """Parametric fuel composition and optional pin-by-pin enrichment/type map."""
+
+    enrichment_wt: float = 3.1
+    pin_enrichment_map: tuple[tuple[float, ...], ...] | None = None
+    pin_types: tuple[tuple[str, dict[str, Any]], ...] = ()
+    pin_map: tuple[tuple[str, ...], ...] | None = None
+    assembly_enrichment_map: tuple[tuple[tuple[int, int], float], ...] | None = None
+    assembly_enrichment_matrix: tuple[tuple[float, ...], ...] | None = None
+    assembly_type_enrichments: tuple[tuple[str, float], ...] = ()
+    assembly_pin_enrichment_maps: tuple[tuple[str, tuple[tuple[float, ...], ...]], ...] = ()
+    density: float | None = None  # kg/m^3
+    u234_to_u235: float | None = None
+    u236_to_u235: float | None = None
+    custom_composition: NeutronicsCustomCompositionInput | None = None
+
+
+@dataclass(frozen=True)
+class NeutronicsCoolantMaterialInput:
+    """Borated coolant neutronics composition."""
+
+    boron_ppm: float = 1000.0
+    s_alpha_beta: str | None = "c_H_in_H2O"
+    b10_atom_fraction: float = 0.199
+    custom_composition: NeutronicsCustomCompositionInput | None = None
+
+
+@dataclass(frozen=True)
+class NeutronicsMaterialsInput:
+    """Hybrid material specification referencing `materials.yaml` + optional overrides."""
+
+    fuel: NeutronicsFuelMaterialInput = field(default_factory=NeutronicsFuelMaterialInput)
+    coolant: NeutronicsCoolantMaterialInput = field(default_factory=NeutronicsCoolantMaterialInput)
+    cladding: str | None = None
+    gap: str = "helium"
+    gap_density: float | None = None  # kg/m^3
+    guide_tube: str | None = None
+    instrument_tube: str | None = None
+    spacer_grid_default: str = "zircaloy_4"
+    spacer_grid_end: str = "inconel_718"
+    nozzle: str = "ss304"
+    core_plate: str = "ss304"
+    overrides: tuple[tuple[str, NeutronicsCustomCompositionInput], ...] = ()
+    t_fuel_init: float | None = None  # K
+    t_cool_init: float | None = None  # K
+    t_clad_init: float | None = None  # K
+    t_gap_init: float | None = None  # K
+    rho_cool_init: float | None = None  # kg/m^3
+
+
+@dataclass(frozen=True)
+class NeutronicsAxialStructuresInput:
+    """Axial reflectors, plates, nozzles, end plugs, plenum, GT/IT radii, and grid sleeves."""
+
+    bottom_reflector: float = 0.0
+    top_reflector: float = 0.0
+    lower_core_plate_height: float = 0.0
+    upper_core_plate_height: float = 0.0
+    lower_nozzle_height: float = 0.0
+    lower_nozzle_mass: float = 0.0
+    upper_nozzle_height: float = 0.0
+    upper_nozzle_mass: float = 0.0
+    lower_gap_height: float = 0.0
+    lower_end_plug_height: float = 0.0
+    gas_plenum_height: float = 0.0
+    upper_end_plug_height: float = 0.0
+    upper_gap_height: float = 0.0
+    guide_tube_inner_diameter: float | None = None
+    instrument_tube_position: tuple[int, int] | None = None
+    instrument_tube_inner_diameter: float | None = None
+    instrument_tube_outer_diameter: float | None = None
+    include_spacer_grids: bool = True
+    spacer_grid_specs: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class NeutronicsTalliesInput:
+    """OpenMC tally options."""
+
+    power_score: str = "heating-local"
+    fuel_flux_2g: bool = True
+    energy_cutoff_ev: float = 0.625
+    axial_flux_central_pin: bool = False
+    radial_flux_midplane: bool = False
+
+
+@dataclass(frozen=True)
+class NeutronicsDepletionInput:
+    """OpenMC burnup / depletion coupling options."""
+
+    enabled: bool = False
+    chain_file: str | None = None
+    timesteps: tuple[float, ...] = ()
+    timestep_units: str = "MWd/kg"
+    integrator: str = "predictor"
+    normalization_mode: str = "fission-q"
+    th_coupling: str = "per_step"
+    th_iterations_per_step: int | None = None
+    boron_ppm_schedule: tuple[float, ...] | None = None
+    burnup_k_degradation: bool = True
+
+
+@dataclass(frozen=True)
+class NeutronicsCoreInput:
+    """Core-mode OpenMC coupling granularity and outer vessel structures (SI)."""
+
+    coupling_granularity: str = "match_th"
+    baffle_thickness: float = 0.0222
+    baffle_material: str = "ss304"
+    radial_reflector_thickness: float = 0.20
+    core_barrel_inner_radius: float | None = None
+    core_barrel_outer_radius: float | None = None
+
+
+@dataclass(frozen=True)
+class NeutronicsControlRodsInput:
+    """Core-mode RCCA control-rod absorber configuration (SI)."""
+
+    enabled: bool = False
+    sync_with_spider: bool = True
+    absorber_material: str = "ag_in_cd"
+    absorber_radius: float = 4.33e-3
+    default_insertion: float = 0.0
+    insertions: tuple[tuple[tuple[int, int], float], ...] = ()
+
+
+@dataclass(frozen=True)
+class NeutronicsInput:
+    """Top-level declarative neutronics specification for single-file OpenMC coupling."""
+
+    cross_sections: str | None = None
+    batches: int = 100
+    inactive: int = 20
+    particles: int = 10000
+    seed: int | None = None
+    threads: int | None = None
+    symmetry: str = "full"
+    axial_mesh: str = "match_th"
+    n_axial: int | None = None
+    temperature_method: str = "interpolation"
+    temperature_range: tuple[float, float] = (300.0, 2500.0)
+    temperature_tolerance: float = 1000.0
+    entropy_mesh_enabled: bool = True
+    entropy_mesh_dimension: tuple[int, int, int] | None = None
+    boundary_conditions: NeutronicsBoundaryConditionsInput = field(
+        default_factory=NeutronicsBoundaryConditionsInput
+    )
+    materials: NeutronicsMaterialsInput = field(default_factory=NeutronicsMaterialsInput)
+    axial_structures: NeutronicsAxialStructuresInput = field(
+        default_factory=NeutronicsAxialStructuresInput
+    )
+    tallies: NeutronicsTalliesInput = field(default_factory=NeutronicsTalliesInput)
+    depletion: NeutronicsDepletionInput = field(default_factory=NeutronicsDepletionInput)
+    core: NeutronicsCoreInput = field(default_factory=NeutronicsCoreInput)
+    control_rods: NeutronicsControlRodsInput = field(default_factory=NeutronicsControlRodsInput)
+
+
+@dataclass(frozen=True)
 class SimulationInput:
-    """Modelo declarativo único e validado de uma simulação PySubchannel (estilo OpenMC)."""
+    """Single validated declarative model of a PySubchannel simulation (OpenMC-style)."""
 
     case: CaseMetadata
     mode: Literal["bundle", "core", "psbt"]
@@ -445,24 +766,27 @@ class SimulationInput:
     limits: LimitsInput = field(default_factory=LimitsInput)
     outputs: OutputsInput = field(default_factory=OutputsInput)
     transient: TransientInput | None = None
+    neutronics: NeutronicsInput | None = None
     coupling: CouplingInput | None = None
     initial_condition: InitialConditionInput | None = None
+    dakota: dict[str, Any] | None = None
+    metadata: dict[str, Any] | None = None
     source_path: Path | None = None
     base_dir: Path | None = None
 
     @classmethod
     def from_file(cls, path: str | Path) -> SimulationInput:
-        """Lê e valida um arquivo único de entrada YAML/JSON com diagnóstico 'banana'."""
+        """Read and validate a single YAML/JSON input file with 'banana' diagnostics."""
         src = Path(path)
         if not src.is_file():
             issue = InputIssue(
                 path="",
                 received=str(src),
-                reason=f"Arquivo de entrada não encontrado: '{src}'.",
-                summary="Caminho de um arquivo YAML/JSON de entrada do PySubchannel.",
+                reason=f"Input file not found: '{src}'.",
+                summary="Path to a PySubchannel YAML/JSON input file.",
                 expected_lines=(
-                    "  • Informe um caminho existente de arquivo `.yaml` / `.yml` / `.json`.",
-                    "  • Para criar um modelo pronto, execute: `pysubchannel init bundle -o caso.yaml`",
+                    "  • Provide an existing `.yaml` / `.yml` / `.json` file path.",
+                    "  • To create a ready-to-use template, run: `pysubchannel init bundle -o case.yaml`",
                 ),
                 example="pysubchannel run examples/bundles/pwr_3x3.yaml",
             )
@@ -485,7 +809,7 @@ class SimulationInput:
         base_dir: Path | None = None,
         source_path: Path | None = None,
     ) -> SimulationInput:
-        """Interpreta e valida um documento YAML em memória com rastreamento de linhas."""
+        """Parse and validate an in-memory YAML document with line tracking."""
         data, line_map = load_yaml_with_lines(text, source_name=source_name)
         return cls._parse_root(
             data,
@@ -503,7 +827,7 @@ class SimulationInput:
         source_name: str | Path | None = "<dict>",
         base_dir: Path | None = None,
     ) -> SimulationInput:
-        """Valida e constrói ``SimulationInput`` diretamente de um dicionário Python."""
+        """Validate and construct ``SimulationInput`` directly from a Python dictionary."""
         return cls._parse_root(
             data,
             line_map={},
@@ -514,7 +838,7 @@ class SimulationInput:
 
     @classmethod
     def from_template(cls, template_name: str = "bundle") -> SimulationInput:
-        """Cria um ``SimulationInput`` pronto a partir de um template oficial."""
+        """Create a ready-to-use ``SimulationInput`` from an official template."""
         return cls.from_yaml(
             generate_template(template_name),
             source_name=f"<template:{template_name}>",
@@ -539,11 +863,11 @@ class SimulationInput:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serializa o modelo validado em dicionário canônico (unidades SI) para YAML/JSON."""
+        """Serialize the validated model to a canonical dictionary (SI units) for YAML/JSON."""
         return _simulation_input_to_dict(self)
 
     def to_yaml(self, path: str | Path | None = None) -> str:
-        """Serializa para YAML limpo e, opcionalmente, grava em ``path`` (estilo OpenMC)."""
+        """Serialize to clean YAML and optionally write to ``path`` (OpenMC-style)."""
         text = yaml.safe_dump(
             self.to_dict(),
             sort_keys=False,
@@ -557,7 +881,7 @@ class SimulationInput:
         return text
 
     def build(self) -> BuiltSimulation:
-        """Compila geometria/núcleo, fluido e ``SubchannelSession`` sem ainda rodar o solver."""
+        """Build geometry/core, fluid, and ``SubchannelSession`` without running the solver yet."""
         from pysubchannel.io.runner import build_simulation
 
         return build_simulation(self)
@@ -569,7 +893,7 @@ class SimulationInput:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> SimulationRunResult:
-        """Executa a simulação completa, calcula KPIs e exporta as saídas configuradas."""
+        """Run the full simulation, compute KPIs, and export configured outputs."""
         from pysubchannel.io.runner import run_simulation_input
 
         return run_simulation_input(
@@ -580,14 +904,14 @@ class SimulationInput:
         )
 
 
-# ==================== UTILITÁRIOS DE VALIDAÇÃO 'BANANA' ====================
+# ==================== 'BANANA' VALIDATION UTILITIES ====================
 
 
 def _make_missing_issue(spec: FieldSpec, path: str, *, reason: str | None = None) -> InputIssue:
     return InputIssue(
         path=path,
         received=None,
-        reason=reason or f"Campo obrigatório `{path}` não foi informado.",
+        reason=reason or f"Required field `{path}` was not provided.",
         summary=spec.summary,
         expected_lines=format_field_expectation(spec),
         example=spec.example,
@@ -606,7 +930,7 @@ def _make_banana_or_invalid_issue(
 ) -> InputIssue:
     banana = is_banana_token(received)
     final_reason = (
-        f'Consulta "banana" recebida ({received!r}) — exibindo o que é esperado nesta variável.'
+        f'"banana" query received ({received!r}) — showing what is expected for this variable.'
         if banana
         else reason
     )
@@ -641,7 +965,7 @@ def _validate_enum(
         return default
 
     raw = mapping[key]
-    choices = spec.choices or {}
+    choices = get_field_choices(spec) or {}
     if is_banana_token(raw):
         issues.append(_make_banana_or_invalid_issue(spec, path, raw, "", line_map))
         return None
@@ -651,27 +975,28 @@ def _validate_enum(
                 spec,
                 path,
                 raw,
-                f"Esperada uma das opções de texto, mas foi recebido tipo `{type(raw).__name__}`.",
+                f"Expected one of the text options, but got type `{type(raw).__name__}`.",
                 line_map,
             )
         )
         return None
 
     val = raw.strip().lower()
-    if val not in choices:
+    choices_lower = {k.lower(): k for k in choices}
+    if val not in choices_lower:
         sugg = suggest_closest(val, list(choices.keys()))
         issues.append(
             _make_banana_or_invalid_issue(
                 spec,
                 path,
                 raw,
-                f"Opção inválida {raw!r} para `{path}`.",
+                f"Invalid option {raw!r} for `{path}`.",
                 line_map,
                 suggestion=sugg,
             )
         )
         return None
-    return val
+    return choices_lower[val]
 
 
 def _validate_float(
@@ -703,7 +1028,7 @@ def _validate_float(
                 spec,
                 path,
                 raw,
-                err or f"Esperado um número válido para `{path}`.",
+                err or f"Expected a valid number for `{path}`.",
                 line_map,
             )
         )
@@ -718,7 +1043,7 @@ def _validate_float(
                     spec,
                     path,
                     raw,
-                    f"Valor convertido ({val:g} {spec.unit_si or ''}) está abaixo do mínimo permitido ({op} {spec.min_val:g}).".strip(),
+                    f"Converted value ({val:g} {spec.unit_si or ''}) is below the allowed minimum ({op} {spec.min_val:g}).".strip(),
                     line_map,
                 )
             )
@@ -733,7 +1058,7 @@ def _validate_float(
                     spec,
                     path,
                     raw,
-                    f"Valor convertido ({val:g} {spec.unit_si or ''}) está acima do máximo permitido ({op} {spec.max_val:g}).".strip(),
+                    f"Converted value ({val:g} {spec.unit_si or ''}) is above the allowed maximum ({op} {spec.max_val:g}).".strip(),
                     line_map,
                 )
             )
@@ -769,7 +1094,7 @@ def _validate_int(
                 spec,
                 path,
                 raw,
-                f"Esperado um número inteiro, mas foi recebido booleano {raw!r}.",
+                f"Expected an integer, but got boolean {raw!r}.",
                 line_map,
             )
         )
@@ -784,7 +1109,7 @@ def _validate_int(
                 spec,
                 path,
                 raw,
-                f"Esperado um número inteiro para `{path}`.",
+                f"Expected an integer for `{path}`.",
                 line_map,
             )
         )
@@ -796,7 +1121,7 @@ def _validate_int(
                 spec,
                 path,
                 raw,
-                f"Valor {val} está abaixo do mínimo permitido (>= {int(spec.min_val)}).",
+                f"Value {val} is below the allowed minimum (>= {int(spec.min_val)}).",
                 line_map,
             )
         )
@@ -807,7 +1132,7 @@ def _validate_int(
                 spec,
                 path,
                 raw,
-                f"Valor {val} está acima do máximo permitido (<= {int(spec.max_val)}).",
+                f"Value {val} is above the allowed maximum (<= {int(spec.max_val)}).",
                 line_map,
             )
         )
@@ -837,7 +1162,7 @@ def _validate_bool(
                 spec,
                 path,
                 raw,
-                f"Esperado booleano YAML (`true` ou `false`), recebido `{type(raw).__name__}`.",
+                f"Expected YAML boolean (`true` or `false`), got `{type(raw).__name__}`.",
                 line_map,
             )
         )
@@ -865,7 +1190,7 @@ def _validate_string(
     if isinstance(raw, bool):
         issues.append(
             _make_banana_or_invalid_issue(
-                spec, path, raw, "Esperado texto (string), recebido booleano.", line_map
+                spec, path, raw, "Expected text (string), got boolean.", line_map
             )
         )
         return None
@@ -878,7 +1203,7 @@ def _validate_string(
             spec,
             path,
             raw,
-            f"Esperado texto (string), recebido `{type(raw).__name__}`.",
+            f"Expected text (string), got `{type(raw).__name__}`.",
             line_map,
         )
     )
@@ -917,7 +1242,7 @@ def _extract_section(
                 _make_missing_issue(
                     section_spec,
                     section_path,
-                    reason=f"Seção obrigatória `{section_path}` está vazia.",
+                    reason=f"Required section `{section_path}` is empty.",
                 )
             )
             return None
@@ -933,7 +1258,7 @@ def _extract_section(
                 section_spec,
                 section_path,
                 raw,
-                f"A seção `{section_path}` deve ser um mapeamento YAML (chave: valor), recebido `{type(raw).__name__}`.",
+                f"Section `{section_path}` must be a YAML mapping (key: value), got `{type(raw).__name__}`.",
                 line_map,
             )
         )
@@ -944,7 +1269,7 @@ def _extract_section(
 
 
 def _parse_coord_tuple(raw: Any, arity: int) -> tuple[int, ...] | None:
-    """Interpreta coordenada `(ay, ax)` ou `(ay, ax, iy, ix)` de string ou lista/tupla."""
+    """Parse coordinate `(ay, ax)` or `(ay, ax, iy, ix)` from a string or list/tuple."""
     if isinstance(raw, str):
         cleaned = raw.strip().strip("()[]")
         parts = [p.strip() for p in cleaned.split(",") if p.strip()]
@@ -988,7 +1313,7 @@ def _validate_coord_list(
                 spec,
                 path,
                 raw,
-                f"Esperada lista de coordenadas de {arity} inteiros em `{path}`.",
+                f"Expected a list of {arity}-integer coordinates in `{path}`.",
                 line_map,
             )
         )
@@ -1003,7 +1328,7 @@ def _validate_coord_list(
                     spec,
                     f"{path}[{idx}]",
                     item,
-                    f"Coordenada inválida no item #{idx}: esperado par `[y, x]` ou `'y,x'` com {arity} inteiros.",
+                    f"Invalid coordinate at item #{idx}: expected pair `[y, x]` or `'y,x'` with {arity} integers.",
                     line_map,
                 )
             )
@@ -1037,7 +1362,7 @@ def _validate_coord_float_map(
                 spec,
                 path,
                 raw,
-                f"Esperado mapeamento YAML `'coord': valor` em `{path}`.",
+                f"Expected YAML mapping `'coord': value` in `{path}`.",
                 line_map,
             )
         )
@@ -1058,7 +1383,7 @@ def _validate_coord_float_map(
                     spec,
                     k_path,
                     raw_k,
-                    f"Chave de coordenada inválida {raw_k!r}: esperados {arity} índices inteiros separados por vírgula.",
+                    f"Invalid coordinate key {raw_k!r}: expected {arity} comma-separated integer indices.",
                     line_map,
                 )
             )
@@ -1070,7 +1395,7 @@ def _validate_coord_float_map(
                     spec,
                     k_path,
                     raw_v,
-                    err or "Esperado valor numérico.",
+                    err or "Expected a numeric value.",
                     line_map,
                 )
             )
@@ -1081,7 +1406,7 @@ def _validate_coord_float_map(
                     spec,
                     k_path,
                     raw_v,
-                    f"Valor {val:g} abaixo do mínimo permitido (>= {min_val:g}).",
+                    f"Value {val:g} is below the allowed minimum (>= {min_val:g}).",
                     line_map,
                 )
             )
@@ -1092,7 +1417,7 @@ def _validate_coord_float_map(
                     spec,
                     k_path,
                     raw_v,
-                    f"Valor {val:g} acima do máximo permitido (<= {max_val:g}).",
+                    f"Value {val:g} is above the allowed maximum (<= {max_val:g}).",
                     line_map,
                 )
             )
@@ -1117,7 +1442,7 @@ def _validate_core_mask(
                 spec,
                 path,
                 raw,
-                "core_mask deve ser uma lista não vazia de linhas (strings ASCII ou listas 0/1).",
+                "core_mask must be a non-empty list of rows (ASCII strings or 0/1 lists).",
                 line_map,
             )
         )
@@ -1131,11 +1456,11 @@ def _validate_core_mask(
             if not r_clean:
                 issues.append(
                     _make_banana_or_invalid_issue(
-                        spec, f"{path}[{idx}]", row, "Linha vazia em core_mask.", line_map
+                        spec, f"{path}[{idx}]", row, "Empty row in core_mask.", line_map
                     )
                 )
                 return None
-            # Permite strings compactas ("..XXX..") ou separadas por espaço ("0 1 1")
+            # Allow compact strings ("..XXX..") or space-separated ("0 1 1")
             tokens = r_clean.split() if (" " in r_clean and set(r_clean.split()) <= {"0", "1", ".", "X", "x", "#"}) else list(r_clean)
             bool_row: list[bool] = []
             for ch in tokens:
@@ -1149,7 +1474,7 @@ def _validate_core_mask(
                             spec,
                             f"{path}[{idx}]",
                             row,
-                            f"Caractere inválido {ch!r} na linha {idx} de core_mask (use 'X'/'1' para ativo e '.'/'0' para vazio).",
+                            f"Invalid character {ch!r} in row {idx} of core_mask (use 'X'/'1' for active and '.'/'0' for empty).",
                             line_map,
                         )
                     )
@@ -1167,7 +1492,7 @@ def _validate_core_mask(
                             spec,
                             f"{path}[{idx}]",
                             cell,
-                            f"Elemento inválido {cell!r} em core_mask (use 0/1 ou true/false).",
+                            f"Invalid element {cell!r} in core_mask (use 0/1 or true/false).",
                             line_map,
                         )
                     )
@@ -1178,7 +1503,7 @@ def _validate_core_mask(
                     spec,
                     f"{path}[{idx}]",
                     row,
-                    f"Linha {idx} de core_mask deve ser string ou lista de 0/1.",
+                    f"Row {idx} of core_mask must be a string or a list of 0/1.",
                     line_map,
                 )
             )
@@ -1189,7 +1514,7 @@ def _validate_core_mask(
             if width == 0:
                 issues.append(
                     _make_banana_or_invalid_issue(
-                        spec, f"{path}[{idx}]", row, "Linha vazia em core_mask.", line_map
+                        spec, f"{path}[{idx}]", row, "Empty row in core_mask.", line_map
                     )
                 )
                 return None
@@ -1199,7 +1524,7 @@ def _validate_core_mask(
                     spec,
                     f"{path}[{idx}]",
                     row,
-                    f"core_mask deve ser retangular: linha 0 tem {width} colunas, linha {idx} tem {len(bool_row)}.",
+                    f"core_mask must be rectangular: row 0 has {width} columns, row {idx} has {len(bool_row)}.",
                     line_map,
                 )
             )
@@ -1212,7 +1537,7 @@ def _validate_core_mask(
                 spec,
                 path,
                 raw,
-                "core_mask deve conter ao menos 1 elemento combustível ativo (`X` ou `1`).",
+                "core_mask must contain at least 1 active fuel assembly (`X` or `1`).",
                 line_map,
             )
         )
@@ -1236,7 +1561,7 @@ def _validate_float_matrix(
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or len(raw) == 0:
         issues.append(
             _make_banana_or_invalid_issue(
-                spec, path, raw, f"Esperada matriz 2D de números em `{path}`.", line_map
+                spec, path, raw, f"Expected a 2D numeric matrix in `{path}`.", line_map
             )
         )
         return None
@@ -1247,7 +1572,7 @@ def _validate_float_matrix(
         if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or len(row) == 0:
             issues.append(
                 _make_banana_or_invalid_issue(
-                    spec, f"{path}[{r_idx}]", row, f"Linha {r_idx} deve ser uma lista de números.", line_map
+                    spec, f"{path}[{r_idx}]", row, f"Row {r_idx} must be a list of numbers.", line_map
                 )
             )
             return None
@@ -1259,7 +1584,7 @@ def _validate_float_matrix(
                     spec,
                     f"{path}[{r_idx}]",
                     row,
-                    f"Matriz não retangular: linha 0 tem {width} valores, linha {r_idx} tem {len(row)}.",
+                    f"Non-rectangular matrix: row 0 has {width} values, row {r_idx} has {len(row)}.",
                     line_map,
                 )
             )
@@ -1273,7 +1598,7 @@ def _validate_float_matrix(
                         spec,
                         f"{path}[{r_idx}][{c_idx}]",
                         cell,
-                        err or f"Valor deve ser >= {min_val:g}.",
+                        err or f"Value must be >= {min_val:g}.",
                         line_map,
                     )
                 )
@@ -1286,8 +1611,8 @@ def _validate_float_matrix(
             _make_banana_or_invalid_issue(
                 spec,
                 path,
-                f"matriz {len(rows)}x{width or 0}",
-                f"Dimensão incompatível: esperado {expected_shape[0]}×{expected_shape[1]}, recebido {len(rows)}×{width or 0}.",
+                f"matrix {len(rows)}x{width or 0}",
+                f"Incompatible shape: expected {expected_shape[0]}×{expected_shape[1]}, got {len(rows)}×{width or 0}.",
                 line_map,
             )
         )
@@ -1295,22 +1620,16 @@ def _validate_float_matrix(
     return tuple(rows)
 
 
-# ==================== PARSER DAS SEÇÕES ====================
+# ==================== SECTION PARSERS ====================
 
 
-_BUNDLE_PRESET_NAMES = frozenset(
-    {"none", "pwr_3x3", "westinghouse_17x17", "kwu_16x16", "westinghouse_16x16", "westinghouse_16x16_ngf"}
-)
+_BUNDLE_PRESET_NAMES = frozenset({"none", "pwr_3x3", "vera_17x17", "beavrs_17x17"})
 _CORE_PRESET_NAMES = frozenset(
     {
         "beavrs_17x17",
         "core_beavrs_17x17",
         "minicore",
         "core_minicore_3x3",
-        "nuscale",
-        "core_nuscale",
-        "nuscale_smr",
-        "npm160",
         "heterogeneous_mixed",
         "core_heterogeneous_mixed",
         "heterogeneous_core",
@@ -1333,7 +1652,7 @@ def _load_geometry_preset_section(
     *,
     base_dir: Path | None,
 ) -> tuple[str | None, Mapping[str, Any] | None]:
-    """Carrega a seção `geometry` de um arquivo YAML de preset (oficial ou do usuário)."""
+    """Load the `geometry` section from a preset YAML file (official or user-provided)."""
     if is_banana_token(raw_preset):
         issues.append(_make_banana_or_invalid_issue(spec, path, raw_preset, "", line_map))
         return None, None
@@ -1343,7 +1662,7 @@ def _load_geometry_preset_section(
                 spec,
                 path,
                 raw_preset,
-                f"Esperado nome de preset ou caminho `.yaml`, recebido `{type(raw_preset).__name__}`.",
+                f"Expected a preset name or `.yaml` path, got `{type(raw_preset).__name__}`.",
                 line_map,
             )
         )
@@ -1356,7 +1675,7 @@ def _load_geometry_preset_section(
     if expected_mode == "core" and key_l == "custom":
         return "custom", None
 
-    resolved = resolve_example_path(key, base_dir=base_dir)
+    resolved = resolve_example_path(key, base_dir=base_dir, expected_mode=expected_mode)
     if resolved is None:
         valid_names = list((spec.choices or {}).keys())
         issues.append(
@@ -1364,7 +1683,7 @@ def _load_geometry_preset_section(
                 spec,
                 path,
                 raw_preset,
-                f"Arquivo base/exemplo {raw_preset!r} não encontrado (nem em `examples/` nem como caminho `.yaml`).",
+                f"Base/example file {raw_preset!r} not found (neither in `examples/` nor as a `.yaml` path).",
                 line_map,
                 suggestion=suggest_closest(key_l, valid_names),
             )
@@ -1384,8 +1703,8 @@ def _load_geometry_preset_section(
                 spec,
                 path,
                 raw_preset,
-                f"O arquivo de preset '{resolved.name}' tem `geometry.type={geom_sec.get('type') if isinstance(geom_sec, Mapping) else None!r}`, "
-                f"mas aqui é esperado `type: {expected_mode}`.",
+                f"Preset file '{resolved.name}' has `geometry.type={geom_sec.get('type') if isinstance(geom_sec, Mapping) else None!r}`, "
+                f"but `type: {expected_mode}` is expected here.",
                 line_map,
             )
         )
@@ -1398,23 +1717,19 @@ def _load_geometry_preset_section(
             "minicore"
             if key_l in ("minicore", "core_minicore_3x3", "core_minicore")
             else (
-                "nuscale"
-                if key_l in ("nuscale", "core_nuscale", "nuscale_smr", "npm160")
+                "heterogeneous_mixed"
+                if key_l
+                in (
+                    "heterogeneous_mixed",
+                    "core_heterogeneous_mixed",
+                    "heterogeneous_core",
+                    "mixed_core",
+                    "anomalous_fuel",
+                )
                 else (
-                    "heterogeneous_mixed"
-                    if key_l
-                    in (
-                        "heterogeneous_mixed",
-                        "core_heterogeneous_mixed",
-                        "heterogeneous_core",
-                        "mixed_core",
-                        "anomalous_fuel",
-                    )
-                    else (
-                        "custom_reactor"
-                        if key_l in ("custom_reactor", "core_custom_reactor", "reator_customizado")
-                        else key_l
-                    )
+                    "custom_reactor"
+                    if key_l in ("custom_reactor", "core_custom_reactor", "reator_customizado")
+                    else key_l
                 )
             )
         )
@@ -1448,7 +1763,7 @@ def _parse_bundle_geometry(
     if preset is None:
         return None
 
-    # Mescla a seção `geometry` lida diretamente do arquivo `.yaml` do preset com overrides locais
+    # Merge the `geometry` section read directly from the preset `.yaml` file with local overrides
     if preset_geom is not None:
         base_g = {k: v for k, v in preset_geom.items() if k not in ("type", "preset")}
         user_g = {k: v for k, v in sec.items() if k != "preset"}
@@ -1504,7 +1819,7 @@ def _parse_bundle_geometry(
         line_map, issues, default=None,
     )
 
-    # Tubos guias (lidos diretamente do YAML do preset ou do arquivo do usuário)
+    # Guide tubes (read directly from the preset YAML or user file)
     has_explicit_gt_pos = "guide_tube_positions" in eff_sec and eff_sec["guide_tube_positions"] is not None
     gt_arr_default = (
         "custom"
@@ -1542,14 +1857,14 @@ def _parse_bundle_geometry(
     if n_rods is None or pitch is None or rod_d is None or height is None or n_z is None or bc is None or gt_arr is None:
         return None
 
-    # Validações geométricas cruzadas
+    # Cross-geometry validations
     if rod_d >= pitch:
         issues.append(
             _make_banana_or_invalid_issue(
                 BUNDLE_GEOMETRY_FIELDS["rod_diameter"],
                 f"{prefix}.rod_diameter",
                 sec.get("rod_diameter", rod_d),
-                f"rod_diameter ({rod_d * 1e3:.3f} mm) deve ser estritamente menor que pitch ({pitch * 1e3:.3f} mm).",
+                f"rod_diameter ({rod_d * 1e3:.3f} mm) must be strictly less than pitch ({pitch * 1e3:.3f} mm).",
                 line_map,
             )
         )
@@ -1559,7 +1874,7 @@ def _parse_bundle_geometry(
                 BUNDLE_GEOMETRY_FIELDS["wall_distance"],
                 f"{prefix}.wall_distance",
                 sec.get("wall_distance", wall_dist),
-                f"wall_distance ({wall_dist * 1e3:.3f} mm) deve ser maior que o raio da vareta ({0.5 * rod_d * 1e3:.3f} mm).",
+                f"wall_distance ({wall_dist * 1e3:.3f} mm) must be greater than the rod radius ({0.5 * rod_d * 1e3:.3f} mm).",
                 line_map,
             )
         )
@@ -1569,7 +1884,7 @@ def _parse_bundle_geometry(
                 BUNDLE_GEOMETRY_FIELDS["guide_tube_diameter"],
                 f"{prefix}.guide_tube_diameter",
                 sec.get("guide_tube_diameter", gt_diam),
-                f"guide_tube_diameter ({gt_diam * 1e3:.3f} mm) deve ser estritamente menor que pitch ({pitch * 1e3:.3f} mm).",
+                f"guide_tube_diameter ({gt_diam * 1e3:.3f} mm) must be strictly less than pitch ({pitch * 1e3:.3f} mm).",
                 line_map,
             )
         )
@@ -1579,7 +1894,7 @@ def _parse_bundle_geometry(
                 BUNDLE_GEOMETRY_FIELDS["include_wall_friction"],
                 f"{prefix}.include_wall_friction",
                 True,
-                "boundary_condition='symmetry' é incompatível com include_wall_friction=true (simetria não tem atrito de parede).",
+                "boundary_condition='symmetry' is incompatible with include_wall_friction=true (symmetry has no wall friction).",
                 line_map,
             )
         )
@@ -1594,7 +1909,7 @@ def _parse_bundle_geometry(
                         BUNDLE_GEOMETRY_FIELDS["guide_tube_positions"],
                         f"{prefix}.guide_tube_positions",
                         [ry, rx],
-                        f"Posição de tubo guia ({ry}, {rx}) fora dos limites para grade {n_rods}×{n_rods} (0..{n_rods - 1}).",
+                        f"Guide tube position ({ry}, {rx}) is out of bounds for {n_rods}×{n_rods} lattice (0..{n_rods - 1}).",
                         line_map,
                     )
                 )
@@ -1612,6 +1927,78 @@ def _parse_bundle_geometry(
                 )
             )
 
+    cr_pos_raw = _validate_coord_list(
+        eff_sec,
+        "control_rod_positions",
+        BUNDLE_GEOMETRY_FIELDS["control_rod_positions"],
+        f"{prefix}.control_rod_positions",
+        line_map,
+        issues,
+        arity=2,
+    )
+    cr_positions = tuple((int(p[0]), int(p[1])) for p in cr_pos_raw)
+    gt_set_chk = set(gt_positions)
+    for ry, rx in cr_positions:
+        if not (0 <= ry < n_rods and 0 <= rx < n_rods):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    BUNDLE_GEOMETRY_FIELDS["control_rod_positions"],
+                    f"{prefix}.control_rod_positions",
+                    [ry, rx],
+                    f"Control rod position ({ry}, {rx}) is out of bounds for {n_rods}x{n_rods} lattice.",
+                    line_map,
+                )
+            )
+        elif gt_set_chk and (ry, rx) not in gt_set_chk:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    BUNDLE_GEOMETRY_FIELDS["control_rod_positions"],
+                    f"{prefix}.control_rod_positions",
+                    [ry, rx],
+                    f"Control rod position ({ry}, {rx}) must coincide with an existing guide tube position.",
+                    line_map,
+                )
+            )
+
+    assy_width = _validate_float(
+        eff_sec,
+        "assembly_width",
+        BUNDLE_GEOMETRY_FIELDS["assembly_width"],
+        f"{prefix}.assembly_width",
+        line_map,
+        issues,
+        default=None,
+    )
+
+    ln_k_b, ln_blk_b, ln_len_b, ln_gt_b = 0.0, 0.0, 0.0, "standard"
+    un_k_b, un_blk_b, un_len_b, un_gt_b = 0.0, 0.0, 0.0, "standard"
+    raw_b_noz = eff_sec.get("nozzles")
+    if isinstance(raw_b_noz, Mapping):
+        raw_lo = raw_b_noz.get("lower")
+        if isinstance(raw_lo, Mapping):
+            kv = _validate_float(raw_lo, "k_base", LOWER_NOZZLE_FIELDS["k_base"], f"{prefix}.nozzles.lower.k_base", line_map, issues, default=None)
+            if kv is None:
+                kv = _validate_float(raw_lo, "k_loss", LOWER_NOZZLE_FIELDS["k_loss"], f"{prefix}.nozzles.lower.k_loss", line_map, issues, default=0.0)
+            ln_k_b = 0.0 if kv is None else kv
+            bv = _validate_float(raw_lo, "blockage_ratio", LOWER_NOZZLE_FIELDS["blockage_ratio"], f"{prefix}.nozzles.lower.blockage_ratio", line_map, issues, default=0.0)
+            ln_blk_b = 0.0 if bv is None else bv
+            lv = _validate_float(raw_lo, "length", LOWER_NOZZLE_FIELDS["length"], f"{prefix}.nozzles.lower.length", line_map, issues, default=0.0)
+            ln_len_b = 0.0 if lv is None else lv
+            gv = _validate_string(raw_lo, "geometry_type", LOWER_NOZZLE_FIELDS["geometry_type"], f"{prefix}.nozzles.lower.geometry_type", line_map, issues, default="standard")
+            ln_gt_b = "standard" if gv is None else gv
+        raw_up = raw_b_noz.get("upper")
+        if isinstance(raw_up, Mapping):
+            kv = _validate_float(raw_up, "k_base", UPPER_NOZZLE_FIELDS["k_base"], f"{prefix}.nozzles.upper.k_base", line_map, issues, default=None)
+            if kv is None:
+                kv = _validate_float(raw_up, "k_loss", UPPER_NOZZLE_FIELDS["k_loss"], f"{prefix}.nozzles.upper.k_loss", line_map, issues, default=0.0)
+            un_k_b = 0.0 if kv is None else kv
+            bv = _validate_float(raw_up, "blockage_ratio", UPPER_NOZZLE_FIELDS["blockage_ratio"], f"{prefix}.nozzles.upper.blockage_ratio", line_map, issues, default=0.0)
+            un_blk_b = 0.0 if bv is None else bv
+            lv = _validate_float(raw_up, "length", UPPER_NOZZLE_FIELDS["length"], f"{prefix}.nozzles.upper.length", line_map, issues, default=0.0)
+            un_len_b = 0.0 if lv is None else lv
+            gv = _validate_string(raw_up, "geometry_type", UPPER_NOZZLE_FIELDS["geometry_type"], f"{prefix}.nozzles.upper.geometry_type", line_map, issues, default="standard")
+            un_gt_b = "standard" if gv is None else gv
+
     return BundleGeometryInput(
         preset=preset,
         n_rods=n_rods,
@@ -1625,6 +2012,16 @@ def _parse_bundle_geometry(
         guide_tube_arrangement=gt_arr,
         guide_tube_positions=gt_positions,
         guide_tube_diameter=gt_diam,
+        control_rod_positions=cr_positions,
+        assembly_width=assy_width,
+        lower_nozzle_k=ln_k_b,
+        lower_nozzle_blockage=ln_blk_b,
+        lower_nozzle_length=ln_len_b,
+        lower_nozzle_geometry_type=ln_gt_b,
+        upper_nozzle_k=un_k_b,
+        upper_nozzle_blockage=un_blk_b,
+        upper_nozzle_length=un_len_b,
+        upper_nozzle_geometry_type=un_gt_b,
     )
 
 
@@ -1789,7 +2186,7 @@ def _check_core_coord(
                 spec,
                 path,
                 [ay, ax],
-                f"Elemento ({ay}, {ax}) está fora da grade do núcleo ({n_ay}×{n_ax}, índices 0..{n_ay - 1} e 0..{n_ax - 1}).",
+                f"Assembly ({ay}, {ax}) is outside the core grid ({n_ay}×{n_ax}, indices 0..{n_ay - 1} and 0..{n_ax - 1}).",
                 line_map,
             )
         )
@@ -1799,7 +2196,7 @@ def _check_core_coord(
                 spec,
                 path,
                 [ay, ax],
-                f"Posição ({ay}, {ax}) está vazia (sem elemento combustível) no `core_mask`.",
+                f"Position ({ay}, {ax}) is empty (no fuel assembly) in `core_mask`.",
                 line_map,
             )
         )
@@ -1872,7 +2269,7 @@ def _parse_core_geometry(
     )
     zoom_list = tuple((int(c[0]), int(c[1])) for c in zoom_raw)
 
-    # assembly_fidelities: mapa coord -> fidelidade
+    # assembly_fidelities: coord -> fidelity mapping
     assy_fids: list[tuple[tuple[int, int], str]] = []
     if "assembly_fidelities" in sec and sec["assembly_fidelities"] is not None:
         raw_af = sec["assembly_fidelities"]
@@ -1883,7 +2280,7 @@ def _parse_core_geometry(
                     af_spec,
                     "geometry.assembly_fidelities",
                     raw_af,
-                    "Esperado mapeamento YAML `'ay,ax': lumped_1ch | lumped_4ch | pin_by_pin`.",
+                    "Expected YAML mapping `'ay,ax': lumped_1ch | lumped_4ch | pin_by_pin`.",
                     line_map,
                 )
             )
@@ -1894,7 +2291,7 @@ def _parse_core_geometry(
                 if coord is None:
                     issues.append(
                         _make_banana_or_invalid_issue(
-                            af_spec, kpath, rk, f"Coordenada inválida {rk!r}: use `'ay,ax'`.", line_map
+                            af_spec, kpath, rk, f"Invalid coordinate {rk!r}: use `'ay,ax'`.", line_map
                         )
                     )
                     continue
@@ -1905,7 +2302,7 @@ def _parse_core_geometry(
                             CORE_GEOMETRY_FIELDS["default_fidelity"],
                             kpath,
                             rv,
-                            f"Fidelidade inválida {rv!r} para elemento {coord}.",
+                            f"Invalid fidelity {rv!r} for assembly {coord}.",
                             line_map,
                             suggestion=sugg,
                         )
@@ -1913,7 +2310,7 @@ def _parse_core_geometry(
                     continue
                 assy_fids.append(((int(coord[0]), int(coord[1])), rv.strip().lower()))
 
-    # core_mask + assembly + assembly_pitch carregados do arquivo YAML do preset (ou definidos pelo usuário)
+    # core_mask + assembly + assembly_pitch loaded from the preset YAML file (or defined by the user)
     core_mask: tuple[tuple[bool, ...], ...] | None = None
     n_side_core: int | None = None
     if has_mask:
@@ -1934,7 +2331,7 @@ def _parse_core_geometry(
     elif preset == "custom":
         issues.append(_make_missing_issue(CORE_GEOMETRY_FIELDS["core_mask"], "geometry.core_mask"))
 
-    # Elemento combustível base do núcleo (lido do YAML do preset se não sobrescrito)
+    # Base fuel assembly of the core (read from the preset YAML if not overridden)
     preset_assy_sec = (
         preset_geom.get("assembly")
         if (preset_geom is not None and isinstance(preset_geom.get("assembly"), Mapping))
@@ -2001,7 +2398,7 @@ def _parse_core_geometry(
                     CORE_GEOMETRY_FIELDS["assembly_pitch"],
                     "geometry.assembly_pitch",
                     sec.get("assembly_pitch", assy_pitch),
-                    f"assembly_pitch ({assy_pitch * 1e3:.3f} mm) não pode ser menor que n_rods * pitch ({min_ap * 1e3:.3f} mm).",
+                    f"assembly_pitch ({assy_pitch * 1e3:.3f} mm) cannot be less than n_rods * pitch ({min_ap * 1e3:.3f} mm).",
                     line_map,
                 )
             )
@@ -2019,7 +2416,7 @@ def _parse_core_geometry(
     noz_sec = _extract_section(sec, "nozzles", CORE_GEOMETRY_FIELDS["nozzles"], "geometry.nozzles", line_map, issues)
     lower_noz, upper_noz = _parse_nozzles(noz_sec, "geometry.nozzles", line_map, issues) if noz_sec else (None, None)
 
-    # Tipos distintos de elementos combustíveis e distribuição no núcleo (v0.3.2 — opcional)
+    # Distinct fuel assembly types and core layout (v0.3.2 — optional)
     parsed_assy_types: tuple[CoreAssemblyTypeInput, ...] = ()
     if assy_in is not None:
         raw_types_val = sec.get("assembly_types")
@@ -2061,7 +2458,7 @@ def _parse_core_geometry(
                 tmap_src, core_mask, valid_type_names, line_map, issues
             )
 
-    # Valida coordenadas contra core_mask
+    # Validate coordinates against core_mask
     if core_mask is not None:
         for ay, ax in zoom_list:
             _check_core_coord(ay, ax, core_mask, CORE_GEOMETRY_FIELDS["zoom_assemblies"], "geometry.zoom_assemblies", line_map, issues)
@@ -2084,6 +2481,54 @@ def _parse_core_geometry(
     if preset is None or core_mask is None or assy_in is None or sym is None or bmode is None or def_fid is None:
         return None
 
+    # Optional core lateral thermal boundary condition (§12.12.3)
+    tbc_in = CoreThermalBCInput()
+    raw_tbc = sec.get("thermal_bc")
+    if isinstance(raw_tbc, Mapping):
+        try:
+            from pysubchannel.config.schema import CoreLateralThermalBCConfig
+
+            tbc_cfg = CoreLateralThermalBCConfig.model_validate(dict(raw_tbc))
+            tbc_in = CoreThermalBCInput(
+                mode=tbc_cfg.mode,
+                loss_model=tbc_cfg.loss_model,
+                u_ext_w_m2k=tbc_cfg.u_ext_w_m2k,
+                t_amb_k=tbc_cfg.t_amb_k,
+                q_flux_w_m2=tbc_cfg.q_flux_w_m2,
+                total_loss_w=tbc_cfg.total_loss_w,
+                loss_fraction=tbc_cfg.loss_fraction,
+                max_picard_iter=tbc_cfg.max_picard_iter,
+                tol_rel=tbc_cfg.tol_rel,
+            )
+        except Exception as exc:  # noqa: BLE001
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    CORE_GEOMETRY_FIELDS["thermal_bc"],
+                    "geometry.thermal_bc",
+                    raw_tbc,
+                    str(exc),
+                    line_map,
+                )
+            )
+    tot_ax_len = _validate_float(
+        sec,
+        "total_axial_length",
+        CORE_GEOMETRY_FIELDS["total_axial_length"],
+        "geometry.total_axial_length",
+        line_map,
+        issues,
+        default=None,
+    )
+    ax_coup_meth = _validate_enum(
+        sec,
+        "axial_coupling_method",
+        CORE_GEOMETRY_FIELDS["axial_coupling_method"],
+        "geometry.axial_coupling_method",
+        line_map,
+        issues,
+        default="conforming",
+    )
+
     return CoreGeometryInput(
         preset=preset,
         name=name or f"{preset}_{sym}_{def_fid}",
@@ -2104,6 +2549,9 @@ def _parse_core_geometry(
         compute_divfree_swirl=False if divfree is None else divfree,
         assembly_types=parsed_assy_types,
         assembly_type_map=parsed_type_map,
+        thermal_bc=tbc_in,
+        total_axial_length=tot_ax_len,
+        axial_coupling_method=ax_coup_meth or "conforming",
     )
 
 
@@ -2115,7 +2563,7 @@ def _parse_local_blockages(
     line_map: Mapping[str, int],
     issues: list[InputIssue],
 ) -> tuple[LocalAxialBlockageSpec, ...]:
-    """Valida e compila `local_blockages` de um tipo de elemento combustível."""
+    """Validate and build `local_blockages` for a fuel assembly type."""
     list_spec = CORE_ASSEMBLY_TYPE_FIELDS["local_blockages"]
     if is_banana_token(raw_list) or not isinstance(raw_list, Sequence) or isinstance(raw_list, (str, bytes)):
         issues.append(
@@ -2123,7 +2571,7 @@ def _parse_local_blockages(
                 list_spec,
                 path,
                 raw_list,
-                f"`{path}` deve ser uma lista YAML de bloqueios axiais localizados.",
+                f"`{path}` must be a YAML list of localized axial blockages.",
                 line_map,
             )
         )
@@ -2139,7 +2587,7 @@ def _parse_local_blockages(
                     list_spec,
                     ipref,
                     raw_item,
-                    f"Item #{idx} de `{path}` deve ser um mapeamento YAML com `z_center`, `length` e `blockage_ratio`.",
+                    f"Item #{idx} of `{path}` must be a YAML mapping with `z_center`, `length`, and `blockage_ratio`.",
                     line_map,
                 )
             )
@@ -2208,7 +2656,7 @@ def _parse_local_blockages(
                         LOCAL_BLOCKAGE_ITEM_FIELDS["subchannels"],
                         f"{ipref}.subchannels",
                         [sy, sx],
-                        f"Subcanal local ({sy}, {sx}) fora dos limites válidos [0, {n_sub - 1}].",
+                        f"Local subchannel ({sy}, {sx}) is outside valid bounds [0, {n_sub - 1}].",
                         line_map,
                     )
                 )
@@ -2221,7 +2669,7 @@ def _parse_local_blockages(
                     LOCAL_BLOCKAGE_ITEM_FIELDS["z_center"],
                     f"{ipref}.z_center",
                     raw_item.get("z_center", zc),
-                    f"z_center ({zc:.4f} m) fora da altura ativa do núcleo [0, {height:.4f}] m.",
+                    f"z_center ({zc:.4f} m) is outside active core height [0, {height:.4f}] m.",
                     line_map,
                 )
             )
@@ -2258,7 +2706,7 @@ def _validate_pin_clearances(
     line_map: Mapping[str, int],
     issues: list[InputIssue],
 ) -> None:
-    """Valida antecipadamente folgas físicas após dilatação/bowing (diagnóstico 'banana')."""
+    """Validate physical clearances upfront after swelling/bowing ('banana' diagnostics)."""
     if not d_overrides and not bow_offsets:
         return
     n_r = assy_t.n_rods
@@ -2298,8 +2746,8 @@ def _validate_pin_clearances(
                         CORE_ASSEMBLY_TYPE_FIELDS["rod_bowing_offsets"],
                         f"{type_path}.rod_bowing_offsets",
                         f"({ry},{rx})",
-                        f"Pino ({ry}, {rx}) do tipo '{type_name}' toca ou ultrapassa a borda do elemento "
-                        f"após dilatação/bowing (folga mínima = 0.01 mm).",
+                        f"Rod ({ry}, {rx}) of type '{type_name}' touches or crosses the assembly boundary "
+                        f"after swelling/bowing (minimum clearance = 0.01 mm).",
                         line_map,
                     )
                 )
@@ -2315,8 +2763,8 @@ def _validate_pin_clearances(
                                 CORE_ASSEMBLY_TYPE_FIELDS["rod_bowing_offsets"],
                                 f"{type_path}.rod_bowing_offsets",
                                 f"({ry},{rx})<->({ny},{nx})",
-                                f"Colisão física entre pinos ({ry}, {rx}) e ({ny}, {nx}) no tipo '{type_name}': "
-                                f"folga = {clear * 1e3:.3f} mm (< 0.01 mm). Reduza o bowing ou o diâmetro.",
+                                f"Physical collision between rods ({ry}, {rx}) and ({ny}, {nx}) in type '{type_name}': "
+                                f"clearance = {clear * 1e3:.3f} mm (< 0.01 mm). Reduce bowing or diameter.",
                                 line_map,
                             )
                         )
@@ -2332,7 +2780,7 @@ def _parse_core_assembly_types(
     *,
     base_dir: Path | None,
 ) -> tuple[CoreAssemblyTypeInput, ...]:
-    """Valida o catálogo opcional `geometry.assembly_types` para núcleos heterogêneos."""
+    """Validate the optional `geometry.assembly_types` catalog for heterogeneous cores."""
     types_spec = CORE_GEOMETRY_FIELDS["assembly_types"]
     if is_banana_token(raw_types) or not isinstance(raw_types, Mapping):
         issues.append(
@@ -2340,7 +2788,7 @@ def _parse_core_assembly_types(
                 types_spec,
                 "geometry.assembly_types",
                 raw_types,
-                "`geometry.assembly_types` deve ser um mapeamento YAML `<nome_tipo>: { ... }`.",
+                "`geometry.assembly_types` must be a YAML mapping `<type_name>: { ... }`.",
                 line_map,
             )
         )
@@ -2359,7 +2807,7 @@ def _parse_core_assembly_types(
                     types_spec,
                     tpath,
                     raw_name,
-                    f"Nome de tipo de elemento inválido: {raw_name!r}.",
+                    f"Invalid assembly type name: {raw_name!r}.",
                     line_map,
                 )
             )
@@ -2370,7 +2818,7 @@ def _parse_core_assembly_types(
                     types_spec,
                     tpath,
                     raw_body,
-                    f"`{tpath}` deve ser um mapeamento YAML com os parâmetros que diferem de `geometry.assembly`.",
+                    f"`{tpath}` must be a YAML mapping containing parameters that differ from `geometry.assembly`.",
                     line_map,
                 )
             )
@@ -2388,7 +2836,7 @@ def _parse_core_assembly_types(
             default="",
         )
 
-        # Herda geometria de `geometry.assembly` salvo se o tipo especificar seu próprio `preset`
+        # Inherit geometry from `geometry.assembly` unless the type specifies its own `preset`
         assy_keys = {k: v for k, v in raw_body.items() if k in CORE_ASSEMBLY_FIELDS}
         if "preset" in assy_keys and assy_keys["preset"] is not None:
             merged_assy_dict: dict[str, Any] = dict(assy_keys)
@@ -2412,36 +2860,43 @@ def _parse_core_assembly_types(
         if assy_t is None:
             continue
 
-        if abs(assy_t.height - base_assy_in.height) > 1.0e-6:
+        # Type-specific nozzles
+        ln_k = _validate_float(raw_body, "lower_nozzle_k", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_k"], f"{tpath}.lower_nozzle_k", line_map, issues, default=None)
+        ln_blk = _validate_float(raw_body, "lower_nozzle_blockage", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_blockage"], f"{tpath}.lower_nozzle_blockage", line_map, issues, default=None)
+        ln_len = _validate_float(raw_body, "lower_nozzle_length", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_length"], f"{tpath}.lower_nozzle_length", line_map, issues, default=None)
+        un_k = _validate_float(raw_body, "upper_nozzle_k", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_k"], f"{tpath}.upper_nozzle_k", line_map, issues, default=None)
+        un_blk = _validate_float(raw_body, "upper_nozzle_blockage", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_blockage"], f"{tpath}.upper_nozzle_blockage", line_map, issues, default=None)
+        un_len = _validate_float(raw_body, "upper_nozzle_length", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_length"], f"{tpath}.upper_nozzle_length", line_map, issues, default=None)
+
+        ref_total_len = base_assy_in.total_axial_length
+        cur_low_l = ln_len if ln_len is not None else assy_t.lower_nozzle_length
+        cur_up_l = un_len if un_len is not None else assy_t.upper_nozzle_length
+        cur_total_len = float(cur_low_l + assy_t.height + cur_up_l)
+        if abs(cur_total_len - ref_total_len) > 1.0e-6:
             issues.append(
                 _make_banana_or_invalid_issue(
                     CORE_ASSEMBLY_TYPE_FIELDS["height"],
                     f"{tpath}.height",
                     raw_body.get("height", assy_t.height),
-                    f"Tipo '{tname}' tem height={assy_t.height:.4f} m, diferente da altura ativa do núcleo "
-                    f"({base_assy_in.height:.4f} m). Todos os elementos de um núcleo devem ter a mesma altura.",
+                    f"Type '{tname}' has total axial length={cur_total_len:.6f} m "
+                    f"(active height={assy_t.height:.4f} m), which differs from the reference total "
+                    f"core length ({ref_total_len:.6f} m). All assemblies in a core must share exact total axial length.",
                     line_map,
                 )
             )
-        if assy_t.n_rods * assy_t.pitch > p_assy_eff + 1.0e-12:
+        if assy_t.n_rods * assy_t.pitch > p_assy_eff + 1.0e-6:
             issues.append(
                 _make_banana_or_invalid_issue(
                     CORE_ASSEMBLY_TYPE_FIELDS["pitch"],
                     f"{tpath}.pitch",
                     raw_body.get("pitch", assy_t.pitch),
-                    f"Tipo '{tname}' tem n_rods*pitch = {assy_t.n_rods * assy_t.pitch * 1e3:.3f} mm > "
+                    f"Type '{tname}' has n_rods*pitch = {assy_t.n_rods * assy_t.pitch * 1e3:.3f} mm > "
                     f"assembly_pitch ({p_assy_eff * 1e3:.3f} mm).",
                     line_map,
                 )
             )
 
-        # Bocais específicos do tipo
-        ln_k = _validate_float(raw_body, "lower_nozzle_k", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_k"], f"{tpath}.lower_nozzle_k", line_map, issues, default=None)
-        ln_blk = _validate_float(raw_body, "lower_nozzle_blockage", CORE_ASSEMBLY_TYPE_FIELDS["lower_nozzle_blockage"], f"{tpath}.lower_nozzle_blockage", line_map, issues, default=None)
-        un_k = _validate_float(raw_body, "upper_nozzle_k", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_k"], f"{tpath}.upper_nozzle_k", line_map, issues, default=None)
-        un_blk = _validate_float(raw_body, "upper_nozzle_blockage", CORE_ASSEMBLY_TYPE_FIELDS["upper_nozzle_blockage"], f"{tpath}.upper_nozzle_blockage", line_map, issues, default=None)
-
-        # Grades espaçadoras específicas do tipo (None -> herda do núcleo)
+        # Type-specific spacer grids (None -> inherit from core)
         sg_t: SpacerGridsInput | None = None
         if "spacer_grids" in raw_body and raw_body["spacer_grids"] is not None:
             sg_sub = _extract_section(
@@ -2453,9 +2908,9 @@ def _parse_core_assembly_types(
                 issues,
             )
             if sg_sub is not None:
-                sg_t = _parse_spacer_grids({"spacer_grids": sg_sub}, assy_t.height, line_map, issues)
+                sg_t = _parse_spacer_grids({"spacer_grids": sg_sub}, assy_t.height, line_map, issues, base_dir=base_dir)
 
-        # Bloqueios axiais localizados específicos do tipo
+        # Type-specific localized axial blockages
         blks_t: tuple[LocalAxialBlockageSpec, ...] = ()
         if "local_blockages" in raw_body and raw_body["local_blockages"] is not None:
             blks_t = _parse_local_blockages(
@@ -2467,7 +2922,7 @@ def _parse_core_assembly_types(
                 issues,
             )
 
-        # Dilatação/swelling local de pinos: "ry,rx": <comprimento>
+        # Local rod swelling: "ry,rx": <length>
         d_ovrs: list[tuple[tuple[int, int], float]] = []
         if "rod_diameter_overrides" in raw_body and raw_body["rod_diameter_overrides"] is not None:
             raw_do = raw_body["rod_diameter_overrides"]
@@ -2478,7 +2933,7 @@ def _parse_core_assembly_types(
                         do_spec,
                         f"{tpath}.rod_diameter_overrides",
                         raw_do,
-                        "Esperado mapeamento YAML `'ry,rx': diâmetro` (ex.: `\"8,7\": 10.4 mm`).",
+                        "Expected YAML mapping `'ry,rx': diameter` (e.g., `\"8,7\": 10.4 mm`).",
                         line_map,
                     )
                 )
@@ -2489,7 +2944,7 @@ def _parse_core_assembly_types(
                     if coord is None:
                         issues.append(
                             _make_banana_or_invalid_issue(
-                                do_spec, kpath, rk, f"Coordenada de pino inválida {rk!r}: use `'ry,rx'`.", line_map
+                                do_spec, kpath, rk, f"Invalid rod coordinate {rk!r}: use `'ry,rx'`.", line_map
                             )
                         )
                         continue
@@ -2500,7 +2955,7 @@ def _parse_core_assembly_types(
                                 do_spec,
                                 kpath,
                                 rk,
-                                f"Pino ({ry}, {rx}) fora dos limites [0, {assy_t.n_rods - 1}] do tipo '{tname}'.",
+                                f"Rod ({ry}, {rx}) is outside bounds [0, {assy_t.n_rods - 1}] for type '{tname}'.",
                                 line_map,
                             )
                         )
@@ -2512,13 +2967,13 @@ def _parse_core_assembly_types(
                     if derr or dv is None or dv <= 0.0:
                         issues.append(
                             _make_banana_or_invalid_issue(
-                                do_spec, kpath, rv, derr or "Diâmetro deve ser > 0.", line_map
+                                do_spec, kpath, rv, derr or "Diameter must be > 0.", line_map
                             )
                         )
                         continue
                     d_ovrs.append(((ry, rx), float(dv)))
 
-        # Bowing lateral local de pinos: "ry,rx": [dx, dy]
+        # Local lateral rod bowing: "ry,rx": [dx, dy]
         bow_ovrs: list[tuple[tuple[int, int], tuple[float, float]]] = []
         if "rod_bowing_offsets" in raw_body and raw_body["rod_bowing_offsets"] is not None:
             raw_bo = raw_body["rod_bowing_offsets"]
@@ -2529,7 +2984,7 @@ def _parse_core_assembly_types(
                         bo_spec,
                         f"{tpath}.rod_bowing_offsets",
                         raw_bo,
-                        "Esperado mapeamento YAML `'ry,rx': [dx, dy]` (ex.: `\"8,7\": [0.65 mm, 0.30 mm]`).",
+                        "Expected YAML mapping `'ry,rx': [dx, dy]` (e.g., `\"8,7\": [0.65 mm, 0.30 mm]`).",
                         line_map,
                     )
                 )
@@ -2540,7 +2995,7 @@ def _parse_core_assembly_types(
                     if coord is None:
                         issues.append(
                             _make_banana_or_invalid_issue(
-                                bo_spec, kpath, rk, f"Coordenada de pino inválida {rk!r}: use `'ry,rx'`.", line_map
+                                bo_spec, kpath, rk, f"Invalid rod coordinate {rk!r}: use `'ry,rx'`.", line_map
                             )
                         )
                         continue
@@ -2551,7 +3006,7 @@ def _parse_core_assembly_types(
                                 bo_spec,
                                 kpath,
                                 rk,
-                                f"Pino ({ry}, {rx}) fora dos limites [0, {assy_t.n_rods - 1}] do tipo '{tname}'.",
+                                f"Rod ({ry}, {rx}) is outside bounds [0, {assy_t.n_rods - 1}] for type '{tname}'.",
                                 line_map,
                             )
                         )
@@ -2567,7 +3022,7 @@ def _parse_core_assembly_types(
                                 bo_spec,
                                 kpath,
                                 rv,
-                                "Esperado par `[dx, dy]` de deslocamentos de bowing (ex.: `[0.65 mm, -0.30 mm]`).",
+                                "Expected pair `[dx, dy]` of bowing displacements (e.g., `[0.65 mm, -0.30 mm]`).",
                                 line_map,
                             )
                         )
@@ -2580,14 +3035,14 @@ def _parse_core_assembly_types(
                                 bo_spec,
                                 kpath,
                                 rv,
-                                dx_err or dy_err or "Componentes `[dx, dy]` devem ser comprimentos finitos.",
+                                dx_err or dy_err or "Components `[dx, dy]` must be finite lengths.",
                                 line_map,
                             )
                         )
                         continue
                     bow_ovrs.append(((ry, rx), (float(dx_v), float(dy_v))))
 
-        # Vareta 1D específica do tipo (None -> herda da seção `fuel` global)
+        # Type-specific 1D fuel rod (None -> inherit from global `fuel` section)
         fuel_t: FuelInput | None = None
         if "fuel" in raw_body and raw_body["fuel"] is not None:
             fuel_sub = _extract_section(
@@ -2616,8 +3071,10 @@ def _parse_core_assembly_types(
                 local_blockages=blks_t,
                 lower_nozzle_k=ln_k,
                 lower_nozzle_blockage=ln_blk,
+                lower_nozzle_length=ln_len,
                 upper_nozzle_k=un_k,
                 upper_nozzle_blockage=un_blk,
+                upper_nozzle_length=un_len,
                 rod_diameter_overrides=tuple(sorted(d_ovrs, key=lambda x: x[0])),
                 rod_bowing_offsets=tuple(sorted(bow_ovrs, key=lambda x: x[0])),
                 fuel=fuel_t,
@@ -2634,13 +3091,13 @@ def _parse_assembly_type_assignments(
     line_map: Mapping[str, int],
     issues: list[InputIssue],
 ) -> tuple[tuple[tuple[int, int], str], ...]:
-    """Lê `assembly_type_map` (matriz 2D / strings) e/ou `assembly_type_overrides` (`'ay,ax': tipo`)."""
+    """Parse `assembly_type_map` (2D matrix / strings) and/or `assembly_type_overrides` (`'ay,ax': type`)."""
     assignments: dict[tuple[int, int], str] = {}
     n_ay = len(core_mask)
     n_ax = len(core_mask[0]) if n_ay > 0 else 0
     sorted_valid = sorted(valid_type_names)
 
-    # 1. assembly_type_map (opcional): lista de strings separadas por espaço ou matriz 2D de nomes
+    # 1. assembly_type_map (optional): list of space-separated strings or 2D matrix of names
     if "assembly_type_map" in sec and sec["assembly_type_map"] is not None:
         raw_map = sec["assembly_type_map"]
         map_spec = CORE_GEOMETRY_FIELDS["assembly_type_map"]
@@ -2650,7 +3107,7 @@ def _parse_assembly_type_assignments(
                     map_spec,
                     "geometry.assembly_type_map",
                     raw_map,
-                    f"Esperada lista de {n_ay} linhas com {n_ax} tokens cada (nomes em {sorted_valid} ou `.`).",
+                    f"Expected a list of {n_ay} rows with {n_ax} tokens each (names in {sorted_valid} or `.`).",
                     line_map,
                 )
             )
@@ -2660,7 +3117,7 @@ def _parse_assembly_type_assignments(
                     map_spec,
                     "geometry.assembly_type_map",
                     raw_map,
-                    f"`assembly_type_map` deve ter {n_ay} linhas (mesmo shape de `core_mask`), recebido {len(raw_map)}.",
+                    f"`assembly_type_map` must have {n_ay} rows (same shape as `core_mask`), got {len(raw_map)}.",
                     line_map,
                 )
             )
@@ -2674,7 +3131,7 @@ def _parse_assembly_type_assignments(
                 else:
                     issues.append(
                         _make_banana_or_invalid_issue(
-                            map_spec, rpath, raw_row, "Linha de `assembly_type_map` deve ser string ou lista.", line_map
+                            map_spec, rpath, raw_row, "Row of `assembly_type_map` must be a string or a list.", line_map
                         )
                     )
                     continue
@@ -2684,7 +3141,7 @@ def _parse_assembly_type_assignments(
                             map_spec,
                             rpath,
                             raw_row,
-                            f"Linha {ay} de `assembly_type_map` deve ter {n_ax} colunas, recebido {len(tokens)}.",
+                            f"Row {ay} of `assembly_type_map` must have {n_ax} columns, got {len(tokens)}.",
                             line_map,
                         )
                     )
@@ -2701,8 +3158,8 @@ def _parse_assembly_type_assignments(
                                 map_spec,
                                 rpath,
                                 tok,
-                                f"Tipo de elemento desconhecido {tok!r} em ({ay}, {ax}). "
-                                f"Tipos disponíveis: {', '.join(sorted_valid)}.",
+                                f"Unknown assembly type {tok!r} at ({ay}, {ax}). "
+                                f"Available types: {', '.join(sorted_valid)}.",
                                 line_map,
                                 suggestion=sugg,
                             )
@@ -2711,7 +3168,7 @@ def _parse_assembly_type_assignments(
                     if tok != "default":
                         assignments[(ay, ax)] = tok
 
-    # 2. assembly_type_overrides (opcional): mapeamento "'ay,ax': nome_tipo"
+    # 2. assembly_type_overrides (optional): mapping "'ay,ax': type_name"
     if "assembly_type_overrides" in sec and sec["assembly_type_overrides"] is not None:
         raw_ovr = sec["assembly_type_overrides"]
         ovr_spec = CORE_GEOMETRY_FIELDS["assembly_type_overrides"]
@@ -2721,7 +3178,7 @@ def _parse_assembly_type_assignments(
                     ovr_spec,
                     "geometry.assembly_type_overrides",
                     raw_ovr,
-                    f"Esperado mapeamento YAML `'ay,ax': <tipo>` com tipos em {sorted_valid}.",
+                    f"Expected YAML mapping `'ay,ax': <type>` with types in {sorted_valid}.",
                     line_map,
                 )
             )
@@ -2732,7 +3189,7 @@ def _parse_assembly_type_assignments(
                 if coord is None:
                     issues.append(
                         _make_banana_or_invalid_issue(
-                            ovr_spec, kpath, rk, f"Coordenada inválida {rk!r}: use `'ay,ax'`.", line_map
+                            ovr_spec, kpath, rk, f"Invalid coordinate {rk!r}: use `'ay,ax'`.", line_map
                         )
                     )
                     continue
@@ -2745,8 +3202,8 @@ def _parse_assembly_type_assignments(
                             ovr_spec,
                             kpath,
                             rv,
-                            f"Tipo de elemento desconhecido {rv!r} em ({ay}, {ax}). "
-                            f"Tipos disponíveis: {', '.join(sorted_valid)}.",
+                            f"Unknown assembly type {rv!r} at ({ay}, {ax}). "
+                            f"Available types: {', '.join(sorted_valid)}.",
                             line_map,
                             suggestion=sugg,
                         )
@@ -2789,25 +3246,25 @@ def _parse_psbt_geometry(
     if bench is None or n_z is None:
         return None
 
-    # Valida run_id contra casos embutidos quando informado
+    # Validate run_id against built-in cases when provided
     if run_id is not None:
         s1_ids = [c.run_id for c in PSBT_S1_CASES]
         b5_ids = [PSBT_B5_RUN_5_1121.run_id]
         valid_ids = b5_ids if bench == "b5" else (s1_ids if bench == "s1" else [])
         if run_id not in valid_ids:
             opts_text = (
-                f"Casos embutidos para `{bench}`: {', '.join(valid_ids)}"
+                f"Built-in cases for `{bench}`: {', '.join(valid_ids)}"
                 if valid_ids
-                else f"Não há `run_id` embutido para `{bench}` — omita `run_id` e informe `operating`."
+                else f"No built-in `run_id` for `{bench}` — omit `run_id` and provide `operating`."
             )
             issues.append(
                 InputIssue(
                     path="geometry.run_id",
                     received=run_id,
-                    reason=f"`run_id` {run_id!r} não encontrado no catálogo embutido de `{bench}`.",
+                    reason=f"`run_id` {run_id!r} not found in the built-in catalog for `{bench}`.",
                     summary=PSBT_GEOMETRY_FIELDS["run_id"].summary,
                     expected_lines=(f"  • {opts_text}",),
-                    example=f'run_id: "{valid_ids[0]}"' if valid_ids else "# omita run_id e defina operating",
+                    example=f'run_id: "{valid_ids[0]}"' if valid_ids else "# omit run_id and define operating",
                     line=line_map.get("geometry.run_id"),
                     suggestion=suggest_closest(run_id, valid_ids) if valid_ids else None,
                 )
@@ -2825,26 +3282,160 @@ def _parse_psbt_geometry(
     )
 
 
+def _resolve_db_override_path(raw: str | None, base_dir: Path | None) -> str | None:
+    if not raw:
+        return None
+    p = Path(raw)
+    if not p.is_absolute() and base_dir is not None:
+        return str((base_dir / p).resolve())
+    return str(p)
+
+
 def _parse_spacer_grids(
     root: Mapping[str, Any],
     height: float | None,
     line_map: Mapping[str, int],
     issues: list[InputIssue],
+    *,
+    base_dir: Path | None = None,
 ) -> SpacerGridsInput:
+    raw_sg_section = root.get("spacer_grids")
+    if isinstance(raw_sg_section, Mapping) and "k_grid_mid" in raw_sg_section:
+        issues.append(
+            InputIssue(
+                path="spacer_grids.k_grid_mid",
+                received=raw_sg_section.get("k_grid_mid"),
+                reason=(
+                    "`k_grid_mid` (legacy mid-grid K) has been removed. "
+                    "Set `n_grids: 1`, `spacing_mode: uniform`, `loss_model: direct`, and an explicit `k_loss`."
+                ),
+                summary=SPACER_GRIDS_FIELDS["k_loss"].summary,
+                expected_lines=format_field_expectation(SPACER_GRIDS_FIELDS["k_loss"]),
+                example="n_grids: 1\nloss_model: direct\nk_loss: 0.80",
+                line=line_map.get("spacer_grids.k_grid_mid"),
+            )
+        )
+        raw_sg_clean = {k: v for k, v in raw_sg_section.items() if k != "k_grid_mid"}
+        root = {**root, "spacer_grids": raw_sg_clean}
+
     sec = _extract_section(root, "spacer_grids", TOP_LEVEL_SCHEMA["spacer_grids"], "spacer_grids", line_map, issues)
     if sec is None or not sec:
         return SpacerGridsInput()
 
-    preset = _validate_enum(sec, "preset", SPACER_GRIDS_FIELDS["preset"], "spacer_grids.preset", line_map, issues, default="none")
-    k_mid = _validate_float(sec, "k_grid_mid", SPACER_GRIDS_FIELDS["k_grid_mid"], "spacer_grids.k_grid_mid", line_map, issues, default=0.8)
-    n_grids = _validate_int(sec, "n_grids", SPACER_GRIDS_FIELDS["n_grids"], "spacer_grids.n_grids", line_map, issues, default=5)
-    k_loss = _validate_float(sec, "k_loss", SPACER_GRIDS_FIELDS["k_loss"], "spacer_grids.k_loss", line_map, issues, default=0.9)
+    grids_db_sec = _validate_string(sec, "grids_db", SPACER_GRIDS_FIELDS["grids_db"], "spacer_grids.grids_db", line_map, issues, default=None)
+    resolved_db_sec = _resolve_db_override_path(grids_db_sec, base_dir)
+    try:
+        gdb_sec = SpacerGridDatabase.load(resolved_db_sec)
+    except (FileNotFoundError, ValueError, OSError):
+        gdb_sec = SpacerGridDatabase.default()
+
+    # Dynamic validation of `preset` against YAML preset folders (built-in + user + custom grids_db)
+    preset = "none"
+    if "preset" in sec and sec["preset"] is not None:
+        raw_preset = sec["preset"]
+        dyn_choices: dict[str, str] = {"none": "No preset (configure manually via `n_grids` or `items`)"}
+        for rec in gdb_sec.list_bank_records():
+            tag = "built-in YAML" if rec.source == "builtin" else (
+                "user YAML" if rec.source == "user" else "custom DB"
+            )
+            dyn_choices[rec.name] = f"{rec.display_name or rec.name} [{tag}] — {rec.description}"
+        dyn_preset_spec = FieldSpec(
+            name="preset",
+            kind="enum",
+            summary=SPACER_GRIDS_FIELDS["preset"].summary,
+            choices=dyn_choices,
+            default="none",
+            example=SPACER_GRIDS_FIELDS["preset"].example,
+        )
+        if is_banana_token(raw_preset) or not isinstance(raw_preset, str):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    dyn_preset_spec,
+                    "spacer_grids.preset",
+                    raw_preset,
+                    "Specify a YAML preset ID from the built-in or user presets folder, or `none`.",
+                    line_map,
+                )
+            )
+        else:
+            p_key = raw_preset.strip().lower()
+            if p_key == "legacy_mid":
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        dyn_preset_spec,
+                        "spacer_grids.preset",
+                        raw_preset,
+                        (
+                            "`preset: legacy_mid` has been removed. "
+                            "Use `n_grids: 1`, `spacing_mode: uniform`, `loss_model: direct`, and an explicit `k_loss`."
+                        ),
+                        line_map,
+                    )
+                )
+            elif p_key not in dyn_choices:
+                avail = ", ".join(sorted(dyn_choices.keys()))
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        dyn_preset_spec,
+                        "spacer_grids.preset",
+                        raw_preset,
+                        f"Spacer-grid preset '{raw_preset}' was not found in built-in or user YAML preset folders.",
+                        line_map,
+                        suggestion=f"Available presets: {avail}",
+                    )
+                )
+            else:
+                preset = p_key
+
+    n_grids_explicit = "n_grids" in sec and sec["n_grids"] is not None
+    n_grids_parsed = _validate_int(sec, "n_grids", SPACER_GRIDS_FIELDS["n_grids"], "spacer_grids.n_grids", line_map, issues, default=0)
+    spacing_mode_explicit = "spacing_mode" in sec and sec["spacing_mode"] is not None
+    spacing_mode = _validate_enum(sec, "spacing_mode", SPACER_GRIDS_FIELDS["spacing_mode"], "spacer_grids.spacing_mode", line_map, issues, default="uniform")
+    bottom_end_dist = _validate_float(sec, "bottom_end_distance", SPACER_GRIDS_FIELDS["bottom_end_distance"], "spacer_grids.bottom_end_distance", line_map, issues, default=None)
+    top_end_dist = _validate_float(sec, "top_end_distance", SPACER_GRIDS_FIELDS["top_end_distance"], "spacer_grids.top_end_distance", line_map, issues, default=None)
+    definition_mode_explicit = "definition_mode" in sec and sec["definition_mode"] is not None
+    definition_mode = _validate_enum(sec, "definition_mode", SPACER_GRIDS_FIELDS["definition_mode"], "spacer_grids.definition_mode", line_map, issues, default="uniform")
+    sec_grid_type = _validate_enum(sec, "grid_type", SPACER_GRIDS_FIELDS["grid_type"], "spacer_grids.grid_type", line_map, issues, default=None)
+
+    k_loss_explicit = "k_loss" in sec and sec["k_loss"] is not None
+    k_loss = _validate_float(sec, "k_loss", SPACER_GRIDS_FIELDS["k_loss"], "spacer_grids.k_loss", line_map, issues, default=None)
+    l_model_explicit = "loss_model" in sec and sec["loss_model"] is not None
     l_model = _validate_enum(sec, "loss_model", SPACER_GRIDS_FIELDS["loss_model"], "spacer_grids.loss_model", line_map, issues, default="direct")
+    v_pat_explicit = "vane_pattern" in sec and sec["vane_pattern"] is not None
     v_pat = _validate_enum(sec, "vane_pattern", SPACER_GRIDS_FIELDS["vane_pattern"], "spacer_grids.vane_pattern", line_map, issues, default="checkerboard_swirl")
     d_sup = _validate_enum(sec, "decay_superposition", SPACER_GRIDS_FIELDS["decay_superposition"], "spacer_grids.decay_superposition", line_map, issues, default="max")
-    grids_db_sec = _validate_string(sec, "grids_db", SPACER_GRIDS_FIELDS["grids_db"], "spacer_grids.grids_db", line_map, issues, default=None)
+
+    # Optional section-level geometric & mixing overrides
+    sec_template = _validate_string(sec, "template", SPACER_GRIDS_FIELDS["template"], "spacer_grids.template", line_map, issues, default=None)
+    sec_strap_thickness = _validate_float(sec, "strap_thickness", SPACER_GRIDS_FIELDS["strap_thickness"], "spacer_grids.strap_thickness", line_map, issues, default=None)
+    sec_strap_height = _validate_float(sec, "strap_height", SPACER_GRIDS_FIELDS["strap_height"], "spacer_grids.strap_height", line_map, issues, default=None)
+    sec_strap_shape = _validate_enum(sec, "strap_shape", SPACER_GRIDS_FIELDS["strap_shape"], "spacer_grids.strap_shape", line_map, issues, default=None)
+    sec_spring_shape = _validate_enum(sec, "spring_shape", SPACER_GRIDS_FIELDS["spring_shape"], "spacer_grids.spring_shape", line_map, issues, default=None)
+    sec_dimple_shape = _validate_enum(sec, "dimple_shape", SPACER_GRIDS_FIELDS["dimple_shape"], "spacer_grids.dimple_shape", line_map, issues, default=None)
+    sec_blockage_ratio = _validate_float(sec, "blockage_ratio", SPACER_GRIDS_FIELDS["blockage_ratio"], "spacer_grids.blockage_ratio", line_map, issues, default=None)
+    sec_eps_strap = _validate_float(sec, "eps_strap", SPACER_GRIDS_FIELDS["eps_strap"], "spacer_grids.eps_strap", line_map, issues, default=None)
+    sec_eps_spring = _validate_float(sec, "eps_spring", SPACER_GRIDS_FIELDS["eps_spring"], "spacer_grids.eps_spring", line_map, issues, default=None)
+    sec_eps_dimple = _validate_float(sec, "eps_dimple", SPACER_GRIDS_FIELDS["eps_dimple"], "spacer_grids.eps_dimple", line_map, issues, default=None)
+    sec_eps_weld_up = _validate_float(sec, "eps_weld_up", SPACER_GRIDS_FIELDS["eps_weld_up"], "spacer_grids.eps_weld_up", line_map, issues, default=None)
+    sec_eps_weld_down = _validate_float(sec, "eps_weld_down", SPACER_GRIDS_FIELDS["eps_weld_down"], "spacer_grids.eps_weld_down", line_map, issues, default=None)
+    sec_eps_vane = _validate_float(sec, "eps_vane", SPACER_GRIDS_FIELDS["eps_vane"], "spacer_grids.eps_vane", line_map, issues, default=None)
+    sec_vane_angle_deg = _validate_float(sec, "vane_angle_deg", SPACER_GRIDS_FIELDS["vane_angle_deg"], "spacer_grids.vane_angle_deg", line_map, issues, default=None)
+    sec_vane_blade_area = _validate_float(sec, "vane_blade_area", SPACER_GRIDS_FIELDS["vane_blade_area"], "spacer_grids.vane_blade_area", line_map, issues, default=None)
+    sec_vanes_per_subch = _validate_float(sec, "vanes_per_subchannel", SPACER_GRIDS_FIELDS["vanes_per_subchannel"], "spacer_grids.vanes_per_subchannel", line_map, issues, default=None)
+    sec_vane_drag_type = _validate_enum(sec, "vane_drag_type", SPACER_GRIDS_FIELDS["vane_drag_type"], "spacer_grids.vane_drag_type", line_map, issues, default=None)
+    sec_chun_oh_form_mode = _validate_enum(sec, "chun_oh_form_mode", SPACER_GRIDS_FIELDS["chun_oh_form_mode"], "spacer_grids.chun_oh_form_mode", line_map, issues, default=None)
+    sec_mixing_decay_model = _validate_enum(sec, "mixing_decay_model", SPACER_GRIDS_FIELDS["mixing_decay_model"], "spacer_grids.mixing_decay_model", line_map, issues, default=None)
+    sec_delta_beta_mv = _validate_float(sec, "delta_beta_mv", SPACER_GRIDS_FIELDS["delta_beta_mv"], "spacer_grids.delta_beta_mv", line_map, issues, default=None)
+    sec_decay_length_mix_dh = _validate_float(sec, "decay_length_mix_dh", SPACER_GRIDS_FIELDS["decay_length_mix_dh"], "spacer_grids.decay_length_mix_dh", line_map, issues, default=None)
+    sec_decay_length_vane_dh = _validate_float(sec, "decay_length_vane_dh", SPACER_GRIDS_FIELDS["decay_length_vane_dh"], "spacer_grids.decay_length_vane_dh", line_map, issues, default=None)
+    sec_vane_decay_near_w = _validate_float(sec, "vane_decay_near_weight", SPACER_GRIDS_FIELDS["vane_decay_near_weight"], "spacer_grids.vane_decay_near_weight", line_map, issues, default=None)
+    sec_decay_length_vane_near = _validate_float(sec, "decay_length_vane_near_dh", SPACER_GRIDS_FIELDS["decay_length_vane_near_dh"], "spacer_grids.decay_length_vane_near_dh", line_map, issues, default=None)
+    sec_tdc = _validate_float(sec, "tdc", SPACER_GRIDS_FIELDS["tdc"], "spacer_grids.tdc", line_map, issues, default=None)
+
+    sec_loss_default = "direct" if l_model is None else l_model
 
     items_out: list[SpacerGridSpec] = []
+    has_raw_items = False
     if "items" in sec and sec["items"] is not None:
         raw_items = sec["items"]
         items_spec = SPACER_GRIDS_FIELDS["items"]
@@ -2854,11 +3445,12 @@ def _parse_spacer_grids(
                     items_spec,
                     "spacer_grids.items",
                     raw_items,
-                    "spacer_grids.items deve ser uma lista YAML de definições de grades espaçadoras.",
+                    "spacer_grids.items must be a YAML list of spacer grid definitions.",
                     line_map,
                 )
             )
         else:
+            has_raw_items = len(raw_items) > 0
             for idx, raw_item in enumerate(raw_items):
                 ipref = f"spacer_grids.items[{idx}]"
                 if is_banana_token(raw_item) or not isinstance(raw_item, Mapping):
@@ -2867,7 +3459,7 @@ def _parse_spacer_grids(
                             items_spec,
                             ipref,
                             raw_item,
-                            f"Item #{idx} de `spacer_grids.items` deve ser um mapeamento YAML de campos da grade.",
+                            f"Item #{idx} of `spacer_grids.items` must be a YAML mapping of grid fields.",
                             line_map,
                         )
                     )
@@ -2879,7 +3471,7 @@ def _parse_spacer_grids(
                 tpl_defaults: dict[str, Any] = {}
                 if item_tpl is not None:
                     try:
-                        gdb = SpacerGridDatabase.load(item_db)
+                        gdb = SpacerGridDatabase.load(_resolve_db_override_path(item_db, base_dir))
                         tpl_defaults = dict(gdb.get_template(item_tpl).fields)
                     except (KeyError, FileNotFoundError, ValueError) as exc:
                         issues.append(
@@ -2895,14 +3487,19 @@ def _parse_spacer_grids(
 
                 zc = _validate_float(raw_item, "z_center", SPACER_GRID_ITEM_FIELDS["z_center"], f"{ipref}.z_center", line_map, issues)
                 zb = _validate_float(raw_item, "z_bottom", SPACER_GRID_ITEM_FIELDS["z_bottom"], f"{ipref}.z_bottom", line_map, issues)
-                sh = _validate_float(merged_item, "strap_height", SPACER_GRID_ITEM_FIELDS["strap_height"], f"{ipref}.strap_height", line_map, issues, default=0.040)
+                gtype = _validate_enum(merged_item, "grid_type", SPACER_GRID_ITEM_FIELDS["grid_type"], f"{ipref}.grid_type", line_map, issues, default="mv")
+                is_no_vane_type = gtype in ("nmv", "simple", "support")
+                is_ifm_type = gtype == "ifm"
+
+                sh_default = 0.025 if is_ifm_type else 0.040
+                sh = _validate_float(merged_item, "strap_height", SPACER_GRID_ITEM_FIELDS["strap_height"], f"{ipref}.strap_height", line_map, issues, default=sh_default)
 
                 if zc is None and zb is None:
                     issues.append(
                         _make_missing_issue(
                             SPACER_GRID_ITEM_FIELDS["z_center"],
                             f"{ipref}.z_center",
-                            reason=f"Grade #{idx} deve informar `z_center` OU `z_bottom`.",
+                            reason=f"Grid #{idx} must specify `z_center` OR `z_bottom`.",
                         )
                     )
                     continue
@@ -2912,13 +3509,13 @@ def _parse_spacer_grids(
                             SPACER_GRID_ITEM_FIELDS["z_center"],
                             f"{ipref}.z_center",
                             raw_item.get("z_center"),
-                            "Informe apenas `z_center` OU `z_bottom` na mesma grade, não ambos.",
+                            "Specify only `z_center` OR `z_bottom` on the same grid, not both.",
                             line_map,
                         )
                     )
                     continue
 
-                sh_eff = 0.040 if sh is None else sh
+                sh_eff = sh_default if sh is None else sh
                 z_center_eff = zc if zc is not None else (float(zb) + 0.5 * sh_eff)  # type: ignore[arg-type]
                 if height is not None and (z_center_eff < 0.0 or z_center_eff > height):
                     issues.append(
@@ -2926,18 +3523,37 @@ def _parse_spacer_grids(
                             SPACER_GRID_ITEM_FIELDS["z_center"],
                             f"{ipref}.z_center",
                             z_center_eff,
-                            f"Posição axial da grade ({z_center_eff:.4f} m) está fora da altura ativa [0, {height:.4f}] m.",
+                            f"Grid axial position ({z_center_eff:.4f} m) is outside active height [0, {height:.4f}] m.",
                             line_map,
                         )
                     )
 
-                gtype = _validate_enum(merged_item, "grid_type", SPACER_GRID_ITEM_FIELDS["grid_type"], f"{ipref}.grid_type", line_map, issues, default="mv")
-                glm = _validate_enum(merged_item, "loss_model", SPACER_GRID_ITEM_FIELDS["loss_model"], f"{ipref}.loss_model", line_map, issues, default="direct")
-                gk = _validate_float(merged_item, "k_loss", SPACER_GRID_ITEM_FIELDS["k_loss"], f"{ipref}.k_loss", line_map, issues, default=0.8)
-                gblk = _validate_float(merged_item, "blockage_ratio", SPACER_GRID_ITEM_FIELDS["blockage_ratio"], f"{ipref}.blockage_ratio", line_map, issues, default=0.22)
-                es = _validate_float(merged_item, "eps_strap", SPACER_GRID_ITEM_FIELDS["eps_strap"], f"{ipref}.eps_strap", line_map, issues, default=0.14)
-                esp = _validate_float(merged_item, "eps_spring", SPACER_GRID_ITEM_FIELDS["eps_spring"], f"{ipref}.eps_spring", line_map, issues, default=0.05)
-                ev = _validate_float(merged_item, "eps_vane", SPACER_GRID_ITEM_FIELDS["eps_vane"], f"{ipref}.eps_vane", line_map, issues, default=0.06)
+                glm = _validate_enum(merged_item, "loss_model", SPACER_GRID_ITEM_FIELDS["loss_model"], f"{ipref}.loss_model", line_map, issues, default=sec_loss_default)
+                if glm == "direct":
+                    if "k_loss" not in merged_item or merged_item.get("k_loss") is None:
+                        if k_loss_explicit and k_loss is not None:
+                            gk: float | None = float(k_loss)
+                        else:
+                            issues.append(
+                                _make_missing_issue(
+                                    SPACER_GRID_ITEM_FIELDS["k_loss"],
+                                    f"{ipref}.k_loss",
+                                    reason=(
+                                        f"Grid #{idx} uses `loss_model: direct`, which requires an explicit "
+                                        "`k_loss` value (or a template providing `k_loss`)."
+                                    ),
+                                )
+                            )
+                            gk = None
+                    else:
+                        gk = _validate_float(merged_item, "k_loss", SPACER_GRID_ITEM_FIELDS["k_loss"], f"{ipref}.k_loss", line_map, issues, default=None)
+                else:
+                    gk = _validate_float(merged_item, "k_loss", SPACER_GRID_ITEM_FIELDS["k_loss"], f"{ipref}.k_loss", line_map, issues, default=0.0)
+
+                gblk = _validate_float(merged_item, "blockage_ratio", SPACER_GRID_ITEM_FIELDS["blockage_ratio"], f"{ipref}.blockage_ratio", line_map, issues, default=0.16 if is_ifm_type else (0.20 if is_no_vane_type else 0.22))
+                es = _validate_float(merged_item, "eps_strap", SPACER_GRID_ITEM_FIELDS["eps_strap"], f"{ipref}.eps_strap", line_map, issues, default=0.09 if is_ifm_type else 0.14)
+                esp = _validate_float(merged_item, "eps_spring", SPACER_GRID_ITEM_FIELDS["eps_spring"], f"{ipref}.eps_spring", line_map, issues, default=0.0 if is_ifm_type else 0.05)
+                ev = _validate_float(merged_item, "eps_vane", SPACER_GRID_ITEM_FIELDS["eps_vane"], f"{ipref}.eps_vane", line_map, issues, default=0.0 if is_no_vane_type else 0.06)
                 cds = _validate_float(merged_item, "cd_strap", SPACER_GRID_ITEM_FIELDS["cd_strap"], f"{ipref}.cd_strap", line_map, issues, default=2.75)
                 cdsp = _validate_float(merged_item, "cd_spring", SPACER_GRID_ITEM_FIELDS["cd_spring"], f"{ipref}.cd_spring", line_map, issues, default=1.40)
                 cdv = _validate_float(merged_item, "cd_vane", SPACER_GRID_ITEM_FIELDS["cd_vane"], f"{ipref}.cd_vane", line_map, issues, default=1.00)
@@ -2952,7 +3568,7 @@ def _parse_spacer_grids(
                 war = _validate_float(merged_item, "wetted_area_ratio", SPACER_GRID_ITEM_FIELDS["wetted_area_ratio"], f"{ipref}.wetted_area_ratio", line_map, issues, default=None)
                 vba = _validate_float(merged_item, "vane_blade_area", SPACER_GRID_ITEM_FIELDS["vane_blade_area"], f"{ipref}.vane_blade_area", line_map, issues, default=None)
                 vps = _validate_float(merged_item, "vanes_per_subchannel", SPACER_GRID_ITEM_FIELDS["vanes_per_subchannel"], f"{ipref}.vanes_per_subchannel", line_map, issues, default=0.0)
-                vdt = _validate_enum(merged_item, "vane_drag_type", SPACER_GRID_ITEM_FIELDS["vane_drag_type"], f"{ipref}.vane_drag_type", line_map, issues, default="as_chun_oh_1998")
+                vdt = _validate_enum(merged_item, "vane_drag_type", SPACER_GRID_ITEM_FIELDS["vane_drag_type"], f"{ipref}.vane_drag_type", line_map, issues, default="none" if is_no_vane_type else "as_chun_oh_1998")
                 cdvo = _validate_float(merged_item, "cd_vane_override", SPACER_GRID_ITEM_FIELDS["cd_vane_override"], f"{ipref}.cd_vane_override", line_map, issues, default=None)
                 co_fm = _validate_enum(merged_item, "chun_oh_form_mode", SPACER_GRID_ITEM_FIELDS["chun_oh_form_mode"], f"{ipref}.chun_oh_form_mode", line_map, issues, default="component_sum")
                 gvp = _validate_enum(merged_item, "vane_pattern", SPACER_GRID_ITEM_FIELDS["vane_pattern"], f"{ipref}.vane_pattern", line_map, issues, default="none")
@@ -2967,6 +3583,14 @@ def _parse_spacer_grids(
                 tdc = _validate_float(merged_item, "tdc", SPACER_GRID_ITEM_FIELDS["tdc"], f"{ipref}.tdc", line_map, issues, default=0.0)
                 fchf = _validate_float(merged_item, "f_chf_override", SPACER_GRID_ITEM_FIELDS["f_chf_override"], f"{ipref}.f_chf_override", line_map, issues, default=0.0)
 
+                if is_no_vane_type:
+                    ev = 0.0
+                    vang = 0.0
+                    vdt = "none"
+                    gvp = "none"
+                    vf = 0.0
+                    vps = 0.0
+
                 ctf: tuple[tuple[str, float], ...] = ()
                 if "channel_type_factors" in raw_item and raw_item["channel_type_factors"] is not None:
                     raw_ctf = raw_item["channel_type_factors"]
@@ -2976,7 +3600,7 @@ def _parse_spacer_grids(
                                 SPACER_GRID_ITEM_FIELDS["channel_type_factors"],
                                 f"{ipref}.channel_type_factors",
                                 raw_ctf,
-                                "Esperado mapeamento `{interior: ..., edge: ..., corner: ...}`.",
+                                "Expected mapping `{interior: ..., edge: ..., corner: ...}`.",
                                 line_map,
                             )
                         )
@@ -2990,7 +3614,7 @@ def _parse_spacer_grids(
                                         SPACER_GRID_ITEM_FIELDS["channel_type_factors"],
                                         f"{ipref}.channel_type_factors.{ck}",
                                         cv,
-                                        cerr or "Fator deve ser >= 0.",
+                                        cerr or "Factor must be >= 0.",
                                         line_map,
                                     )
                                 )
@@ -3007,7 +3631,7 @@ def _parse_spacer_grids(
                                 SPACER_GRID_ITEM_FIELDS["per_channel_values"],
                                 f"{ipref}.per_channel_values",
                                 raw_pcv,
-                                "Esperada lista de valores numéricos por subcanal.",
+                                "Expected a list of numeric values per subchannel.",
                                 line_map,
                             )
                         )
@@ -3021,7 +3645,7 @@ def _parse_spacer_grids(
                                         SPACER_GRID_ITEM_FIELDS["per_channel_values"],
                                         f"{ipref}.per_channel_values",
                                         val_i,
-                                        ferr or "Valores devem ser >= 0.",
+                                        ferr or "Values must be >= 0.",
                                         line_map,
                                     )
                                 )
@@ -3040,7 +3664,7 @@ def _parse_spacer_grids(
                                 SPACER_GRID_ITEM_FIELDS["vane_pattern_custom"],
                                 f"{ipref}.vane_pattern_custom",
                                 raw_vpc,
-                                "Esperada lista de números por gap.",
+                                "Expected a list of numbers per gap.",
                                 line_map,
                             )
                         )
@@ -3054,7 +3678,7 @@ def _parse_spacer_grids(
                                         SPACER_GRID_ITEM_FIELDS["vane_pattern_custom"],
                                         f"{ipref}.vane_pattern_custom",
                                         val_i,
-                                        ferr or "Esperado número finito.",
+                                        ferr or "Expected a finite number.",
                                         line_map,
                                     )
                                 )
@@ -3069,7 +3693,7 @@ def _parse_spacer_grids(
                         _make_missing_issue(
                             SPACER_GRID_ITEM_FIELDS["vane_pattern_custom"],
                             f"{ipref}.vane_pattern_custom",
-                            reason="`vane_pattern: custom` exige `vane_pattern_custom` preenchido.",
+                            reason="`vane_pattern: custom` requires `vane_pattern_custom` to be provided.",
                         )
                     )
                     continue
@@ -3134,7 +3758,7 @@ def _parse_spacer_grids(
                             _make_banana_or_invalid_issue(items_spec, ipref, raw_item, str(exc), line_map)
                         )
 
-            # Checa sobreposição axial entre grades explícitas
+            # Check axial overlap between explicit grids
             if len(items_out) >= 2:
                 ordered = sorted(
                     enumerate(items_out),
@@ -3151,20 +3775,137 @@ def _parse_spacer_grids(
                                 SPACER_GRID_ITEM_FIELDS["z_center"],
                                 f"spacer_grids.items[{cur_i}].z_center",
                                 cur_g.z_center,
-                                f"Sobreposição axial entre grade #{prev_i} (topo {prev_top:.4f} m) e grade #{cur_i} (base {cur_bot:.4f} m).",
+                                f"Axial overlap between grid #{prev_i} (top {prev_top:.4f} m) and grid #{cur_i} (bottom {cur_bot:.4f} m).",
                                 line_map,
                             )
                         )
 
+    # Resolve effective n_grids, spacing_mode, definition_mode, and section-level validation
+    n_grids_eff = 0 if n_grids_parsed is None else int(n_grids_parsed)
+    if has_raw_items:
+        if n_grids_explicit and n_grids_eff != len(sec["items"]):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    SPACER_GRIDS_FIELDS["n_grids"],
+                    "spacer_grids.n_grids",
+                    n_grids_eff,
+                    f"`n_grids` ({n_grids_eff}) must match the number of entries in `spacer_grids.items` ({len(sec['items'])}).",
+                    line_map,
+                )
+            )
+        else:
+            n_grids_eff = len(items_out)
+    elif preset != "none" and not n_grids_explicit:
+        if preset in gdb_sec.list_banks():
+            n_grids_eff = gdb_sec.get_bank(preset).n_grids
+
+    # Section-level mandatory k_loss validation when defining grids manually with loss_model == direct
+    if not has_raw_items and preset == "none" and n_grids_eff > 0:
+        tpl_has_k = False
+        if sec_template is not None:
+            try:
+                tpl_has_k = "k_loss" in gdb_sec.get_template(sec_template).fields
+            except KeyError:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        SPACER_GRIDS_FIELDS["template"],
+                        "spacer_grids.template",
+                        sec_template,
+                        f"Grid template '{sec_template}' not found in spacer-grid database.",
+                        line_map,
+                    )
+                )
+        if sec_loss_default == "direct" and not k_loss_explicit and not tpl_has_k:
+            issues.append(
+                _make_missing_issue(
+                    SPACER_GRIDS_FIELDS["k_loss"],
+                    "spacer_grids.k_loss",
+                    reason=(
+                        "`k_loss` is required when `loss_model: direct` and `n_grids > 0` "
+                        "(unless inherited from a YAML preset or template)."
+                    ),
+                )
+            )
+
+    # Validate end distances for uniform spacing when height is known
+    spacing_mode_eff = "uniform" if spacing_mode is None else spacing_mode
+    if (
+        not has_raw_items
+        and height is not None
+        and n_grids_eff > 0
+        and spacing_mode_eff == "uniform"
+        and (bottom_end_dist is not None or top_end_dist is not None)
+    ):
+        try:
+            compute_uniform_grid_positions(
+                height,
+                n_grids_eff,
+                bottom_end_distance=bottom_end_dist,
+                top_end_distance=top_end_dist,
+            )
+        except ValueError as exc:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    SPACER_GRIDS_FIELDS["bottom_end_distance"],
+                    "spacer_grids.bottom_end_distance",
+                    bottom_end_dist if bottom_end_dist is not None else top_end_dist,
+                    str(exc),
+                    line_map,
+                )
+            )
+
+    def_mode_eff = (
+        ("individual" if has_raw_items else "uniform")
+        if not definition_mode_explicit
+        else ("uniform" if definition_mode is None else definition_mode)
+    )
+    sp_mode_eff = (
+        ("individual" if has_raw_items else "uniform")
+        if not spacing_mode_explicit
+        else spacing_mode_eff
+    )
+
     return SpacerGridsInput(
-        preset="none" if preset is None else preset,
-        k_grid_mid=0.8 if k_mid is None else k_mid,
-        n_grids=5 if n_grids is None else n_grids,
-        k_loss=0.9 if k_loss is None else k_loss,
-        loss_model="direct" if l_model is None else l_model,
+        preset=preset,
+        n_grids=n_grids_eff,
+        n_grids_explicit=n_grids_explicit,
+        spacing_mode=sp_mode_eff,
+        bottom_end_distance=bottom_end_dist,
+        top_end_distance=top_end_dist,
+        definition_mode=def_mode_eff,
+        grid_type=sec_grid_type,
+        k_loss=k_loss,
+        loss_model=sec_loss_default,
+        loss_model_explicit=l_model_explicit,
         vane_pattern="checkerboard_swirl" if v_pat is None else v_pat,
+        vane_pattern_explicit=v_pat_explicit,
         decay_superposition="max" if d_sup is None else d_sup,
         grids_db=grids_db_sec,
+        template=sec_template,
+        strap_thickness=sec_strap_thickness,
+        strap_height=sec_strap_height,
+        strap_shape=sec_strap_shape,
+        spring_shape=sec_spring_shape,
+        dimple_shape=sec_dimple_shape,
+        blockage_ratio=sec_blockage_ratio,
+        eps_strap=sec_eps_strap,
+        eps_spring=sec_eps_spring,
+        eps_dimple=sec_eps_dimple,
+        eps_weld_up=sec_eps_weld_up,
+        eps_weld_down=sec_eps_weld_down,
+        eps_vane=sec_eps_vane,
+        vane_angle_deg=sec_vane_angle_deg,
+        vane_blade_area=sec_vane_blade_area,
+        vanes_per_subchannel=sec_vanes_per_subch,
+        vane_drag_type=sec_vane_drag_type,
+        chun_oh_form_mode=sec_chun_oh_form_mode,
+        mixing_decay_model=sec_mixing_decay_model,
+        delta_beta_mv=sec_delta_beta_mv,
+        decay_length_mix_dh=sec_decay_length_mix_dh,
+        decay_length_vane_dh=sec_decay_length_vane_dh,
+        vane_decay_near_weight=sec_vane_decay_near_w,
+        decay_length_vane_near_dh=sec_decay_length_vane_near,
+        tdc=sec_tdc,
         items=tuple(items_out),
     )
 
@@ -3270,7 +4011,7 @@ def _parse_operating(
                 _make_missing_issue(
                     allowed["mass_flux"],
                     "operating.mass_flux",
-                    reason="Informe `operating.mass_flux` OU `operating.total_mass_flow` para definir a vazão de entrada.",
+                    reason="Specify `operating.mass_flux` OR `operating.total_mass_flow` to define the inlet flow rate.",
                 )
             )
         elif has_g and has_m:
@@ -3279,7 +4020,7 @@ def _parse_operating(
                     allowed["total_mass_flow"],
                     "operating.total_mass_flow",
                     sec["total_mass_flow"],
-                    "Informe apenas `mass_flux` OU `total_mass_flow` (ambos foram fornecidos e podem conflitar).",
+                    "Specify only `mass_flux` OR `total_mass_flow` (both were provided and may conflict).",
                     line_map,
                 )
             )
@@ -3293,7 +4034,7 @@ def _parse_operating(
                 _make_missing_issue(
                     allowed["q_rod_avg"],
                     "operating.q_rod_avg",
-                    reason="Informe `operating.q_rod_avg` OU `operating.total_power` para definir a potência térmica.",
+                    reason="Specify `operating.q_rod_avg` OR `operating.total_power` to define the thermal power.",
                 )
             )
         elif has_q and has_p:
@@ -3302,12 +4043,76 @@ def _parse_operating(
                     allowed["total_power"],
                     "operating.total_power",
                     sec["total_power"],
-                    "Informe apenas `q_rod_avg` OU `total_power` (ambos foram fornecidos e podem conflitar).",
+                    "Specify only `q_rod_avg` OR `total_power` (both were provided and may conflict).",
                     line_map,
                 )
             )
 
         ax_p = _validate_enum(sec, "axial_profile", allowed["axial_profile"], "operating.axial_profile", line_map, issues, default="sine")
+        ax_shift = _validate_float(sec, "axial_sine_shift", allowed["axial_sine_shift"], "operating.axial_sine_shift", line_map, issues, default=0.0)
+        ax_coord = _validate_enum(sec, "axial_poly_coord", allowed["axial_poly_coord"], "operating.axial_poly_coord", line_map, issues, default="normalized")
+        ax_poly: tuple[float, ...] = ()
+        if "axial_poly_coeffs" in sec and sec["axial_poly_coeffs"] is not None:
+            raw_poly = sec["axial_poly_coeffs"]
+            if (
+                not isinstance(raw_poly, Sequence)
+                or isinstance(raw_poly, (str, bytes))
+                or not (1 <= len(raw_poly) <= 5)
+            ):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        allowed["axial_poly_coeffs"],
+                        "operating.axial_poly_coeffs",
+                        raw_poly,
+                        "Expected a list of 1 to 5 numeric coefficients [c0, c1, c2, c3, c4] (up to 4th order).",
+                        line_map,
+                    )
+                )
+            else:
+                try:
+                    coeffs_f = tuple(float(v) for v in raw_poly)
+                    if any(not math.isfinite(v) for v in coeffs_f):
+                        raise ValueError("Coefficients must be finite.")
+                    ax_poly = coeffs_f
+                except (TypeError, ValueError) as exc:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            allowed["axial_poly_coeffs"],
+                            "operating.axial_poly_coeffs",
+                            raw_poly,
+                            f"Invalid polynomial coefficients: {exc}",
+                            line_map,
+                        )
+                    )
+        if ax_p == "polynomial":
+            if not ax_poly:
+                issues.append(
+                    _make_missing_issue(
+                        allowed["axial_poly_coeffs"],
+                        "operating.axial_poly_coeffs",
+                        reason="`axial_profile: polynomial` requires 1 to 5 coefficients `operating.axial_poly_coeffs: [c0..c4]`.",
+                    )
+                )
+            elif bundle is not None:
+                from pysubchannel.core.builders import build_axial_power_factors
+
+                try:
+                    build_axial_power_factors(
+                        np.linspace(0.0, bundle.height, max(bundle.n_z, 2) + 1, dtype=np.float64),
+                        axial_profile="polynomial",
+                        axial_poly_coeffs=ax_poly,
+                        axial_poly_coord=ax_coord or "normalized",
+                    )
+                except ValueError as exc:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            allowed["axial_poly_coeffs"],
+                            "operating.axial_poly_coeffs",
+                            list(ax_poly),
+                            str(exc),
+                            line_map,
+                        )
+                    )
         rad_p = _validate_enum(sec, "radial_profile", allowed["radial_profile"], "operating.radial_profile", line_map, issues, default="uniform")
         hrf = _validate_float(sec, "hot_rod_factor", allowed["hot_rod_factor"], "operating.hot_rod_factor", line_map, issues, default=1.0)
         rpf = _validate_float(sec, "radial_peaking_factor", allowed["radial_peaking_factor"], "operating.radial_peaking_factor", line_map, issues, default=1.30)
@@ -3330,7 +4135,7 @@ def _parse_operating(
                 _make_missing_issue(
                     allowed["radial_power_map"],
                     "operating.radial_power_map",
-                    reason="`radial_profile: custom` requer a matriz 2D `operating.radial_power_map` de shape `(n_rods, n_rods)`.",
+                    reason="`radial_profile: custom` requires the 2D matrix `operating.radial_power_map` of shape `(n_rods, n_rods)`.",
                 )
             )
 
@@ -3344,6 +4149,9 @@ def _parse_operating(
             q_rod_avg=q_rod,
             total_power=p_tot,
             axial_profile=ax_p,
+            axial_sine_shift=0.0 if ax_shift is None else ax_shift,
+            axial_poly_coeffs=ax_poly,
+            axial_poly_coord="normalized" if ax_coord is None else ax_coord,
             radial_profile=rad_p,
             hot_rod_factor=1.0 if hrf is None else hrf,
             radial_peaking_factor=1.30 if rpf is None else rpf,
@@ -3357,6 +4165,70 @@ def _parse_operating(
     is_fc_p = _validate_bool(sec, "is_full_core_power", allowed["is_full_core_power"], "operating.is_full_core_power", line_map, issues, default=True)
     is_fc_m = _validate_bool(sec, "is_full_core_flow", allowed["is_full_core_flow"], "operating.is_full_core_flow", line_map, issues, default=True)
     ax_p = _validate_enum(sec, "axial_profile", allowed["axial_profile"], "operating.axial_profile", line_map, issues, default="sine")
+    ax_shift_c = _validate_float(sec, "axial_sine_shift", allowed["axial_sine_shift"], "operating.axial_sine_shift", line_map, issues, default=0.0)
+    ax_coord_c = _validate_enum(sec, "axial_poly_coord", allowed["axial_poly_coord"], "operating.axial_poly_coord", line_map, issues, default="normalized")
+    ax_poly_c: tuple[float, ...] = ()
+    if "axial_poly_coeffs" in sec and sec["axial_poly_coeffs"] is not None:
+        raw_poly_c = sec["axial_poly_coeffs"]
+        if (
+            not isinstance(raw_poly_c, Sequence)
+            or isinstance(raw_poly_c, (str, bytes))
+            or not (1 <= len(raw_poly_c) <= 5)
+        ):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    allowed["axial_poly_coeffs"],
+                    "operating.axial_poly_coeffs",
+                    raw_poly_c,
+                    "Expected a list of 1 to 5 numeric coefficients [c0, c1, c2, c3, c4] (up to 4th order).",
+                    line_map,
+                )
+            )
+        else:
+            try:
+                coeffs_fc = tuple(float(v) for v in raw_poly_c)
+                if any(not math.isfinite(v) for v in coeffs_fc):
+                    raise ValueError("Coefficients must be finite.")
+                ax_poly_c = coeffs_fc
+            except (TypeError, ValueError) as exc:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        allowed["axial_poly_coeffs"],
+                        "operating.axial_poly_coeffs",
+                        raw_poly_c,
+                        f"Invalid polynomial coefficients: {exc}",
+                        line_map,
+                    )
+                )
+    if ax_p == "polynomial":
+        if not ax_poly_c:
+            issues.append(
+                _make_missing_issue(
+                    allowed["axial_poly_coeffs"],
+                    "operating.axial_poly_coeffs",
+                    reason="`axial_profile: polynomial` requires 1 to 5 coefficients `operating.axial_poly_coeffs: [c0..c4]`.",
+                )
+            )
+        elif core is not None:
+            from pysubchannel.core.builders import build_axial_power_factors
+
+            try:
+                build_axial_power_factors(
+                    np.linspace(0.0, core.assembly.height, max(core.n_z, 2) + 1, dtype=np.float64),
+                    axial_profile="polynomial",
+                    axial_poly_coeffs=ax_poly_c,
+                    axial_poly_coord=ax_coord_c or "normalized",
+                )
+            except ValueError as exc:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        allowed["axial_poly_coeffs"],
+                        "operating.axial_poly_coeffs",
+                        list(ax_poly_c),
+                        str(exc),
+                        line_map,
+                    )
+                )
 
     default_core_rad = "beavrs" if (core is not None and core.preset == "beavrs_17x17") else "cosine"
     rad_p = _validate_enum(sec, "radial_profile", allowed["radial_profile"], "operating.radial_profile", line_map, issues, default=default_core_rad)
@@ -3372,7 +4244,7 @@ def _parse_operating(
                     allowed["radial_profile"],
                     "operating.radial_profile",
                     sec.get("radial_profile", "beavrs"),
-                    f"`radial_profile: beavrs` requer grade de núcleo 15×15, mas este núcleo tem grade {shape[0]}×{shape[1]}.",
+                    f"`radial_profile: beavrs` requires a 15×15 core grid, but this core has a {shape[0]}×{shape[1]} grid.",
                     line_map,
                 )
             )
@@ -3407,7 +4279,7 @@ def _parse_operating(
             _make_missing_issue(
                 allowed["assembly_power_map"],
                 "operating.assembly_power_map",
-                reason="`radial_profile: custom` requer `operating.assembly_power_map` (dicionário `'ay,ax': fator` ou matriz 2D).",
+                reason="`radial_profile: custom` requires `operating.assembly_power_map` (dictionary `'ay,ax': factor` or 2D matrix).",
             )
         )
 
@@ -3427,7 +4299,7 @@ def _parse_operating(
         if is_banana_token(raw_aax) or not isinstance(raw_aax, Mapping):
             issues.append(
                 _make_banana_or_invalid_issue(
-                    aax_spec, "operating.assembly_axial_profiles", raw_aax, "Esperado mapeamento `'ay,ax': [lista]`.", line_map
+                    aax_spec, "operating.assembly_axial_profiles", raw_aax, "Expected mapping `'ay,ax': [list]`.", line_map
                 )
             )
         else:
@@ -3435,17 +4307,17 @@ def _parse_operating(
                 kpath = f"operating.assembly_axial_profiles.{rk}"
                 coord = _parse_coord_tuple(rk, 2)
                 if coord is None:
-                    issues.append(_make_banana_or_invalid_issue(aax_spec, kpath, rk, "Coordenada inválida.", line_map))
+                    issues.append(_make_banana_or_invalid_issue(aax_spec, kpath, rk, "Invalid coordinate.", line_map))
                     continue
                 if not isinstance(rv, Sequence) or isinstance(rv, (str, bytes)) or len(rv) == 0:
-                    issues.append(_make_banana_or_invalid_issue(aax_spec, kpath, rv, "Esperada lista de fatores axiais.", line_map))
+                    issues.append(_make_banana_or_invalid_issue(aax_spec, kpath, rv, "Expected a list of axial factors.", line_map))
                     continue
                 vals: list[float] = []
                 ok = True
                 for item in rv:
                     fv, ferr = parse_quantity(item, None)
                     if ferr or fv is None or fv < 0.0:
-                        issues.append(_make_banana_or_invalid_issue(aax_spec, kpath, item, ferr or "Fator deve ser >= 0.", line_map))
+                        issues.append(_make_banana_or_invalid_issue(aax_spec, kpath, item, ferr or "Factor must be >= 0.", line_map))
                         ok = False
                         break
                     vals.append(float(fv))
@@ -3463,12 +4335,67 @@ def _parse_operating(
     if p_out is None or t_in is None or p_tot is None or m_tot is None or ax_p is None or rad_p is None:
         return None
 
+    inlet_flow_dict: dict[str, Any] | None = None
+    eff_assy_flow: tuple[tuple[tuple[int, int], float], ...] = tuple(
+        ((int(c[0]), int(c[1])), v) for c, v in assy_flow
+    )
+    raw_inlet_flow = sec.get("inlet_flow")
+    if isinstance(raw_inlet_flow, Mapping):
+        inlet_flow_dict = dict(raw_inlet_flow)
+        if not eff_assy_flow and core is not None:
+            try:
+                from pysubchannel.config.flow_profile import (
+                    generate_center_deviation_flow_factors,
+                    parse_imported_flow_profile,
+                )
+                from pysubchannel.config.schema import CoreInletFlowConfig
+
+                icfg = CoreInletFlowConfig.model_validate(inlet_flow_dict)
+                n_ay_c = len(core.core_mask)
+                n_ax_c = len(core.core_mask[0]) if n_ay_c > 0 else 0
+                active_c: list[tuple[int, int]] = []
+                for ay_i in range(n_ay_c):
+                    if core.symmetry == "quarter" and (ay_i - 0.5 * n_ay_c + 1.0) <= 1.0e-9:
+                        continue
+                    for ax_i in range(n_ax_c):
+                        if not core.core_mask[ay_i][ax_i]:
+                            continue
+                        if core.symmetry == "quarter" and (ax_i - 0.5 * n_ax_c + 1.0) <= 1.0e-9:
+                            continue
+                        active_c.append((ay_i, ax_i))
+                if icfg.mode == "center_deviation" and active_c:
+                    gen_f = generate_center_deviation_flow_factors(
+                        active_c,
+                        core_shape=(n_ay_c, n_ax_c),
+                        deviation_pct=icfg.center_deviation_pct,
+                        shape=icfg.center_deviation_shape,
+                    )
+                    eff_assy_flow = tuple(((int(k[0]), int(k[1])), float(v)) for k, v in gen_f.items())
+                elif icfg.mode == "imported" and active_c:
+                    imp_src: Any = icfg.imported_text or icfg.imported_factors
+                    if imp_src:
+                        gen_f = parse_imported_flow_profile(imp_src, active_c)
+                        eff_assy_flow = tuple(((int(k[0]), int(k[1])), float(v)) for k, v in gen_f.items())
+            except Exception as exc:  # noqa: BLE001
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        OPERATING_CORE_FIELDS["inlet_flow"],
+                        "operating.inlet_flow",
+                        raw_inlet_flow,
+                        str(exc),
+                        line_map,
+                    )
+                )
+
     return OperatingInput(
         pressure_out=p_out,
         t_inlet=t_in,
         total_power=p_tot,
         total_mass_flow=m_tot,
         axial_profile=ax_p,
+        axial_sine_shift=0.0 if ax_shift_c is None else ax_shift_c,
+        axial_poly_coeffs=ax_poly_c,
+        axial_poly_coord="normalized" if ax_coord_c is None else ax_coord_c,
         radial_profile=rad_p,
         radial_peaking_factor=1.30 if rpf is None else rpf,
         is_full_core_power=True if is_fc_p is None else is_fc_p,
@@ -3479,7 +4406,8 @@ def _parse_operating(
         intra_peaking_factor=1.0 if intra_pk is None else intra_pk,
         assembly_axial_profiles=tuple(sorted(assy_ax_list, key=lambda x: x[0])),
         assembly_t_inlet=tuple(((int(c[0]), int(c[1])), v) for c, v in assy_t_in),
-        assembly_flow_factors=tuple(((int(c[0]), int(c[1])), v) for c, v in assy_flow),
+        assembly_flow_factors=eff_assy_flow,
+        inlet_flow=inlet_flow_dict,
     )
 
 
@@ -3492,6 +4420,22 @@ def _parse_fluid(
     if not sec:
         return FluidInput()
 
+    coolant_raw = _validate_string(sec, "coolant", FLUID_FIELDS["coolant"], "fluid.coolant", line_map, issues, default="light_water")
+    coolant_name = "light_water"
+    if coolant_raw is not None:
+        from pysubchannel.config.schema import ALL_COOLANTS, canonicalize_coolant_name
+
+        coolant_name = canonicalize_coolant_name(coolant_raw)
+        if coolant_name not in ALL_COOLANTS:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    FLUID_FIELDS["coolant"],
+                    "fluid.coolant",
+                    coolant_raw,
+                    f"Unknown coolant '{coolant_raw}'.",
+                    line_map,
+                )
+            )
     source = _validate_enum(sec, "source", FLUID_FIELDS["source"], "fluid.source", line_map, issues, default="auto")
     cache_path = _validate_string(sec, "cache_path", FLUID_FIELDS["cache_path"], "fluid.cache_path", line_map, issues, default=None)
     const_p = _validate_bool(sec, "constant_properties", FLUID_FIELDS["constant_properties"], "fluid.constant_properties", line_map, issues, default=False)
@@ -3507,7 +4451,7 @@ def _parse_fluid(
             _make_missing_issue(
                 FLUID_FIELDS["cache_path"],
                 "fluid.cache_path",
-                reason="`fluid.source: file` exige informar o caminho do arquivo `.npz` em `fluid.cache_path`.",
+                reason="`fluid.source: file` requires specifying the `.npz` file path in `fluid.cache_path`.",
             )
         )
     if p_min is not None and p_max is not None and p_min >= p_max:
@@ -3516,7 +4460,7 @@ def _parse_fluid(
                 FLUID_FIELDS["p_max"],
                 "fluid.p_max",
                 sec.get("p_max"),
-                f"fluid.p_max ({p_max:g} Pa) deve ser estritamente maior que fluid.p_min ({p_min:g} Pa).",
+                f"fluid.p_max ({p_max:g} Pa) must be strictly greater than fluid.p_min ({p_min:g} Pa).",
                 line_map,
             )
         )
@@ -3526,12 +4470,13 @@ def _parse_fluid(
                 FLUID_FIELDS["h_max"],
                 "fluid.h_max",
                 sec.get("h_max"),
-                f"fluid.h_max ({h_max:g} J/kg) deve ser estritamente maior que fluid.h_min ({h_min:g} J/kg).",
+                f"fluid.h_max ({h_max:g} J/kg) must be strictly greater than fluid.h_min ({h_min:g} J/kg).",
                 line_map,
             )
         )
 
     return FluidInput(
+        coolant=coolant_name,
         source="auto" if source is None else source,
         cache_path=cache_path,
         constant_properties=False if const_p is None else const_p,
@@ -3572,6 +4517,7 @@ def _parse_fuel(
     f_mat = _validate_string(sec, "fuel_material", FUEL_FIELDS["fuel_material"], "fuel.fuel_material", line_map, issues, default="uo2_95td")
     c_mat = _validate_string(sec, "clad_material", FUEL_FIELDS["clad_material"], "fuel.clad_material", line_map, issues, default="zircaloy_4")
     f_por = _validate_float(sec, "fuel_porosity", FUEL_FIELDS["fuel_porosity"], "fuel.fuel_porosity", line_map, issues, default=None)
+    f_bu = _validate_float(sec, "burnup", FUEL_FIELDS["burnup"], "fuel.burnup", line_map, issues, default=0.0)
     rod_type = _validate_enum(sec, "rod_type", FUEL_FIELDS["rod_type"], "fuel.rod_type", line_map, issues, default="pwr_pellet")
     ins_mat = _validate_string(sec, "insulator_material", FUEL_FIELDS["insulator_material"], "fuel.insulator_material", line_map, issues, default=None)
     n_ins = _validate_int(sec, "n_insulator_rings", FUEL_FIELDS["n_insulator_rings"], "fuel.n_insulator_rings", line_map, issues, default=0)
@@ -3585,7 +4531,7 @@ def _parse_fuel(
                     FUEL_FIELDS["wall_thickness_z"],
                     "fuel.wall_thickness_z",
                     raw_wt,
-                    "wall_thickness_z deve ser uma lista de espessuras (em m ou com unidade de comprimento).",
+                    "wall_thickness_z must be a list of thicknesses (in m or with a length unit).",
                     line_map,
                 )
             )
@@ -3599,7 +4545,7 @@ def _parse_fuel(
                             FUEL_FIELDS["wall_thickness_z"],
                             f"fuel.wall_thickness_z[{idx}]",
                             item,
-                            err_wt or "Espessura de parede deve ser estritamente positiva.",
+                            err_wt or "Wall thickness must be strictly positive.",
                             line_map,
                         )
                     )
@@ -3608,7 +4554,7 @@ def _parse_fuel(
             if parsed_wt and len(parsed_wt) == len(raw_wt):
                 wt_z_tuple = tuple(parsed_wt)
 
-    # Valida nomes de materiais e preset contra o banco modular (quando não usa materials_db relativo inexistente ainda)
+    # Validate material names and preset against the modular database (when not using a relative materials_db that does not yet exist)
     mat_db_obj: MaterialDatabase | None = None
     if f_mat_db is None:
         mat_db_obj = MaterialDatabase.default()
@@ -3679,7 +4625,7 @@ def _parse_fuel(
                         )
                     )
 
-    # Verifica hierarquia radial
+    # Verify radial hierarchy
     if enabled:
         rd = rod_diameter if rod_diameter is not None else 9.50e-3
         sc = rd / 9.50e-3
@@ -3693,7 +4639,7 @@ def _parse_fuel(
                         FUEL_FIELDS["r_clad_inner"],
                         "fuel.r_clad_inner",
                         sec.get("r_clad_inner", rci_eff),
-                        f"Em heater_tube, 0 < r_clad_inner ({rci_eff * 1e3:.3f} mm) < "
+                        f"In heater_tube, 0 < r_clad_inner ({rci_eff * 1e3:.3f} mm) < "
                         f"r_clad_outer ({rco_eff * 1e3:.3f} mm).",
                         line_map,
                     )
@@ -3704,7 +4650,7 @@ def _parse_fuel(
                         FUEL_FIELDS["wall_thickness_z"],
                         "fuel.wall_thickness_z",
                         sec.get("wall_thickness_z"),
-                        f"Toda espessura em wall_thickness_z deve ser < r_clad_outer ({rco_eff * 1e3:.3f} mm).",
+                        f"Every thickness in wall_thickness_z must be < r_clad_outer ({rco_eff * 1e3:.3f} mm).",
                         line_map,
                     )
                 )
@@ -3714,20 +4660,20 @@ def _parse_fuel(
                         FUEL_FIELDS["insulator_material"],
                         "fuel.insulator_material",
                         sec.get("insulator_material"),
-                        "heater_tube com n_insulator_rings > 0 requer insulator_material "
-                        "(ex.: `boron_nitride`, `alumina`).",
+                        "heater_tube with n_insulator_rings > 0 requires insulator_material "
+                        "(e.g., `boron_nitride`, `alumina`).",
                         line_map,
                     )
                 )
         else:
-            rf_eff = 4.095e-3 * sc if rf is None else rf
+            rf_eff = 4.096e-3 * sc if rf is None else rf
             if not (rf_eff < rci_eff < rco_eff):
                 issues.append(
                     _make_banana_or_invalid_issue(
                         FUEL_FIELDS["r_fuel"],
                         "fuel.r_fuel",
                         sec.get("r_fuel", rf_eff),
-                        f"Os raios da vareta devem obedecer 0 < r_fuel ({rf_eff * 1e3:.3f} mm) < "
+                        f"Rod radii must satisfy 0 < r_fuel ({rf_eff * 1e3:.3f} mm) < "
                         f"r_clad_inner ({rci_eff * 1e3:.3f} mm) < r_clad_outer ({rco_eff * 1e3:.3f} mm).",
                         line_map,
                     )
@@ -3754,6 +4700,7 @@ def _parse_fuel(
         n_insulator_rings=0 if n_ins is None else n_ins,
         r_inner_insulator=0.0 if r_in_ins is None else r_in_ins,
         wall_thickness_z=wt_z_tuple,
+        burnup_j_kg=0.0 if f_bu is None else float(f_bu),
     )
 
 
@@ -3801,10 +4748,14 @@ def _parse_solver(
         k_lateral=_f("k_lateral", 0.5),
         f_turb_momentum=_f("f_turb_momentum", 0.5),
         gravity=_f("gravity", 9.80665),
+        friction_model=_e("friction_model", "mcadams"),
+        heat_transfer_model=_e("heat_transfer_model", "dittus_boelter"),
+        boiling_htc_model=_e("boiling_htc_model", "thom"),
         two_phase=_b("two_phase", True),
         void_model=_e("void_model", "chexal_lellouche"),
         subcooled_boiling=_b("subcooled_boiling", True),
         subcooled_boiling_model=_e("subcooled_boiling_model", "bowring"),
+        two_phase_friction_model=_e("two_phase_friction_model", "muller_steinhagen_heck"),
         two_phase_mixing_model=_e("two_phase_mixing_model", "beus"),
         beus_theta_m=_f("beus_theta_m", 5.0),
         void_drift_model=_e("void_drift_model", "none"),
@@ -3902,7 +4853,7 @@ def _parse_schedule_field(
     if is_banana_token(raw):
         issues.append(
             _make_banana_or_invalid_issue(
-                spec, path, raw, f'Consulta "banana" em `{path}`.', line_map
+                spec, path, raw, f'"banana" query in `{path}`.', line_map
             )
         )
         return None, default_interp
@@ -3911,7 +4862,7 @@ def _parse_schedule_field(
         if isinstance(raw, Mapping):
             bad_k = [k for k in raw if k not in ("points", "file", "interpolation")]
             if bad_k:
-                raise ValueError(f"Chaves desconhecidas em `{path}`: {bad_k}. Use 'points', 'file' e 'interpolation'.")
+                raise ValueError(f"Unknown keys in `{path}`: {bad_k}. Use 'points', 'file', and 'interpolation'.")
             if "interpolation" in raw and raw["interpolation"] is not None:
                 interp = str(raw["interpolation"]).strip().lower()
             if "file" in raw and raw["file"] is not None:
@@ -3926,7 +4877,7 @@ def _parse_schedule_field(
                     raw["points"], interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
                 )
             else:
-                raise ValueError(f"Informe 'points' ou 'file' em `{path}`.")
+                raise ValueError(f"Provide 'points' or 'file' in `{path}`.")
         elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
             sched = TimeSchedule.from_pairs(
                 raw, interpolation=interp, value_quantity=value_quantity, beta_eff=beta_eff
@@ -4087,9 +5038,9 @@ def _parse_transient(
 
     if enabled:
         if te_v <= ts_v:
-            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["t_end"], "transient.t_end", te_v, f"t_end ({te_v}) deve ser > t_start ({ts_v}).", line_map))
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["t_end"], "transient.t_end", te_v, f"t_end ({te_v}) must be > t_start ({ts_v}).", line_map))
         if dt_max is not None and dt_max < dmin_v:
-            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["dt_max"], "transient.dt_max", dt_max, f"dt_max ({dt_max}) deve ser >= dt_min ({dmin_v}).", line_map))
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["dt_max"], "transient.dt_max", dt_max, f"dt_max ({dt_max}) must be >= dt_min ({dmin_v}).", line_map))
         if kin_in.enabled:
             for bad_k in ("power", "power_factor", "power_3d_file"):
                 if bad_k in sec and sec[bad_k] is not None:
@@ -4098,8 +5049,8 @@ def _parse_transient(
                             TRANSIENT_FIELDS[bad_k],
                             f"transient.{bad_k}",
                             sec[bad_k],
-                            "Exclusividade mútua: com `kinetics.enabled: true`, não use "
-                            "`power`, `power_factor` nem `power_3d_file` (use `kinetics.rho_ext`).",
+                            "Mutual exclusivity: with `kinetics.enabled: true`, do not use "
+                            "`power`, `power_factor`, or `power_3d_file` (use `kinetics.rho_ext`).",
                             line_map,
                         )
                     )
@@ -4109,17 +5060,17 @@ def _parse_transient(
                     TRANSIENT_FIELDS["power_3d_file"],
                     "transient.power_3d_file",
                     p3d_file,
-                    "Com `decay_heat.enabled: true` e `kinetics.enabled: false`, use `power` ou "
-                    "`power_factor` para escalar o perfil espacial fixo (não `power_3d_file`).",
+                    "With `decay_heat.enabled: true` and `kinetics.enabled: false`, use `power` or "
+                    "`power_factor` to scale the fixed spatial profile (not `power_3d_file`).",
                     line_map,
                 )
             )
         if pow_pairs is not None and pf_pairs is not None:
-            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["power"], "transient.power", sec.get("power"), "Informe apenas `power` OU `power_factor`.", line_map))
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["power"], "transient.power", sec.get("power"), "Specify only `power` OR `power_factor`.", line_map))
         if mf_pairs is not None and mff_pairs is not None:
-            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["mass_flow"], "transient.mass_flow", sec.get("mass_flow"), "Informe apenas `mass_flow` OU `mass_flow_factor`.", line_map))
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["mass_flow"], "transient.mass_flow", sec.get("mass_flow"), "Specify only `mass_flow` OR `mass_flow_factor`.", line_map))
         if tin_pairs is not None and hin_pairs is not None:
-            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["t_inlet"], "transient.t_inlet", sec.get("t_inlet"), "Informe apenas `t_inlet` OU `h_inlet`.", line_map))
+            issues.append(_make_banana_or_invalid_issue(TRANSIENT_FIELDS["t_inlet"], "transient.t_inlet", sec.get("t_inlet"), "Specify only `t_inlet` OR `h_inlet`.", line_map))
         if sp_pairs is not None:
             has_spider = (
                 mode == "core"
@@ -4133,7 +5084,7 @@ def _parse_transient(
                         TRANSIENT_FIELDS["spider_position"],
                         "transient.spider_position",
                         sec.get("spider_position"),
-                        "`spider_position` requer `geometry.type: core` com `geometry.nozzles.upper.spider` configurado.",
+                        "`spider_position` requires `geometry.type: core` with `geometry.nozzles.upper.spider` configured.",
                         line_map,
                     )
                 )
@@ -4185,13 +5136,13 @@ def _parse_and_validate_input(
     base_dir: Path | None,
     source_path: Path | None,
 ) -> SimulationInput:
-    # Raiz vazia ou 'banana' no topo do arquivo
+    # Empty root or 'banana' at the top of the file
     if data is None or is_banana_token(data):
         banana = is_banana_token(data)
         reason = (
-            'Consulta "banana" na raiz do arquivo — listando todas as seções aceitas e o mínimo para rodar.'
+            '"banana" query at file root — listing all accepted sections and the minimum required to run.'
             if banana
-            else "Arquivo de entrada está vazio — faltam as seções mínimas `geometry` e `operating`."
+            else "Input file is empty — missing minimum required sections `geometry` and `operating`."
         )
         issue = InputIssue(
             path="",
@@ -4214,7 +5165,7 @@ def _parse_and_validate_input(
         issue = InputIssue(
             path="",
             received=data,
-            reason=f"A raiz do arquivo deve ser um mapeamento YAML (seções), mas foi recebido `{type(data).__name__}`.",
+            reason=f"File root must be a YAML mapping (sections), but got `{type(data).__name__}`.",
             summary=ROOT_SPEC.summary,
             expected_lines=format_field_expectation(ROOT_SPEC),
             line=line_map.get(""),
@@ -4229,7 +5180,7 @@ def _parse_and_validate_input(
     issues: list[InputIssue] = []
     issues.extend(unknown_keys_issues(data, TOP_LEVEL_SCHEMA, "", line_map))
 
-    # 0. Herança opcional de arquivo YAML de preset no nível raiz (`preset: ...`)
+    # 0. Optional inheritance from a root-level preset YAML file (`preset: ...`)
     if "preset" in data and data["preset"] is not None:
         raw_top_preset = data["preset"]
         p_spec = TOP_LEVEL_SCHEMA["preset"]
@@ -4242,7 +5193,7 @@ def _parse_and_validate_input(
                     p_spec,
                     "preset",
                     raw_top_preset,
-                    f"`preset` deve ser o nome de um preset oficial ou caminho `.yaml`, recebido `{type(raw_top_preset).__name__}`.",
+                    f"`preset` must be the name of an official preset or a `.yaml` path, got `{type(raw_top_preset).__name__}`.",
                     line_map,
                 )
             )
@@ -4256,7 +5207,7 @@ def _parse_and_validate_input(
                     p_spec,
                     "preset",
                     raw_top_preset,
-                    f"Arquivo base/exemplo {raw_top_preset!r} não encontrado em `examples/` nem como caminho `.yaml`.",
+                    f"Base/example file {raw_top_preset!r} not found in `examples/` or as a `.yaml` path.",
                     line_map,
                     suggestion=suggest_closest(raw_top_preset.strip().lower(), valid_top),
                 )
@@ -4269,7 +5220,28 @@ def _parse_and_validate_input(
             raise InputValidationError(issues, source_name=source_name) from exc
         data = deep_merge_input_dicts(preset_doc, data)
 
-    # 1. Metadados do caso
+    # 0b. Optional modular preset expansion (`assembly_preset`, `full_core_preset`, `coupling_preset`, `assembly_presets`)
+    if any(k in data and data[k] is not None for k in ("assembly_preset", "full_core_preset", "coupling_preset", "assembly_presets")):
+        try:
+            from pysubchannel.config.resolver import resolve_input_mapping
+
+            resolved_m = resolve_input_mapping(data, workdir=base_dir, base_dir=base_dir)
+            data = resolved_m.merged_dict
+        except Exception as exc:  # noqa: BLE001
+            issues.append(
+                InputIssue(
+                    path="",
+                    received=None,
+                    reason=str(exc),
+                    summary="Preset resolution and compatibility validation.",
+                    expected_lines=(
+                        "  • Ensure referenced preset IDs/paths exist and all multi-assembly dimensions match.",
+                    ),
+                )
+            )
+            raise InputValidationError(issues, source_name=source_name) from exc
+
+    # 1. Case metadata
     default_name = source_path.stem if source_path is not None else "pysubchannel_case"
     case_sec = _extract_section(data, "case", TOP_LEVEL_SCHEMA["case"], "case", line_map, issues)
     if case_sec:
@@ -4286,7 +5258,7 @@ def _parse_and_validate_input(
     else:
         case_meta = CaseMetadata(name=default_name)
 
-    # 2. Geometria (determina o modo: bundle / core / psbt)
+    # 2. Geometry (determines mode: bundle / core / psbt)
     mode: Literal["bundle", "core", "psbt"] | None = None
     bundle_in: BundleGeometryInput | None = None
     core_in: CoreGeometryInput | None = None
@@ -4300,7 +5272,7 @@ def _parse_and_validate_input(
             _make_missing_issue(
                 TOP_LEVEL_SCHEMA["geometry"],
                 "geometry",
-                reason="A seção obrigatória `geometry` não foi informada.",
+                reason="Required section `geometry` was not provided.",
             )
         )
     elif is_banana_token(raw_geom) or not isinstance(raw_geom, Mapping):
@@ -4309,7 +5281,7 @@ def _parse_and_validate_input(
                 TOP_LEVEL_SCHEMA["geometry"],
                 "geometry",
                 raw_geom,
-                "A seção `geometry` deve ser um mapeamento YAML começando com `type: bundle | core | psbt`.",
+                "Section `geometry` must be a YAML mapping starting with `type: bundle | core | psbt`.",
                 line_map,
             )
         )
@@ -4347,16 +5319,18 @@ def _parse_and_validate_input(
 
     eff_mode: Literal["bundle", "core", "psbt"] = mode if mode is not None else "bundle"
 
-    # 3. Demais seções (sempre validadas para reportar todos os erros de uma só vez)
+    # 3. Remaining sections (always validated to report all errors at once)
     operating_in = _parse_operating(data, eff_mode, bundle_in, core_in, psbt_in, line_map, issues)
-    grids_in = _parse_spacer_grids(data, active_height, line_map, issues)
+    grids_in = _parse_spacer_grids(data, active_height, line_map, issues, base_dir=base_dir)
     fluid_in = _parse_fluid(data, line_map, issues)
     fuel_in = _parse_fuel(data, eff_mode, psbt_in, rod_diameter, line_map, issues)
     solver_cfg = _parse_solver(data, eff_mode, line_map, issues)
     limits_in = _parse_limits(data, line_map, issues)
     outputs_in = _parse_outputs(data, line_map, issues)
     transient_in = _parse_transient(data, eff_mode, core_in, line_map, issues, base_dir=base_dir)
+    neutronics_in = _parse_neutronics(data, eff_mode, bundle_in, core_in, line_map, issues)
     coupling_in = _parse_coupling(data, line_map, issues)
+    dakota_in = _parse_dakota(data, line_map, issues)
 
     ic_in: InitialConditionInput | None = None
     ic_sec = _extract_section(
@@ -4409,7 +5383,7 @@ def _parse_and_validate_input(
                 _make_missing_issue(
                     INITIAL_CONDITION_FIELDS["source"],
                     "initial_condition.source",
-                    reason="`initial_condition.enabled: true` exige informar `source` (pasta `*_RES` ou `checkpoint.npz`).",
+                    reason="`initial_condition.enabled: true` requires specifying `source` (`*_RES` folder or `checkpoint.npz`).",
                 )
             )
         ic_in = InitialConditionInput(
@@ -4442,14 +5416,17 @@ def _parse_and_validate_input(
         limits=limits_in,
         outputs=outputs_in,
         transient=transient_in,
+        neutronics=neutronics_in,
         coupling=coupling_in,
         initial_condition=ic_in,
+        dakota=dakota_in,
+        metadata=dict(data["metadata"]) if isinstance(data.get("metadata"), Mapping) else None,
         source_path=source_path,
         base_dir=base_dir,
     )
 
 
-# ==================== SERIALIZAÇÃO CANÔNICA (ROUND-TRIP) ====================
+# ==================== CANONICAL SERIALIZATION (ROUND-TRIP) ====================
 
 
 def _coord_key(c: tuple[int, ...]) -> str:
@@ -4480,6 +5457,32 @@ def _bundle_to_dict(b: BundleGeometryInput, *, include_type: bool) -> dict[str, 
         out["guide_tube_positions"] = [list(p) for p in b.guide_tube_positions]
     if b.guide_tube_diameter is not None:
         out["guide_tube_diameter"] = b.guide_tube_diameter
+    if b.control_rod_positions:
+        out["control_rod_positions"] = [list(p) for p in b.control_rod_positions]
+    if b.assembly_width is not None:
+        out["assembly_width"] = b.assembly_width
+    if (
+        b.lower_nozzle_k > 0.0
+        or b.lower_nozzle_blockage > 0.0
+        or b.lower_nozzle_length > 0.0
+        or b.upper_nozzle_k > 0.0
+        or b.upper_nozzle_blockage > 0.0
+        or b.upper_nozzle_length > 0.0
+    ):
+        out["nozzles"] = {
+            "lower": {
+                "k_base": b.lower_nozzle_k,
+                "blockage_ratio": b.lower_nozzle_blockage,
+                "length": b.lower_nozzle_length,
+                "geometry_type": b.lower_nozzle_geometry_type,
+            },
+            "upper": {
+                "k_base": b.upper_nozzle_k,
+                "blockage_ratio": b.upper_nozzle_blockage,
+                "length": b.upper_nozzle_length,
+                "geometry_type": b.upper_nozzle_geometry_type,
+            },
+        }
     return out
 
 
@@ -4491,7 +5494,10 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
     }
     if sim.case.is_example:
         case_d["is_example"] = True
-    doc: dict[str, Any] = {"case": case_d}
+    doc: dict[str, Any] = {}
+    if sim.metadata:
+        doc["metadata"] = dict(sim.metadata)
+    doc["case"] = case_d
     if sim.initial_condition is not None:
         ic = sim.initial_condition
         ic_d: dict[str, Any] = {
@@ -4627,14 +5633,22 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
                     sg_t = at.spacer_grids
                     sg_td: dict[str, Any] = {
                         "preset": sg_t.preset,
-                        "loss_model": sg_t.loss_model,
-                        "vane_pattern": sg_t.vane_pattern,
+                        "n_grids": sg_t.n_grids,
+                        "spacing_mode": sg_t.spacing_mode,
+                        "definition_mode": sg_t.definition_mode,
                         "decay_superposition": sg_t.decay_superposition,
                     }
-                    if sg_t.preset == "legacy_mid":
-                        sg_td["k_grid_mid"] = sg_t.k_grid_mid
-                    if sg_t.preset == "uniform_mv":
-                        sg_td["n_grids"] = sg_t.n_grids
+                    if sg_t.loss_model_explicit or not sg_t.items:
+                        sg_td["loss_model"] = sg_t.loss_model
+                    if sg_t.vane_pattern_explicit or not sg_t.items:
+                        sg_td["vane_pattern"] = sg_t.vane_pattern
+                    if sg_t.bottom_end_distance is not None:
+                        sg_td["bottom_end_distance"] = sg_t.bottom_end_distance
+                    if sg_t.top_end_distance is not None:
+                        sg_td["top_end_distance"] = sg_t.top_end_distance
+                    if sg_t.grid_type is not None:
+                        sg_td["grid_type"] = sg_t.grid_type
+                    if sg_t.k_loss is not None:
                         sg_td["k_loss"] = sg_t.k_loss
                     if sg_t.items:
                         sg_td["items"] = [
@@ -4709,6 +5723,20 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
             g["assembly_types"] = types_d
         if c.assembly_type_map:
             g["assembly_type_overrides"] = {_coord_key(k): v for k, v in c.assembly_type_map}
+        if c.thermal_bc.mode != "adiabatic":
+            g["thermal_bc"] = {
+                "mode": c.thermal_bc.mode,
+                "loss_model": c.thermal_bc.loss_model,
+                "u_ext_w_m2k": c.thermal_bc.u_ext_w_m2k,
+                "t_amb_k": c.thermal_bc.t_amb_k,
+                "q_flux_w_m2": c.thermal_bc.q_flux_w_m2,
+                "total_loss_w": c.thermal_bc.total_loss_w,
+                **({"loss_fraction": c.thermal_bc.loss_fraction} if c.thermal_bc.loss_fraction is not None else {}),
+            }
+        if c.total_axial_length is not None:
+            g["total_axial_length"] = c.total_axial_length
+        if c.axial_coupling_method != "conforming":
+            g["axial_coupling_method"] = c.axial_coupling_method
         doc["geometry"] = g
     elif sim.mode == "psbt" and sim.psbt is not None:
         p = sim.psbt
@@ -4743,6 +5771,11 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         elif op.total_power is not None:
             op_d["total_power"] = op.total_power
         op_d["axial_profile"] = op.axial_profile
+        if abs(op.axial_sine_shift) > 0.0 or op.axial_profile == "sine":
+            op_d["axial_sine_shift"] = op.axial_sine_shift
+        if op.axial_poly_coeffs:
+            op_d["axial_poly_coeffs"] = list(op.axial_poly_coeffs)
+            op_d["axial_poly_coord"] = op.axial_poly_coord
         op_d["radial_profile"] = op.radial_profile
         op_d["hot_rod_factor"] = op.hot_rod_factor
         op_d["radial_peaking_factor"] = op.radial_peaking_factor
@@ -4755,6 +5788,11 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         op_d["is_full_core_power"] = op.is_full_core_power
         op_d["is_full_core_flow"] = op.is_full_core_flow
         op_d["axial_profile"] = op.axial_profile
+        if abs(op.axial_sine_shift) > 0.0 or op.axial_profile == "sine":
+            op_d["axial_sine_shift"] = op.axial_sine_shift
+        if op.axial_poly_coeffs:
+            op_d["axial_poly_coeffs"] = list(op.axial_poly_coeffs)
+            op_d["axial_poly_coord"] = op.axial_poly_coord
         op_d["radial_profile"] = op.radial_profile
         op_d["radial_peaking_factor"] = op.radial_peaking_factor
         op_d["intra_assembly_profile"] = op.intra_assembly_profile
@@ -4771,6 +5809,8 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
             op_d["assembly_t_inlet"] = {_coord_key(k): v for k, v in op.assembly_t_inlet}
         if op.assembly_flow_factors:
             op_d["assembly_flow_factors"] = {_coord_key(k): v for k, v in op.assembly_flow_factors}
+        if op.inlet_flow:
+            op_d["inlet_flow"] = dict(op.inlet_flow)
     else:
         op_d["mass_flux"] = op.mass_flux
         op_d["total_power"] = op.total_power
@@ -4780,17 +5820,55 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
     sg = sim.spacer_grids
     sg_d: dict[str, Any] = {
         "preset": sg.preset,
-        "loss_model": sg.loss_model,
-        "vane_pattern": sg.vane_pattern,
+        "n_grids": sg.n_grids,
+        "spacing_mode": sg.spacing_mode,
+        "definition_mode": sg.definition_mode,
         "decay_superposition": sg.decay_superposition,
     }
-    if sg.preset == "legacy_mid":
-        sg_d["k_grid_mid"] = sg.k_grid_mid
-    if sg.preset == "uniform_mv":
-        sg_d["n_grids"] = sg.n_grids
+    if sg.loss_model_explicit or (not sg.items and sg.preset == "none" and sg.n_grids > 0):
+        sg_d["loss_model"] = sg.loss_model
+    if sg.vane_pattern_explicit or (not sg.items and sg.preset == "none" and sg.n_grids > 0):
+        sg_d["vane_pattern"] = sg.vane_pattern
+    if sg.bottom_end_distance is not None:
+        sg_d["bottom_end_distance"] = sg.bottom_end_distance
+    if sg.top_end_distance is not None:
+        sg_d["top_end_distance"] = sg.top_end_distance
+    if sg.grid_type is not None:
+        sg_d["grid_type"] = sg.grid_type
+    if sg.k_loss is not None:
         sg_d["k_loss"] = sg.k_loss
     if sg.grids_db is not None:
         sg_d["grids_db"] = sg.grids_db
+    for _ovr_k in (
+        "template",
+        "strap_thickness",
+        "strap_height",
+        "strap_shape",
+        "spring_shape",
+        "dimple_shape",
+        "blockage_ratio",
+        "eps_strap",
+        "eps_spring",
+        "eps_dimple",
+        "eps_weld_up",
+        "eps_weld_down",
+        "eps_vane",
+        "vane_angle_deg",
+        "vane_blade_area",
+        "vanes_per_subchannel",
+        "vane_drag_type",
+        "chun_oh_form_mode",
+        "mixing_decay_model",
+        "delta_beta_mv",
+        "decay_length_mix_dh",
+        "decay_length_vane_dh",
+        "vane_decay_near_weight",
+        "decay_length_vane_near_dh",
+        "tdc",
+    ):
+        _ovr_v = getattr(sg, _ovr_k)
+        if _ovr_v is not None:
+            sg_d[_ovr_k] = _ovr_v
     if sg.items:
         sg_d["items"] = [
             {
@@ -4844,6 +5922,7 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
     # Fluid
     fl = sim.fluid
     fl_d: dict[str, Any] = {
+        "coolant": fl.coolant,
         "source": fl.source,
         "constant_properties": fl.constant_properties,
         "n_p": fl.n_p,
@@ -4896,6 +5975,8 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         fu_d["r_inner_insulator"] = fu.r_inner_insulator
     if fu.wall_thickness_z is not None:
         fu_d["wall_thickness_z"] = list(fu.wall_thickness_z)
+    if fu.burnup_j_kg > 0.0:
+        fu_d["burnup"] = fu.burnup_j_kg
     doc["fuel"] = fu_d
 
     # Solver
@@ -4911,10 +5992,14 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         "k_lateral": s.k_lateral,
         "f_turb_momentum": s.f_turb_momentum,
         "gravity": s.gravity,
+        "friction_model": s.friction_model,
+        "heat_transfer_model": s.heat_transfer_model,
+        "boiling_htc_model": s.boiling_htc_model,
         "two_phase": s.two_phase,
         "void_model": s.void_model,
         "subcooled_boiling": s.subcooled_boiling,
         "subcooled_boiling_model": s.subcooled_boiling_model,
+        "two_phase_friction_model": s.two_phase_friction_model,
         "two_phase_mixing_model": s.two_phase_mixing_model,
         "beus_theta_m": s.beus_theta_m,
         "void_drift_model": s.void_drift_model,
@@ -5034,8 +6119,34 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
             tr_d["decay_heat"] = dhd
         doc["transient"] = tr_d
 
+    if sim.neutronics is not None:
+        doc["neutronics"] = _neutronics_to_dict(sim.neutronics)
+
     if sim.coupling is not None:
         cp = sim.coupling
+        omc_doc: dict[str, Any] = {
+            "driver": cp.openmc_driver,
+            "run_immediately": cp.openmc_run_immediately,
+            "run_mode": cp.openmc_run_mode,
+            "docker_image": cp.openmc_docker_image,
+            "doppler_formula": cp.openmc_doppler_formula,
+            "convergence_mode": cp.openmc_convergence_mode,
+            "tol_rms_t_cool_k": cp.openmc_tol_rms_t_cool_k,
+            "plateau_enabled": cp.openmc_plateau_enabled,
+            "plateau_window": cp.openmc_plateau_window,
+            "bypass_fraction": cp.openmc_bypass_fraction,
+            "keep_statepoints": cp.openmc_keep_statepoints,
+            "max_iterations": cp.openmc_max_iterations,
+            "tol_power": cp.openmc_tol_power,
+            "tol_t_fuel_k": cp.openmc_tol_t_fuel_k,
+            "tol_rho_kg_m3": cp.openmc_tol_rho_kg_m3,
+            "tol_keff_pcm": cp.openmc_tol_keff_pcm,
+            "use_mc_sigma": cp.openmc_use_mc_sigma,
+            "mc_noise_rel": cp.openmc_mc_noise_rel,
+            "working_dir": cp.openmc_working_dir,
+        }
+        if cp.openmc_backend is not None:
+            omc_doc["backend"] = cp.openmc_backend
         doc["coupling"] = {
             "mode": cp.mode,
             "relaxation": {
@@ -5055,17 +6166,7 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
                 "safety_factor": cp.gci_safety_factor,
                 "mc_coverage_k": cp.gci_mc_coverage_k,
             },
-            "openmc": {
-                "driver": cp.openmc_driver,
-                "max_iterations": cp.openmc_max_iterations,
-                "tol_power": cp.openmc_tol_power,
-                "tol_t_fuel_k": cp.openmc_tol_t_fuel_k,
-                "tol_rho_kg_m3": cp.openmc_tol_rho_kg_m3,
-                "tol_keff_pcm": cp.openmc_tol_keff_pcm,
-                "use_mc_sigma": cp.openmc_use_mc_sigma,
-                "mc_noise_rel": cp.openmc_mc_noise_rel,
-                "working_dir": cp.openmc_working_dir,
-            },
+            "openmc": omc_doc,
             "serpent": {
                 "ifc_file": cp.serpent_ifc_file,
                 "power_file": cp.serpent_power_file,
@@ -5089,7 +6190,1056 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
             },
         }
 
+    if sim.dakota is not None:
+        doc["dakota"] = copy.deepcopy(sim.dakota)
+
     return doc
+
+
+def _parse_custom_composition(
+    raw: Any,
+    path_prefix: str,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> NeutronicsCustomCompositionInput | None:
+    if raw is None:
+        return None
+    if is_banana_token(raw) or not isinstance(raw, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_FUEL_MAT_FIELDS["custom_composition"],
+                path_prefix,
+                raw,
+                f"Section `{path_prefix}` must be a YAML mapping.",
+                line_map,
+            )
+        )
+        return None
+    issues.extend(unknown_keys_issues(raw, NEUTRONICS_CUSTOM_MATERIAL_FIELDS, path_prefix, line_map))
+    dens = _validate_float(
+        raw,
+        "density",
+        NEUTRONICS_CUSTOM_MATERIAL_FIELDS["density"],
+        f"{path_prefix}.density",
+        line_map,
+        issues,
+        default=None,
+    )
+
+    def _parse_pairs(key: str) -> tuple[tuple[str, float, str], ...]:
+        val = raw.get(key)
+        if val is None:
+            return ()
+        if not isinstance(val, Sequence) or isinstance(val, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_CUSTOM_MATERIAL_FIELDS[key],
+                    f"{path_prefix}.{key}",
+                    val,
+                    f"`{path_prefix}.{key}` must be a list of [name, fraction, 'wo'|'ao'] entries.",
+                    line_map,
+                )
+            )
+            return ()
+        out: list[tuple[str, float, str]] = []
+        for idx, item in enumerate(val):
+            if (
+                not isinstance(item, Sequence)
+                or isinstance(item, (str, bytes))
+                or len(item) < 2
+                or len(item) > 3
+            ):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        NEUTRONICS_CUSTOM_MATERIAL_FIELDS[key],
+                        f"{path_prefix}.{key}[{idx}]",
+                        item,
+                        "Each entry must be `[symbol_or_nuclide, fraction, 'wo'|'ao']`.",
+                        line_map,
+                    )
+                )
+                continue
+            sym = str(item[0]).strip()
+            try:
+                frac = float(item[1])
+            except (TypeError, ValueError):
+                frac = -1.0
+            unit = str(item[2]).strip().lower() if len(item) == 3 else "wo"
+            if not sym or frac <= 0.0 or unit not in ("wo", "ao"):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        NEUTRONICS_CUSTOM_MATERIAL_FIELDS[key],
+                        f"{path_prefix}.{key}[{idx}]",
+                        item,
+                        "Expected non-empty symbol, fraction > 0, and unit 'wo' or 'ao'.",
+                        line_map,
+                    )
+                )
+                continue
+            out.append((sym, frac, unit))
+        return tuple(out)
+
+    elems = _parse_pairs("elements")
+    nucs = _parse_pairs("nuclides")
+    sab_raw = raw.get("s_alpha_beta")
+    sab: tuple[str, ...] = ()
+    if sab_raw is not None:
+        if isinstance(sab_raw, str):
+            sab = (sab_raw.strip(),) if sab_raw.strip() else ()
+        elif isinstance(sab_raw, Sequence) and not isinstance(sab_raw, bytes):
+            sab = tuple(str(x).strip() for x in sab_raw if str(x).strip())
+        else:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_CUSTOM_MATERIAL_FIELDS["s_alpha_beta"],
+                    f"{path_prefix}.s_alpha_beta",
+                    sab_raw,
+                    "Provide a string or list of S(α,β) table names.",
+                    line_map,
+                )
+            )
+    return NeutronicsCustomCompositionInput(
+        density=dens,
+        elements=elems,
+        nuclides=nucs,
+        s_alpha_beta=sab,
+    )
+
+
+def _parse_neutronics(
+    root: Mapping[str, Any],
+    mode: str,
+    bundle: BundleGeometryInput | None,
+    core: CoreGeometryInput | None,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> NeutronicsInput | None:
+    if "neutronics" not in root or root["neutronics"] is None:
+        return None
+    raw = root["neutronics"]
+    if is_banana_token(raw):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA["neutronics"],
+                "neutronics",
+                raw,
+                "'banana' query for section `neutronics`.",
+                line_map,
+            )
+        )
+        return None
+    if not isinstance(raw, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA["neutronics"],
+                "neutronics",
+                raw,
+                "Section `neutronics` must be a YAML mapping.",
+                line_map,
+            )
+        )
+        return None
+
+    issues.extend(unknown_keys_issues(raw, NEUTRONICS_FIELDS, "neutronics", line_map))
+
+    def _sub(sec_key: str, fields_map: Mapping[str, FieldSpec]) -> Mapping[str, Any]:
+        val = raw.get(sec_key)
+        if val is None:
+            return {}
+        if is_banana_token(val) or not isinstance(val, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FIELDS[sec_key],
+                    f"neutronics.{sec_key}",
+                    val,
+                    f"'banana' query or invalid type in `neutronics.{sec_key}`.",
+                    line_map,
+                )
+            )
+            return {}
+        issues.extend(unknown_keys_issues(val, fields_map, f"neutronics.{sec_key}", line_map))
+        return val
+
+    xs_path = _validate_string(
+        raw, "cross_sections", NEUTRONICS_FIELDS["cross_sections"], "neutronics.cross_sections", line_map, issues, default=None
+    )
+    batches = _validate_int(
+        raw, "batches", NEUTRONICS_FIELDS["batches"], "neutronics.batches", line_map, issues, default=100
+    ) or 100
+    inactive = _validate_int(
+        raw, "inactive", NEUTRONICS_FIELDS["inactive"], "neutronics.inactive", line_map, issues, default=20
+    ) or 20
+    particles = _validate_int(
+        raw, "particles", NEUTRONICS_FIELDS["particles"], "neutronics.particles", line_map, issues, default=10000
+    ) or 10000
+    if inactive >= batches:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_FIELDS["inactive"],
+                "neutronics.inactive",
+                inactive,
+                f"inactive ({inactive}) must be strictly less than batches ({batches}).",
+                line_map,
+            )
+        )
+    seed = _validate_int(
+        raw, "seed", NEUTRONICS_FIELDS["seed"], "neutronics.seed", line_map, issues, default=None
+    )
+    threads = _validate_int(
+        raw, "threads", NEUTRONICS_FIELDS["threads"], "neutronics.threads", line_map, issues, default=None
+    )
+    default_sym = core.symmetry if (mode == "core" and core is not None) else "full"
+    explicit_sym = "symmetry" in raw and raw["symmetry"] is not None
+    symmetry = _validate_enum(
+        raw, "symmetry", NEUTRONICS_FIELDS["symmetry"], "neutronics.symmetry", line_map, issues, default=default_sym
+    ) or default_sym
+    if mode == "core" and core is not None and explicit_sym and symmetry != core.symmetry:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_FIELDS["symmetry"],
+                "neutronics.symmetry",
+                symmetry,
+                f"In core mode, `neutronics.symmetry` ('{symmetry}') must match `geometry.symmetry` ('{core.symmetry}').",
+                line_map,
+            )
+        )
+    if symmetry == "quarter" and mode == "bundle" and bundle is not None and bundle.n_rods % 2 == 0:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_FIELDS["symmetry"],
+                "neutronics.symmetry",
+                symmetry,
+                f"Quarter symmetry requires odd `geometry.n_rods`, got {bundle.n_rods}.",
+                line_map,
+            )
+        )
+    axial_mesh = _validate_enum(
+        raw, "axial_mesh", NEUTRONICS_FIELDS["axial_mesh"], "neutronics.axial_mesh", line_map, issues, default="match_th"
+    ) or "match_th"
+    n_axial = _validate_int(
+        raw, "n_axial", NEUTRONICS_FIELDS["n_axial"], "neutronics.n_axial", line_map, issues, default=None
+    )
+    temp_method = _validate_enum(
+        raw, "temperature_method", NEUTRONICS_FIELDS["temperature_method"], "neutronics.temperature_method", line_map, issues, default="interpolation"
+    ) or "interpolation"
+    temp_range: tuple[float, float] = (300.0, 2500.0)
+    if "temperature_range" in raw and raw["temperature_range"] is not None:
+        tr_raw = raw["temperature_range"]
+        if (
+            is_banana_token(tr_raw)
+            or not isinstance(tr_raw, Sequence)
+            or isinstance(tr_raw, (str, bytes))
+            or len(tr_raw) != 2
+        ):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FIELDS["temperature_range"],
+                    "neutronics.temperature_range",
+                    tr_raw,
+                    "Expected `[t_min_k, t_max_k]`.",
+                    line_map,
+                )
+            )
+        else:
+            t0, e0 = parse_quantity(tr_raw[0], "temperature")
+            t1, e1 = parse_quantity(tr_raw[1], "temperature")
+            if t0 is None or t1 is None or t0 >= t1:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        NEUTRONICS_FIELDS["temperature_range"],
+                        "neutronics.temperature_range",
+                        tr_raw,
+                        e0 or e1 or "t_min_k must be strictly less than t_max_k.",
+                        line_map,
+                    )
+                )
+            else:
+                temp_range = (float(t0), float(t1))
+    temp_tol = _validate_float(
+        raw, "temperature_tolerance", NEUTRONICS_FIELDS["temperature_tolerance"], "neutronics.temperature_tolerance", line_map, issues, default=1000.0
+    ) or 1000.0
+    ent_en = _validate_bool(
+        raw, "entropy_mesh_enabled", NEUTRONICS_FIELDS["entropy_mesh_enabled"], "neutronics.entropy_mesh_enabled", line_map, issues, default=True
+    )
+    ent_dim: tuple[int, int, int] | None = None
+    if "entropy_mesh_dimension" in raw and raw["entropy_mesh_dimension"] is not None:
+        ed_raw = raw["entropy_mesh_dimension"]
+        if (
+            not isinstance(ed_raw, Sequence)
+            or isinstance(ed_raw, (str, bytes))
+            or len(ed_raw) != 3
+            or any(isinstance(v, bool) or not isinstance(v, int) or v < 1 for v in ed_raw)
+        ):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FIELDS["entropy_mesh_dimension"],
+                    "neutronics.entropy_mesh_dimension",
+                    ed_raw,
+                    "Expected `[nx, ny, nz]` integers >= 1.",
+                    line_map,
+                )
+            )
+        else:
+            ent_dim = (int(ed_raw[0]), int(ed_raw[1]), int(ed_raw[2]))
+
+    # Boundary conditions (core mode defaults to vacuum outer faces + reflective quarter symmetry axes)
+    bc_m = _sub("boundary_conditions", NEUTRONICS_BC_FIELDS)
+    radial_bc = _validate_enum(
+        bc_m, "radial", NEUTRONICS_BC_FIELDS["radial"], "neutronics.boundary_conditions.radial", line_map, issues, default=None
+    )
+    if mode == "core":
+        def_xmin = radial_bc or ("reflective" if symmetry == "quarter" else "vacuum")
+        def_ymin = radial_bc or ("reflective" if symmetry == "quarter" else "vacuum")
+        def_xmax = radial_bc or "vacuum"
+        def_ymax = radial_bc or "vacuum"
+    else:
+        r_def = radial_bc or "reflective"
+        def_xmin = def_xmax = def_ymin = def_ymax = r_def
+    bc_in = NeutronicsBoundaryConditionsInput(
+        x_min=_validate_enum(bc_m, "x_min", NEUTRONICS_BC_FIELDS["x_min"], "neutronics.boundary_conditions.x_min", line_map, issues, default=def_xmin) or def_xmin,
+        x_max=_validate_enum(bc_m, "x_max", NEUTRONICS_BC_FIELDS["x_max"], "neutronics.boundary_conditions.x_max", line_map, issues, default=def_xmax) or def_xmax,
+        y_min=_validate_enum(bc_m, "y_min", NEUTRONICS_BC_FIELDS["y_min"], "neutronics.boundary_conditions.y_min", line_map, issues, default=def_ymin) or def_ymin,
+        y_max=_validate_enum(bc_m, "y_max", NEUTRONICS_BC_FIELDS["y_max"], "neutronics.boundary_conditions.y_max", line_map, issues, default=def_ymax) or def_ymax,
+        z_min=_validate_enum(bc_m, "z_min", NEUTRONICS_BC_FIELDS["z_min"], "neutronics.boundary_conditions.z_min", line_map, issues, default="vacuum") or "vacuum",
+        z_max=_validate_enum(bc_m, "z_max", NEUTRONICS_BC_FIELDS["z_max"], "neutronics.boundary_conditions.z_max", line_map, issues, default="vacuum") or "vacuum",
+    )
+
+    # Materials
+    mat_m = _sub("materials", NEUTRONICS_MATERIALS_FIELDS)
+    fuel_m_raw = mat_m.get("fuel")
+    fuel_m: Mapping[str, Any] = fuel_m_raw if isinstance(fuel_m_raw, Mapping) else {}
+    if fuel_m_raw is not None and not isinstance(fuel_m_raw, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_MATERIALS_FIELDS["fuel"], "neutronics.materials.fuel", fuel_m_raw, "Must be a YAML mapping.", line_map
+            )
+        )
+    elif fuel_m:
+        issues.extend(unknown_keys_issues(fuel_m, NEUTRONICS_FUEL_MAT_FIELDS, "neutronics.materials.fuel", line_map))
+
+    enr_wt = _validate_float(
+        fuel_m, "enrichment_wt", NEUTRONICS_FUEL_MAT_FIELDS["enrichment_wt"], "neutronics.materials.fuel.enrichment_wt", line_map, issues, default=3.1
+    ) or 3.1
+    pin_enr_map: tuple[tuple[float, ...], ...] | None = None
+    if "pin_enrichment_map" in fuel_m and fuel_m["pin_enrichment_map"] is not None:
+        pm_raw = fuel_m["pin_enrichment_map"]
+        if not isinstance(pm_raw, Sequence) or isinstance(pm_raw, (str, bytes)) or not pm_raw:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FUEL_MAT_FIELDS["pin_enrichment_map"],
+                    "neutronics.materials.fuel.pin_enrichment_map",
+                    pm_raw,
+                    "Expected a square N×N matrix of U-235 wt% values.",
+                    line_map,
+                )
+            )
+        else:
+            rows_f: list[tuple[float, ...]] = []
+            expected_n = bundle.n_rods if (mode == "bundle" and bundle is not None) else len(pm_raw)
+            ok_shape = len(pm_raw) == expected_n
+            for r_idx, row in enumerate(pm_raw):
+                if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or len(row) != expected_n:
+                    ok_shape = False
+                    break
+                rvals: list[float] = []
+                for c_idx, cell in enumerate(row):
+                    if cell is None:
+                        rvals.append(0.0)
+                    elif isinstance(cell, bool):
+                        ok_shape = False
+                        break
+                    else:
+                        fv = float(cell)
+                        if not (0.0 <= fv < 100.0):
+                            issues.append(
+                                _make_banana_or_invalid_issue(
+                                    NEUTRONICS_FUEL_MAT_FIELDS["pin_enrichment_map"],
+                                    f"neutronics.materials.fuel.pin_enrichment_map[{r_idx}][{c_idx}]",
+                                    cell,
+                                    "Enrichment must be in [0, 100) wt%.",
+                                    line_map,
+                                )
+                            )
+                        rvals.append(fv)
+                rows_f.append(tuple(rvals))
+            if not ok_shape:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        NEUTRONICS_FUEL_MAT_FIELDS["pin_enrichment_map"],
+                        "neutronics.materials.fuel.pin_enrichment_map",
+                        pm_raw,
+                        f"pin_enrichment_map must be {expected_n}×{expected_n} matching geometry.n_rods.",
+                        line_map,
+                    )
+                )
+            else:
+                pin_enr_map = tuple(rows_f)
+
+    pin_types_tuple: tuple[tuple[str, dict[str, Any]], ...] = ()
+    if isinstance(fuel_m.get("pin_types"), Mapping):
+        pin_types_tuple = tuple(
+            (str(k), dict(v) if isinstance(v, Mapping) else {})
+            for k, v in fuel_m["pin_types"].items()
+        )
+    pin_map_tuple: tuple[tuple[str, ...], ...] | None = None
+    if "pin_map" in fuel_m and fuel_m["pin_map"] is not None:
+        pm_s = fuel_m["pin_map"]
+        expected_n = bundle.n_rods if (mode == "bundle" and bundle is not None) else (len(pm_s) if isinstance(pm_s, Sequence) else 0)
+        if (
+            not isinstance(pm_s, Sequence)
+            or isinstance(pm_s, (str, bytes))
+            or len(pm_s) != expected_n
+            or any(not isinstance(r, Sequence) or isinstance(r, (str, bytes)) or len(r) != expected_n for r in pm_s)
+        ):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FUEL_MAT_FIELDS["pin_map"],
+                    "neutronics.materials.fuel.pin_map",
+                    pm_s,
+                    f"pin_map must be a {expected_n}×{expected_n} matrix of pin type names.",
+                    line_map,
+                )
+            )
+        else:
+            pin_map_tuple = tuple(tuple(str(c).strip() for c in r) for r in pm_s)
+
+    # Core-mode fuel enrichment maps
+    assy_enr_map: tuple[tuple[tuple[int, int], float], ...] | None = None
+    assy_enr_matrix: tuple[tuple[float, ...], ...] | None = None
+    if "assembly_enrichment_map" in fuel_m and fuel_m["assembly_enrichment_map"] is not None:
+        aem_raw = fuel_m["assembly_enrichment_map"]
+        if isinstance(aem_raw, Mapping):
+            parsed_m = _validate_coord_float_map(
+                fuel_m,
+                "assembly_enrichment_map",
+                NEUTRONICS_FUEL_MAT_FIELDS["assembly_enrichment_map"],
+                "neutronics.materials.fuel.assembly_enrichment_map",
+                line_map,
+                issues,
+                arity=2,
+                min_val=0.0,
+                max_val=99.99,
+            )
+            assy_enr_map = tuple(((int(c[0]), int(c[1])), float(v)) for c, v in parsed_m)
+        elif isinstance(aem_raw, Sequence) and not isinstance(aem_raw, (str, bytes)) and len(aem_raw) > 0:
+            exp_ny = len(core.core_mask) if (mode == "core" and core is not None and core.core_mask) else len(aem_raw)
+            exp_nx = len(core.core_mask[0]) if (mode == "core" and core is not None and core.core_mask) else (len(aem_raw[0]) if isinstance(aem_raw[0], Sequence) else 0)
+            ok_mat = len(aem_raw) == exp_ny
+            rows_a: list[tuple[float, ...]] = []
+            for r_idx, row in enumerate(aem_raw):
+                if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or len(row) != exp_nx:
+                    ok_mat = False
+                    break
+                rv: list[float] = []
+                for c_idx, cell in enumerate(row):
+                    if cell is None:
+                        rv.append(0.0)
+                    elif isinstance(cell, bool) or not isinstance(cell, (int, float)):
+                        ok_mat = False
+                        break
+                    else:
+                        fv = float(cell)
+                        if not (0.0 <= fv < 100.0):
+                            issues.append(
+                                _make_banana_or_invalid_issue(
+                                    NEUTRONICS_FUEL_MAT_FIELDS["assembly_enrichment_map"],
+                                    f"neutronics.materials.fuel.assembly_enrichment_map[{r_idx}][{c_idx}]",
+                                    cell,
+                                    "Assembly enrichment must be in [0, 100) wt%.",
+                                    line_map,
+                                )
+                            )
+                        rv.append(fv)
+                rows_a.append(tuple(rv))
+            if not ok_mat:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        NEUTRONICS_FUEL_MAT_FIELDS["assembly_enrichment_map"],
+                        "neutronics.materials.fuel.assembly_enrichment_map",
+                        aem_raw,
+                        f"Expected {exp_ny}×{exp_nx} matrix matching `geometry.core_mask` or a dict {{'ay,ax': wt%}}.",
+                        line_map,
+                    )
+                )
+            else:
+                assy_enr_matrix = tuple(rows_a)
+        else:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FUEL_MAT_FIELDS["assembly_enrichment_map"],
+                    "neutronics.materials.fuel.assembly_enrichment_map",
+                    aem_raw,
+                    "Expected a 2D matrix matching `core_mask` or a mapping `{'ay,ax': wt%}`.",
+                    line_map,
+                )
+            )
+
+    valid_core_types = {"default"} | ({t.name for t in core.assembly_types} if (mode == "core" and core is not None) else set())
+    assy_type_enr: list[tuple[str, float]] = []
+    if "assembly_type_enrichments" in fuel_m and fuel_m["assembly_type_enrichments"] is not None:
+        ate_raw = fuel_m["assembly_type_enrichments"]
+        if not isinstance(ate_raw, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FUEL_MAT_FIELDS["assembly_type_enrichments"],
+                    "neutronics.materials.fuel.assembly_type_enrichments",
+                    ate_raw,
+                    "Expected mapping `{type_name: enrichment_wt}`.",
+                    line_map,
+                )
+            )
+        else:
+            for tname, val in ate_raw.items():
+                tk = str(tname).strip()
+                if mode == "core" and core is not None and tk not in valid_core_types:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            NEUTRONICS_FUEL_MAT_FIELDS["assembly_type_enrichments"],
+                            f"neutronics.materials.fuel.assembly_type_enrichments.{tk}",
+                            tk,
+                            f"Unknown assembly type '{tk}'. Valid types: {sorted(valid_core_types)}.",
+                            line_map,
+                        )
+                    )
+                elif isinstance(val, bool) or not isinstance(val, (int, float)) or not (0.0 < float(val) < 100.0):
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            NEUTRONICS_FUEL_MAT_FIELDS["assembly_type_enrichments"],
+                            f"neutronics.materials.fuel.assembly_type_enrichments.{tk}",
+                            val,
+                            "Enrichment must be a float in (0, 100) wt%.",
+                            line_map,
+                        )
+                    )
+                else:
+                    assy_type_enr.append((tk, float(val)))
+
+    assy_pin_enr_maps: list[tuple[str, tuple[tuple[float, ...], ...]]] = []
+    if "assembly_pin_enrichment_maps" in fuel_m and fuel_m["assembly_pin_enrichment_maps"] is not None:
+        apem_raw = fuel_m["assembly_pin_enrichment_maps"]
+        if not isinstance(apem_raw, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_FUEL_MAT_FIELDS["assembly_pin_enrichment_maps"],
+                    "neutronics.materials.fuel.assembly_pin_enrichment_maps",
+                    apem_raw,
+                    "Expected mapping `{type_name: N×N matrix}`.",
+                    line_map,
+                )
+            )
+        else:
+            type_n_rods: dict[str, int] = {}
+            if mode == "core" and core is not None:
+                type_n_rods["default"] = core.assembly.n_rods
+                for ct in core.assembly_types:
+                    type_n_rods[ct.name] = ct.assembly.n_rods
+            for tname, mat_raw in apem_raw.items():
+                tk = str(tname).strip()
+                if mode == "core" and core is not None and tk not in valid_core_types:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            NEUTRONICS_FUEL_MAT_FIELDS["assembly_pin_enrichment_maps"],
+                            f"neutronics.materials.fuel.assembly_pin_enrichment_maps.{tk}",
+                            tk,
+                            f"Unknown assembly type '{tk}'. Valid types: {sorted(valid_core_types)}.",
+                            line_map,
+                        )
+                    )
+                    continue
+                exp_nr = type_n_rods.get(tk, len(mat_raw) if isinstance(mat_raw, Sequence) else 0)
+                if (
+                    not isinstance(mat_raw, Sequence)
+                    or isinstance(mat_raw, (str, bytes))
+                    or len(mat_raw) != exp_nr
+                    or any(not isinstance(r, Sequence) or isinstance(r, (str, bytes)) or len(r) != exp_nr for r in mat_raw)
+                ):
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            NEUTRONICS_FUEL_MAT_FIELDS["assembly_pin_enrichment_maps"],
+                            f"neutronics.materials.fuel.assembly_pin_enrichment_maps.{tk}",
+                            mat_raw,
+                            f"Expected {exp_nr}×{exp_nr} matrix matching type '{tk}' n_rods.",
+                            line_map,
+                        )
+                    )
+                else:
+                    assy_pin_enr_maps.append(
+                        (tk, tuple(tuple(0.0 if c is None else float(c) for c in r) for r in mat_raw))
+                    )
+
+    fuel_mat_in = NeutronicsFuelMaterialInput(
+        enrichment_wt=float(enr_wt),
+        pin_enrichment_map=pin_enr_map,
+        pin_types=pin_types_tuple,
+        pin_map=pin_map_tuple,
+        assembly_enrichment_map=assy_enr_map,
+        assembly_enrichment_matrix=assy_enr_matrix,
+        assembly_type_enrichments=tuple(assy_type_enr),
+        assembly_pin_enrichment_maps=tuple(assy_pin_enr_maps),
+        density=_validate_float(fuel_m, "density", NEUTRONICS_FUEL_MAT_FIELDS["density"], "neutronics.materials.fuel.density", line_map, issues, default=None),
+        u234_to_u235=_validate_float(fuel_m, "u234_to_u235", NEUTRONICS_FUEL_MAT_FIELDS["u234_to_u235"], "neutronics.materials.fuel.u234_to_u235", line_map, issues, default=None),
+        u236_to_u235=_validate_float(fuel_m, "u236_to_u235", NEUTRONICS_FUEL_MAT_FIELDS["u236_to_u235"], "neutronics.materials.fuel.u236_to_u235", line_map, issues, default=None),
+        custom_composition=_parse_custom_composition(fuel_m.get("custom_composition"), "neutronics.materials.fuel.custom_composition", line_map, issues),
+    )
+
+    cool_m_raw = mat_m.get("coolant")
+    cool_m: Mapping[str, Any] = cool_m_raw if isinstance(cool_m_raw, Mapping) else {}
+    if cool_m_raw is not None and not isinstance(cool_m_raw, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_MATERIALS_FIELDS["coolant"], "neutronics.materials.coolant", cool_m_raw, "Must be a YAML mapping.", line_map
+            )
+        )
+    elif cool_m:
+        issues.extend(unknown_keys_issues(cool_m, NEUTRONICS_COOLANT_MAT_FIELDS, "neutronics.materials.coolant", line_map))
+
+    sab_val = _validate_string(
+        cool_m, "s_alpha_beta", NEUTRONICS_COOLANT_MAT_FIELDS["s_alpha_beta"], "neutronics.materials.coolant.s_alpha_beta", line_map, issues, default="c_H_in_H2O"
+    )
+    if sab_val is not None and sab_val.lower() in ("none", ""):
+        sab_val = None
+    cool_mat_in = NeutronicsCoolantMaterialInput(
+        boron_ppm=float(_validate_float(cool_m, "boron_ppm", NEUTRONICS_COOLANT_MAT_FIELDS["boron_ppm"], "neutronics.materials.coolant.boron_ppm", line_map, issues, default=1000.0) or 0.0),
+        s_alpha_beta=sab_val,
+        b10_atom_fraction=float(_validate_float(cool_m, "b10_atom_fraction", NEUTRONICS_COOLANT_MAT_FIELDS["b10_atom_fraction"], "neutronics.materials.coolant.b10_atom_fraction", line_map, issues, default=0.199) or 0.199),
+        custom_composition=_parse_custom_composition(cool_m.get("custom_composition"), "neutronics.materials.coolant.custom_composition", line_map, issues),
+    )
+
+    overrides_list: list[tuple[str, NeutronicsCustomCompositionInput]] = []
+    if isinstance(mat_m.get("overrides"), Mapping):
+        for role, spec_r in mat_m["overrides"].items():
+            parsed_ov = _parse_custom_composition(
+                spec_r, f"neutronics.materials.overrides.{role}", line_map, issues
+            )
+            if parsed_ov is not None:
+                overrides_list.append((str(role).strip().lower(), parsed_ov))
+
+    mats_in = NeutronicsMaterialsInput(
+        fuel=fuel_mat_in,
+        coolant=cool_mat_in,
+        cladding=_validate_string(mat_m, "cladding", NEUTRONICS_MATERIALS_FIELDS["cladding"], "neutronics.materials.cladding", line_map, issues, default=None),
+        gap=_validate_string(mat_m, "gap", NEUTRONICS_MATERIALS_FIELDS["gap"], "neutronics.materials.gap", line_map, issues, default="helium") or "helium",
+        gap_density=_validate_float(mat_m, "gap_density", NEUTRONICS_MATERIALS_FIELDS["gap_density"], "neutronics.materials.gap_density", line_map, issues, default=None),
+        guide_tube=_validate_string(mat_m, "guide_tube", NEUTRONICS_MATERIALS_FIELDS["guide_tube"], "neutronics.materials.guide_tube", line_map, issues, default=None),
+        instrument_tube=_validate_string(mat_m, "instrument_tube", NEUTRONICS_MATERIALS_FIELDS["instrument_tube"], "neutronics.materials.instrument_tube", line_map, issues, default=None),
+        spacer_grid_default=_validate_string(mat_m, "spacer_grid_default", NEUTRONICS_MATERIALS_FIELDS["spacer_grid_default"], "neutronics.materials.spacer_grid_default", line_map, issues, default="zircaloy_4") or "zircaloy_4",
+        spacer_grid_end=_validate_string(mat_m, "spacer_grid_end", NEUTRONICS_MATERIALS_FIELDS["spacer_grid_end"], "neutronics.materials.spacer_grid_end", line_map, issues, default="inconel_718") or "inconel_718",
+        nozzle=_validate_string(mat_m, "nozzle", NEUTRONICS_MATERIALS_FIELDS["nozzle"], "neutronics.materials.nozzle", line_map, issues, default="ss304") or "ss304",
+        core_plate=_validate_string(mat_m, "core_plate", NEUTRONICS_MATERIALS_FIELDS["core_plate"], "neutronics.materials.core_plate", line_map, issues, default="ss304") or "ss304",
+        overrides=tuple(overrides_list),
+        t_fuel_init=_validate_float(mat_m, "t_fuel_init", NEUTRONICS_MATERIALS_FIELDS["t_fuel_init"], "neutronics.materials.t_fuel_init", line_map, issues, default=None),
+        t_cool_init=_validate_float(mat_m, "t_cool_init", NEUTRONICS_MATERIALS_FIELDS["t_cool_init"], "neutronics.materials.t_cool_init", line_map, issues, default=None),
+        t_clad_init=_validate_float(mat_m, "t_clad_init", NEUTRONICS_MATERIALS_FIELDS["t_clad_init"], "neutronics.materials.t_clad_init", line_map, issues, default=None),
+        t_gap_init=_validate_float(mat_m, "t_gap_init", NEUTRONICS_MATERIALS_FIELDS["t_gap_init"], "neutronics.materials.t_gap_init", line_map, issues, default=None),
+        rho_cool_init=_validate_float(mat_m, "rho_cool_init", NEUTRONICS_MATERIALS_FIELDS["rho_cool_init"], "neutronics.materials.rho_cool_init", line_map, issues, default=None),
+    )
+
+    # Axial structures
+    ax_m = _sub("axial_structures", NEUTRONICS_AXIAL_STRUCTURES_FIELDS)
+    it_pos: tuple[int, int] | None = None
+    if "instrument_tube_position" in ax_m and ax_m["instrument_tube_position"] is not None:
+        itp_raw = ax_m["instrument_tube_position"]
+        if (
+            isinstance(itp_raw, Sequence)
+            and not isinstance(itp_raw, (str, bytes))
+            and len(itp_raw) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in itp_raw)
+        ):
+            it_pos = (int(itp_raw[0]), int(itp_raw[1]))
+        else:
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_AXIAL_STRUCTURES_FIELDS["instrument_tube_position"],
+                    "neutronics.axial_structures.instrument_tube_position",
+                    itp_raw,
+                    "Expected `[row, col]` integer pair.",
+                    line_map,
+                )
+            )
+    sg_specs_raw = ax_m.get("spacer_grid_specs")
+    sg_specs: tuple[dict[str, Any], ...] = ()
+    if isinstance(sg_specs_raw, Sequence) and not isinstance(sg_specs_raw, (str, bytes)):
+        sg_specs = tuple(dict(item) for item in sg_specs_raw if isinstance(item, Mapping))
+
+    ax_in = NeutronicsAxialStructuresInput(
+        bottom_reflector=float(_validate_float(ax_m, "bottom_reflector", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["bottom_reflector"], "neutronics.axial_structures.bottom_reflector", line_map, issues, default=0.0) or 0.0),
+        top_reflector=float(_validate_float(ax_m, "top_reflector", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["top_reflector"], "neutronics.axial_structures.top_reflector", line_map, issues, default=0.0) or 0.0),
+        lower_core_plate_height=float(_validate_float(ax_m, "lower_core_plate_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["lower_core_plate_height"], "neutronics.axial_structures.lower_core_plate_height", line_map, issues, default=0.0) or 0.0),
+        upper_core_plate_height=float(_validate_float(ax_m, "upper_core_plate_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["upper_core_plate_height"], "neutronics.axial_structures.upper_core_plate_height", line_map, issues, default=0.0) or 0.0),
+        lower_nozzle_height=float(_validate_float(ax_m, "lower_nozzle_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["lower_nozzle_height"], "neutronics.axial_structures.lower_nozzle_height", line_map, issues, default=0.0) or 0.0),
+        lower_nozzle_mass=float(_validate_float(ax_m, "lower_nozzle_mass", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["lower_nozzle_mass"], "neutronics.axial_structures.lower_nozzle_mass", line_map, issues, default=0.0) or 0.0),
+        upper_nozzle_height=float(_validate_float(ax_m, "upper_nozzle_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["upper_nozzle_height"], "neutronics.axial_structures.upper_nozzle_height", line_map, issues, default=0.0) or 0.0),
+        upper_nozzle_mass=float(_validate_float(ax_m, "upper_nozzle_mass", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["upper_nozzle_mass"], "neutronics.axial_structures.upper_nozzle_mass", line_map, issues, default=0.0) or 0.0),
+        lower_gap_height=float(_validate_float(ax_m, "lower_gap_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["lower_gap_height"], "neutronics.axial_structures.lower_gap_height", line_map, issues, default=0.0) or 0.0),
+        lower_end_plug_height=float(_validate_float(ax_m, "lower_end_plug_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["lower_end_plug_height"], "neutronics.axial_structures.lower_end_plug_height", line_map, issues, default=0.0) or 0.0),
+        gas_plenum_height=float(_validate_float(ax_m, "gas_plenum_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["gas_plenum_height"], "neutronics.axial_structures.gas_plenum_height", line_map, issues, default=0.0) or 0.0),
+        upper_end_plug_height=float(_validate_float(ax_m, "upper_end_plug_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["upper_end_plug_height"], "neutronics.axial_structures.upper_end_plug_height", line_map, issues, default=0.0) or 0.0),
+        upper_gap_height=float(_validate_float(ax_m, "upper_gap_height", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["upper_gap_height"], "neutronics.axial_structures.upper_gap_height", line_map, issues, default=0.0) or 0.0),
+        guide_tube_inner_diameter=_validate_float(ax_m, "guide_tube_inner_diameter", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["guide_tube_inner_diameter"], "neutronics.axial_structures.guide_tube_inner_diameter", line_map, issues, default=None),
+        instrument_tube_position=it_pos,
+        instrument_tube_inner_diameter=_validate_float(ax_m, "instrument_tube_inner_diameter", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["instrument_tube_inner_diameter"], "neutronics.axial_structures.instrument_tube_inner_diameter", line_map, issues, default=None),
+        instrument_tube_outer_diameter=_validate_float(ax_m, "instrument_tube_outer_diameter", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["instrument_tube_outer_diameter"], "neutronics.axial_structures.instrument_tube_outer_diameter", line_map, issues, default=None),
+        include_spacer_grids=bool(_validate_bool(ax_m, "include_spacer_grids", NEUTRONICS_AXIAL_STRUCTURES_FIELDS["include_spacer_grids"], "neutronics.axial_structures.include_spacer_grids", line_map, issues, default=True)),
+        spacer_grid_specs=sg_specs,
+    )
+
+    # Tallies
+    tl_m = _sub("tallies", NEUTRONICS_TALLIES_FIELDS)
+    tallies_in = NeutronicsTalliesInput(
+        power_score=_validate_enum(tl_m, "power_score", NEUTRONICS_TALLIES_FIELDS["power_score"], "neutronics.tallies.power_score", line_map, issues, default="heating-local") or "heating-local",
+        fuel_flux_2g=bool(_validate_bool(tl_m, "fuel_flux_2g", NEUTRONICS_TALLIES_FIELDS["fuel_flux_2g"], "neutronics.tallies.fuel_flux_2g", line_map, issues, default=True)),
+        energy_cutoff_ev=float(_validate_float(tl_m, "energy_cutoff_ev", NEUTRONICS_TALLIES_FIELDS["energy_cutoff_ev"], "neutronics.tallies.energy_cutoff_ev", line_map, issues, default=0.625) or 0.625),
+        axial_flux_central_pin=bool(_validate_bool(tl_m, "axial_flux_central_pin", NEUTRONICS_TALLIES_FIELDS["axial_flux_central_pin"], "neutronics.tallies.axial_flux_central_pin", line_map, issues, default=False)),
+        radial_flux_midplane=bool(_validate_bool(tl_m, "radial_flux_midplane", NEUTRONICS_TALLIES_FIELDS["radial_flux_midplane"], "neutronics.tallies.radial_flux_midplane", line_map, issues, default=False)),
+    )
+
+    # Depletion
+    dep_m = _sub("depletion", NEUTRONICS_DEPLETION_FIELDS)
+    dep_enabled = bool(
+        _validate_bool(dep_m, "enabled", NEUTRONICS_DEPLETION_FIELDS["enabled"], "neutronics.depletion.enabled", line_map, issues, default=False)
+    )
+    dep_steps: list[float] = []
+    if "timesteps" in dep_m and dep_m["timesteps"] is not None:
+        ts_raw = dep_m["timesteps"]
+        if not isinstance(ts_raw, Sequence) or isinstance(ts_raw, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_DEPLETION_FIELDS["timesteps"],
+                    "neutronics.depletion.timesteps",
+                    ts_raw,
+                    "Expected a list of positive burnup/time step increments.",
+                    line_map,
+                )
+            )
+        else:
+            for idx, v in enumerate(ts_raw):
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or float(v) <= 0.0:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            NEUTRONICS_DEPLETION_FIELDS["timesteps"],
+                            f"neutronics.depletion.timesteps[{idx}]",
+                            v,
+                            "Each timestep must be a finite number > 0.",
+                            line_map,
+                        )
+                    )
+                else:
+                    dep_steps.append(float(v))
+    if dep_enabled and not dep_steps:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_DEPLETION_FIELDS["timesteps"],
+                "neutronics.depletion.timesteps",
+                dep_m.get("timesteps"),
+                "`neutronics.depletion.enabled: true` requires a non-empty list of positive `timesteps`.",
+                line_map,
+            )
+        )
+    b_sched: tuple[float, ...] | None = None
+    if "boron_ppm_schedule" in dep_m and dep_m["boron_ppm_schedule"] is not None:
+        bs_raw = dep_m["boron_ppm_schedule"]
+        if not isinstance(bs_raw, Sequence) or isinstance(bs_raw, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    NEUTRONICS_DEPLETION_FIELDS["boron_ppm_schedule"],
+                    "neutronics.depletion.boron_ppm_schedule",
+                    bs_raw,
+                    "Expected a list of boron concentrations [ppmw] >= 0.",
+                    line_map,
+                )
+            )
+        else:
+            bvals = [float(x) for x in bs_raw if not isinstance(x, bool) and isinstance(x, (int, float)) and float(x) >= 0.0]
+            if len(bvals) != len(bs_raw) or (dep_steps and len(bvals) not in (len(dep_steps), len(dep_steps) + 1)):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        NEUTRONICS_DEPLETION_FIELDS["boron_ppm_schedule"],
+                        "neutronics.depletion.boron_ppm_schedule",
+                        bs_raw,
+                        f"boron_ppm_schedule must have length {len(dep_steps)} or {len(dep_steps) + 1} with values >= 0.",
+                        line_map,
+                    )
+                )
+            else:
+                b_sched = tuple(bvals)
+
+    dep_in = NeutronicsDepletionInput(
+        enabled=dep_enabled,
+        chain_file=_validate_string(dep_m, "chain_file", NEUTRONICS_DEPLETION_FIELDS["chain_file"], "neutronics.depletion.chain_file", line_map, issues, default=None),
+        timesteps=tuple(dep_steps),
+        timestep_units=_validate_enum(dep_m, "timestep_units", NEUTRONICS_DEPLETION_FIELDS["timestep_units"], "neutronics.depletion.timestep_units", line_map, issues, default="MWd/kg") or "MWd/kg",
+        integrator=_validate_enum(dep_m, "integrator", NEUTRONICS_DEPLETION_FIELDS["integrator"], "neutronics.depletion.integrator", line_map, issues, default="predictor") or "predictor",
+        normalization_mode=_validate_enum(dep_m, "normalization_mode", NEUTRONICS_DEPLETION_FIELDS["normalization_mode"], "neutronics.depletion.normalization_mode", line_map, issues, default="fission-q") or "fission-q",
+        th_coupling=_validate_enum(dep_m, "th_coupling", NEUTRONICS_DEPLETION_FIELDS["th_coupling"], "neutronics.depletion.th_coupling", line_map, issues, default="per_step") or "per_step",
+        th_iterations_per_step=_validate_int(dep_m, "th_iterations_per_step", NEUTRONICS_DEPLETION_FIELDS["th_iterations_per_step"], "neutronics.depletion.th_iterations_per_step", line_map, issues, default=None),
+        boron_ppm_schedule=b_sched,
+        burnup_k_degradation=bool(_validate_bool(dep_m, "burnup_k_degradation", NEUTRONICS_DEPLETION_FIELDS["burnup_k_degradation"], "neutronics.depletion.burnup_k_degradation", line_map, issues, default=True)),
+    )
+
+    # Core structures & RCCA control rods
+    ncore_m = _sub("core", NEUTRONICS_CORE_FIELDS)
+    cb_ir = _validate_float(ncore_m, "core_barrel_inner_radius", NEUTRONICS_CORE_FIELDS["core_barrel_inner_radius"], "neutronics.core.core_barrel_inner_radius", line_map, issues, default=None)
+    cb_or = _validate_float(ncore_m, "core_barrel_outer_radius", NEUTRONICS_CORE_FIELDS["core_barrel_outer_radius"], "neutronics.core.core_barrel_outer_radius", line_map, issues, default=None)
+    if (cb_ir is None) != (cb_or is None):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_CORE_FIELDS["core_barrel_outer_radius"],
+                "neutronics.core.core_barrel_outer_radius",
+                cb_or,
+                "Specify both `core_barrel_inner_radius` and `core_barrel_outer_radius`, or neither.",
+                line_map,
+            )
+        )
+    elif cb_ir is not None and cb_or is not None and cb_or <= cb_ir:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                NEUTRONICS_CORE_FIELDS["core_barrel_outer_radius"],
+                "neutronics.core.core_barrel_outer_radius",
+                cb_or,
+                f"core_barrel_outer_radius ({cb_or:g} m) must be strictly greater than core_barrel_inner_radius ({cb_ir:g} m).",
+                line_map,
+            )
+        )
+    baffle_t_val = _validate_float(ncore_m, "baffle_thickness", NEUTRONICS_CORE_FIELDS["baffle_thickness"], "neutronics.core.baffle_thickness", line_map, issues, default=0.0222)
+    rad_refl_val = _validate_float(ncore_m, "radial_reflector_thickness", NEUTRONICS_CORE_FIELDS["radial_reflector_thickness"], "neutronics.core.radial_reflector_thickness", line_map, issues, default=0.20)
+    ncore_in = NeutronicsCoreInput(
+        coupling_granularity=_validate_enum(ncore_m, "coupling_granularity", NEUTRONICS_CORE_FIELDS["coupling_granularity"], "neutronics.core.coupling_granularity", line_map, issues, default="match_th") or "match_th",
+        baffle_thickness=0.0222 if baffle_t_val is None else float(baffle_t_val),
+        baffle_material=_validate_string(ncore_m, "baffle_material", NEUTRONICS_CORE_FIELDS["baffle_material"], "neutronics.core.baffle_material", line_map, issues, default="ss304") or "ss304",
+        radial_reflector_thickness=0.20 if rad_refl_val is None else float(rad_refl_val),
+        core_barrel_inner_radius=cb_ir,
+        core_barrel_outer_radius=cb_or,
+    )
+
+    cr_m = _sub("control_rods", NEUTRONICS_CONTROL_RODS_FIELDS)
+    cr_ins_raw = _validate_coord_float_map(
+        cr_m,
+        "insertions",
+        NEUTRONICS_CONTROL_RODS_FIELDS["insertions"],
+        "neutronics.control_rods.insertions",
+        line_map,
+        issues,
+        arity=2,
+        min_val=0.0,
+        max_val=1.0,
+    )
+    cr_rad_val = _validate_float(cr_m, "absorber_radius", NEUTRONICS_CONTROL_RODS_FIELDS["absorber_radius"], "neutronics.control_rods.absorber_radius", line_map, issues, default=4.33e-3)
+    cr_def_ins = _validate_float(cr_m, "default_insertion", NEUTRONICS_CONTROL_RODS_FIELDS["default_insertion"], "neutronics.control_rods.default_insertion", line_map, issues, default=0.0)
+    cr_in = NeutronicsControlRodsInput(
+        enabled=bool(_validate_bool(cr_m, "enabled", NEUTRONICS_CONTROL_RODS_FIELDS["enabled"], "neutronics.control_rods.enabled", line_map, issues, default=False)),
+        sync_with_spider=bool(_validate_bool(cr_m, "sync_with_spider", NEUTRONICS_CONTROL_RODS_FIELDS["sync_with_spider"], "neutronics.control_rods.sync_with_spider", line_map, issues, default=True)),
+        absorber_material=_validate_string(cr_m, "absorber_material", NEUTRONICS_CONTROL_RODS_FIELDS["absorber_material"], "neutronics.control_rods.absorber_material", line_map, issues, default="ag_in_cd") or "ag_in_cd",
+        absorber_radius=4.33e-3 if cr_rad_val is None else float(cr_rad_val),
+        default_insertion=0.0 if cr_def_ins is None else float(cr_def_ins),
+        insertions=tuple(((int(c[0]), int(c[1])), float(v)) for c, v in cr_ins_raw),
+    )
+
+    return NeutronicsInput(
+        cross_sections=xs_path,
+        batches=int(batches),
+        inactive=int(inactive),
+        particles=int(particles),
+        seed=seed,
+        threads=threads,
+        symmetry=symmetry,
+        axial_mesh=axial_mesh,
+        n_axial=n_axial,
+        temperature_method=temp_method,
+        temperature_range=temp_range,
+        temperature_tolerance=float(temp_tol),
+        entropy_mesh_enabled=bool(ent_en) if ent_en is not None else True,
+        entropy_mesh_dimension=ent_dim,
+        boundary_conditions=bc_in,
+        materials=mats_in,
+        axial_structures=ax_in,
+        tallies=tallies_in,
+        depletion=dep_in,
+        core=ncore_in,
+        control_rods=cr_in,
+    )
+
+
+def _custom_comp_to_dict(cc: NeutronicsCustomCompositionInput) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if cc.density is not None:
+        out["density"] = cc.density
+    if cc.elements:
+        out["elements"] = [[s, f, u] for s, f, u in cc.elements]
+    if cc.nuclides:
+        out["nuclides"] = [[s, f, u] for s, f, u in cc.nuclides]
+    if cc.s_alpha_beta:
+        out["s_alpha_beta"] = list(cc.s_alpha_beta)
+    return out
+
+
+def _neutronics_to_dict(n: NeutronicsInput) -> dict[str, Any]:
+    fuel_d: dict[str, Any] = {"enrichment_wt": n.materials.fuel.enrichment_wt}
+    if n.materials.fuel.pin_enrichment_map is not None:
+        fuel_d["pin_enrichment_map"] = [list(r) for r in n.materials.fuel.pin_enrichment_map]
+    if n.materials.fuel.pin_types:
+        fuel_d["pin_types"] = {k: dict(v) for k, v in n.materials.fuel.pin_types}
+    if n.materials.fuel.pin_map is not None:
+        fuel_d["pin_map"] = [list(r) for r in n.materials.fuel.pin_map]
+    if n.materials.fuel.assembly_enrichment_matrix is not None:
+        fuel_d["assembly_enrichment_map"] = [list(r) for r in n.materials.fuel.assembly_enrichment_matrix]
+    elif n.materials.fuel.assembly_enrichment_map is not None:
+        fuel_d["assembly_enrichment_map"] = {f"{ay},{ax}": v for (ay, ax), v in n.materials.fuel.assembly_enrichment_map}
+    if n.materials.fuel.assembly_type_enrichments:
+        fuel_d["assembly_type_enrichments"] = {k: v for k, v in n.materials.fuel.assembly_type_enrichments}
+    if n.materials.fuel.assembly_pin_enrichment_maps:
+        fuel_d["assembly_pin_enrichment_maps"] = {
+            k: [list(r) for r in mat] for k, mat in n.materials.fuel.assembly_pin_enrichment_maps
+        }
+    if n.materials.fuel.density is not None:
+        fuel_d["density"] = n.materials.fuel.density
+    if n.materials.fuel.u234_to_u235 is not None:
+        fuel_d["u234_to_u235"] = n.materials.fuel.u234_to_u235
+    if n.materials.fuel.u236_to_u235 is not None:
+        fuel_d["u236_to_u235"] = n.materials.fuel.u236_to_u235
+    if n.materials.fuel.custom_composition is not None:
+        fuel_d["custom_composition"] = _custom_comp_to_dict(n.materials.fuel.custom_composition)
+
+    cool_d: dict[str, Any] = {
+        "boron_ppm": n.materials.coolant.boron_ppm,
+        "s_alpha_beta": n.materials.coolant.s_alpha_beta,
+        "b10_atom_fraction": n.materials.coolant.b10_atom_fraction,
+    }
+    if n.materials.coolant.custom_composition is not None:
+        cool_d["custom_composition"] = _custom_comp_to_dict(n.materials.coolant.custom_composition)
+
+    mats_d: dict[str, Any] = {
+        "fuel": fuel_d,
+        "coolant": cool_d,
+        "gap": n.materials.gap,
+        "spacer_grid_default": n.materials.spacer_grid_default,
+        "spacer_grid_end": n.materials.spacer_grid_end,
+        "nozzle": n.materials.nozzle,
+        "core_plate": n.materials.core_plate,
+    }
+    for k, v in (
+        ("cladding", n.materials.cladding),
+        ("gap_density", n.materials.gap_density),
+        ("guide_tube", n.materials.guide_tube),
+        ("instrument_tube", n.materials.instrument_tube),
+        ("t_fuel_init", n.materials.t_fuel_init),
+        ("t_cool_init", n.materials.t_cool_init),
+        ("t_clad_init", n.materials.t_clad_init),
+        ("t_gap_init", n.materials.t_gap_init),
+        ("rho_cool_init", n.materials.rho_cool_init),
+    ):
+        if v is not None:
+            mats_d[k] = v
+    if n.materials.overrides:
+        mats_d["overrides"] = {role: _custom_comp_to_dict(cc) for role, cc in n.materials.overrides}
+
+    ax = n.axial_structures
+    ax_d: dict[str, Any] = {
+        "bottom_reflector": ax.bottom_reflector,
+        "top_reflector": ax.top_reflector,
+        "include_spacer_grids": ax.include_spacer_grids,
+    }
+    for k, v in (
+        ("lower_core_plate_height", ax.lower_core_plate_height),
+        ("upper_core_plate_height", ax.upper_core_plate_height),
+        ("lower_nozzle_height", ax.lower_nozzle_height),
+        ("lower_nozzle_mass", ax.lower_nozzle_mass),
+        ("upper_nozzle_height", ax.upper_nozzle_height),
+        ("upper_nozzle_mass", ax.upper_nozzle_mass),
+        ("lower_gap_height", ax.lower_gap_height),
+        ("lower_end_plug_height", ax.lower_end_plug_height),
+        ("gas_plenum_height", ax.gas_plenum_height),
+        ("upper_end_plug_height", ax.upper_end_plug_height),
+        ("upper_gap_height", ax.upper_gap_height),
+    ):
+        if v > 0.0:
+            ax_d[k] = v
+    if ax.guide_tube_inner_diameter is not None:
+        ax_d["guide_tube_inner_diameter"] = ax.guide_tube_inner_diameter
+    if ax.instrument_tube_position is not None:
+        ax_d["instrument_tube_position"] = list(ax.instrument_tube_position)
+    if ax.instrument_tube_inner_diameter is not None:
+        ax_d["instrument_tube_inner_diameter"] = ax.instrument_tube_inner_diameter
+    if ax.instrument_tube_outer_diameter is not None:
+        ax_d["instrument_tube_outer_diameter"] = ax.instrument_tube_outer_diameter
+    if ax.spacer_grid_specs:
+        ax_d["spacer_grid_specs"] = [dict(x) for x in ax.spacer_grid_specs]
+
+    dep = n.depletion
+    dep_d: dict[str, Any] = {
+        "enabled": dep.enabled,
+        "chain_file": dep.chain_file,
+        "timesteps": list(dep.timesteps),
+        "timestep_units": dep.timestep_units,
+        "integrator": dep.integrator,
+        "normalization_mode": dep.normalization_mode,
+        "th_coupling": dep.th_coupling,
+        "burnup_k_degradation": dep.burnup_k_degradation,
+    }
+    if dep.th_iterations_per_step is not None:
+        dep_d["th_iterations_per_step"] = dep.th_iterations_per_step
+    if dep.boron_ppm_schedule is not None:
+        dep_d["boron_ppm_schedule"] = list(dep.boron_ppm_schedule)
+
+    out: dict[str, Any] = {
+        "cross_sections": n.cross_sections,
+        "batches": n.batches,
+        "inactive": n.inactive,
+        "particles": n.particles,
+        "symmetry": n.symmetry,
+        "axial_mesh": n.axial_mesh,
+        "temperature_method": n.temperature_method,
+        "temperature_range": list(n.temperature_range),
+        "temperature_tolerance": n.temperature_tolerance,
+        "entropy_mesh_enabled": n.entropy_mesh_enabled,
+        "boundary_conditions": {
+            "x_min": n.boundary_conditions.x_min,
+            "x_max": n.boundary_conditions.x_max,
+            "y_min": n.boundary_conditions.y_min,
+            "y_max": n.boundary_conditions.y_max,
+            "z_min": n.boundary_conditions.z_min,
+            "z_max": n.boundary_conditions.z_max,
+        },
+        "materials": mats_d,
+        "axial_structures": ax_d,
+        "tallies": {
+            "power_score": n.tallies.power_score,
+            "fuel_flux_2g": n.tallies.fuel_flux_2g,
+            "energy_cutoff_ev": n.tallies.energy_cutoff_ev,
+            "axial_flux_central_pin": n.tallies.axial_flux_central_pin,
+            "radial_flux_midplane": n.tallies.radial_flux_midplane,
+        },
+        "depletion": dep_d,
+    }
+    if n.seed is not None:
+        out["seed"] = n.seed
+    if n.threads is not None:
+        out["threads"] = n.threads
+    if n.n_axial is not None:
+        out["n_axial"] = n.n_axial
+    if n.entropy_mesh_dimension is not None:
+        out["entropy_mesh_dimension"] = list(n.entropy_mesh_dimension)
+    core_d: dict[str, Any] = {
+        "coupling_granularity": n.core.coupling_granularity,
+        "baffle_thickness": n.core.baffle_thickness,
+        "baffle_material": n.core.baffle_material,
+        "radial_reflector_thickness": n.core.radial_reflector_thickness,
+    }
+    if n.core.core_barrel_inner_radius is not None:
+        core_d["core_barrel_inner_radius"] = n.core.core_barrel_inner_radius
+    if n.core.core_barrel_outer_radius is not None:
+        core_d["core_barrel_outer_radius"] = n.core.core_barrel_outer_radius
+    out["core"] = core_d
+    cr_d: dict[str, Any] = {
+        "enabled": n.control_rods.enabled,
+        "sync_with_spider": n.control_rods.sync_with_spider,
+        "absorber_material": n.control_rods.absorber_material,
+        "absorber_radius": n.control_rods.absorber_radius,
+        "default_insertion": n.control_rods.default_insertion,
+    }
+    if n.control_rods.insertions:
+        cr_d["insertions"] = {f"{ay},{ax}": v for (ay, ax), v in n.control_rods.insertions}
+    out["control_rods"] = cr_d
+    return out
 
 
 def _parse_coupling(
@@ -5106,7 +7256,7 @@ def _parse_coupling(
                 TOP_LEVEL_SCHEMA["coupling"],
                 "coupling",
                 raw,
-                "Consulta 'banana' para a seção `coupling`.",
+                "'banana' query for section `coupling`.",
                 line_map,
             )
         )
@@ -5117,7 +7267,7 @@ def _parse_coupling(
                 TOP_LEVEL_SCHEMA["coupling"],
                 "coupling",
                 raw,
-                "A seção `coupling` deve ser um mapeamento YAML.",
+                "Section `coupling` must be a YAML mapping.",
                 line_map,
             )
         )
@@ -5135,7 +7285,7 @@ def _parse_coupling(
                     COUPLING_FIELDS[sec_key],
                     f"coupling.{sec_key}",
                     val,
-                    f"Consulta 'banana' ou tipo inválido em `coupling.{sec_key}`.",
+                    f"'banana' query or invalid type in `coupling.{sec_key}`.",
                     line_map,
                 )
             )
@@ -5215,7 +7365,7 @@ def _parse_coupling(
                 COUPLING_RELAXATION_FIELDS["omega_max"],
                 "coupling.relaxation.omega_max",
                 rel_omax,
-                f"omega_max ({rel_omax}) deve ser >= omega_min ({rel_omin}).",
+                f"omega_max ({rel_omax}) must be >= omega_min ({rel_omin}).",
                 line_map,
             )
         )
@@ -5264,7 +7414,7 @@ def _parse_coupling(
                     COUPLING_GCI_FIELDS["mesh_levels"],
                     "coupling.uncertainty_gci.mesh_levels",
                     ml_raw,
-                    "Informe exatamente 3 inteiros distintos >= 1 (ex.: [6, 12, 24]).",
+                    "Provide exactly 3 distinct integers >= 1 (e.g., [6, 12, 24]).",
                     line_map,
                 )
             )
@@ -5290,6 +7440,15 @@ def _parse_coupling(
         default=2.0,
     )
 
+    omc_backend = _validate_enum(
+        omc_m,
+        "backend",
+        COUPLING_OPENMC_FIELDS["backend"],
+        "coupling.openmc.backend",
+        line_map,
+        issues,
+        default=None,
+    )
     omc_driver = _validate_enum(
         omc_m,
         "driver",
@@ -5298,6 +7457,99 @@ def _parse_coupling(
         line_map,
         issues,
         default="surrogate",
+    )
+    omc_run_imm = _validate_bool(
+        omc_m,
+        "run_immediately",
+        COUPLING_OPENMC_FIELDS["run_immediately"],
+        "coupling.openmc.run_immediately",
+        line_map,
+        issues,
+        default=False,
+    )
+    omc_run_mode = _validate_enum(
+        omc_m,
+        "run_mode",
+        COUPLING_OPENMC_FIELDS["run_mode"],
+        "coupling.openmc.run_mode",
+        line_map,
+        issues,
+        default="coupled",
+    )
+    omc_docker_img = (
+        _validate_string(
+            omc_m,
+            "docker_image",
+            COUPLING_OPENMC_FIELDS["docker_image"],
+            "coupling.openmc.docker_image",
+            line_map,
+            issues,
+            default="openmc/openmc:latest",
+        )
+        or "openmc/openmc:latest"
+    )
+    omc_doppler = _validate_enum(
+        omc_m,
+        "doppler_formula",
+        COUPLING_OPENMC_FIELDS["doppler_formula"],
+        "coupling.openmc.doppler_formula",
+        line_map,
+        issues,
+        default="arnold_dannels",
+    )
+    omc_conv_mode = _validate_enum(
+        omc_m,
+        "convergence_mode",
+        COUPLING_OPENMC_FIELDS["convergence_mode"],
+        "coupling.openmc.convergence_mode",
+        line_map,
+        issues,
+        default="hierarchical",
+    )
+    omc_tol_tc = _validate_float(
+        omc_m,
+        "tol_rms_t_cool_k",
+        COUPLING_OPENMC_FIELDS["tol_rms_t_cool_k"],
+        "coupling.openmc.tol_rms_t_cool_k",
+        line_map,
+        issues,
+        default=0.1,
+    )
+    omc_plat_en = _validate_bool(
+        omc_m,
+        "plateau_enabled",
+        COUPLING_OPENMC_FIELDS["plateau_enabled"],
+        "coupling.openmc.plateau_enabled",
+        line_map,
+        issues,
+        default=True,
+    )
+    omc_plat_win = _validate_int(
+        omc_m,
+        "plateau_window",
+        COUPLING_OPENMC_FIELDS["plateau_window"],
+        "coupling.openmc.plateau_window",
+        line_map,
+        issues,
+        default=3,
+    )
+    omc_bypass = _validate_float(
+        omc_m,
+        "bypass_fraction",
+        COUPLING_OPENMC_FIELDS["bypass_fraction"],
+        "coupling.openmc.bypass_fraction",
+        line_map,
+        issues,
+        default=0.0,
+    )
+    omc_keep_sp = _validate_bool(
+        omc_m,
+        "keep_statepoints",
+        COUPLING_OPENMC_FIELDS["keep_statepoints"],
+        "coupling.openmc.keep_statepoints",
+        line_map,
+        issues,
+        default=False,
     )
     omc_max_it = _validate_int(
         omc_m,
@@ -5536,6 +7788,17 @@ def _parse_coupling(
         gci_safety_factor=1.25 if gci_fs is None else float(gci_fs),
         gci_mc_coverage_k=2.0 if gci_k is None else float(gci_k),
         openmc_driver=omc_driver or "surrogate",
+        openmc_backend=omc_backend,
+        openmc_run_immediately=bool(omc_run_imm) if omc_run_imm is not None else False,
+        openmc_run_mode=omc_run_mode or "coupled",
+        openmc_docker_image=omc_docker_img,
+        openmc_doppler_formula=omc_doppler or "arnold_dannels",
+        openmc_convergence_mode=omc_conv_mode or "hierarchical",
+        openmc_tol_rms_t_cool_k=0.1 if omc_tol_tc is None else float(omc_tol_tc),
+        openmc_plateau_enabled=bool(omc_plat_en) if omc_plat_en is not None else True,
+        openmc_plateau_window=3 if omc_plat_win is None else int(omc_plat_win),
+        openmc_bypass_fraction=0.0 if omc_bypass is None else float(omc_bypass),
+        openmc_keep_statepoints=bool(omc_keep_sp) if omc_keep_sp is not None else False,
         openmc_max_iterations=20 if omc_max_it is None else int(omc_max_it),
         openmc_tol_power=1.0e-4 if omc_tol_p is None else float(omc_tol_p),
         openmc_tol_t_fuel_k=0.5 if omc_tol_tf is None else float(omc_tol_tf),
@@ -5562,16 +7825,352 @@ def _parse_coupling(
     )
 
 
-# ==================== PRESETS & TEMPLATES BASEADOS EM ARQUIVOS YAML ====================
+# ==================== YAML-BACKED PRESETS & TEMPLATES ====================
+
+
+OPENMC_BUNDLE_TEMPLATE_YAML = """\
+# PySubchannel — Single-File OpenMC Coupled 5x5 PWR Bundle Template
+#
+# Run thermal-hydraulics only:
+#   pysubchannel run <this_file>.yaml
+# Prepare OpenMC input files (and run coupled if run_immediately: true or --run):
+#   pysubchannel-openmc <this_file>.yaml
+#   pysubchannel-openmc <this_file>.yaml --run --backend surrogate
+
+case:
+  name: openmc_pwr_5x5
+  description: "Single-file 5x5 PWR bundle coupled with OpenMC"
+  schema_version: 1
+
+geometry:
+  type: bundle
+  n_rods: 5
+  pitch: 12.60 mm
+  rod_diameter: 9.50 mm
+  wall_distance: 6.30 mm
+  height: 3.60 m
+  n_z: 20
+  boundary_condition: symmetry
+  guide_tube_arrangement: none
+
+spacer_grids:
+  preset: none
+
+operating:
+  pressure_out: 15.5 MPa
+  t_inlet: 560.0 K
+  mass_flux: 3500.0 kg/(m^2*s)
+  total_power: 1.50 MW
+  axial_profile: sine
+  radial_profile: uniform
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_95td
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 10000 W/(m^2*K)
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  subcooled_boiling: true
+  chf_model: epri
+  beta_mixing: 0.01
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: true
+  vtk_binary: true
+  vtk_fuel_rods: true
+  print_summary: true
+
+neutronics:
+  cross_sections: null
+  batches: 100
+  inactive: 20
+  particles: 10000
+  symmetry: full
+  axial_mesh: match_th
+  temperature_method: interpolation
+  temperature_range: [500.0, 2200.0]
+  temperature_tolerance: 1000.0
+  entropy_mesh_enabled: true
+  boundary_conditions:
+    x_min: reflective
+    x_max: reflective
+    y_min: reflective
+    y_max: reflective
+    z_min: vacuum
+    z_max: vacuum
+  materials:
+    fuel:
+      enrichment_wt: 3.1
+    coolant:
+      boron_ppm: 1000.0
+      s_alpha_beta: c_H_in_H2O
+    gap: helium
+    spacer_grid_default: zircaloy_4
+    spacer_grid_end: inconel_718
+    nozzle: ss304
+    core_plate: ss304
+  axial_structures:
+    bottom_reflector: 20 cm
+    top_reflector: 20 cm
+    include_spacer_grids: true
+  tallies:
+    power_score: heating-local
+    fuel_flux_2g: true
+    energy_cutoff_ev: 0.625 eV
+  depletion:
+    enabled: false
+    chain_file: null
+    timesteps: []
+    timestep_units: MWd/kg
+    integrator: predictor
+    th_coupling: per_step
+    burnup_k_degradation: true
+
+coupling:
+  mode: openmc
+  relaxation:
+    scheme: picard
+    omega: 0.5
+    omega_min: 0.1
+    omega_max: 1.0
+  mapping:
+    mode: one_to_one
+    power_tol: 1.0e-12
+  openmc:
+    backend: auto
+    run_immediately: false
+    run_mode: coupled
+    docker_image: openmc/openmc:latest
+    doppler_formula: arnold_dannels
+    convergence_mode: hierarchical
+    max_iterations: 15
+    tol_power: 1.0e-3
+    tol_t_fuel_k: 0.5
+    tol_rho_kg_m3: 0.5
+    tol_keff_pcm: 5.0
+    tol_rms_t_cool_k: 0.1
+    use_mc_sigma: true
+    plateau_enabled: true
+    plateau_window: 3
+    bypass_fraction: 0.0
+    keep_statepoints: false
+"""
+
+
+OPENMC_CORE_TEMPLATE_YAML = """\
+# ==============================================================================
+# PySubchannel — Single-File OpenMC Coupled 3x3 Zooming Mini-Core Template
+# ==============================================================================
+# Prepare OpenMC files:   pysubchannel-openmc <this_file.yaml>
+# Prepare & run coupled:  pysubchannel-openmc <this_file.yaml> --run [--backend surrogate]
+# Standalone TH only:     pysubchannel run <this_file.yaml>
+
+case:
+  name: openmc_core_3x3_zooming
+  description: "Single-file 3x3 PWR zooming mini-core coupled with OpenMC (baffle, reflector, RCCA)"
+  schema_version: 1
+
+geometry:
+  type: core
+  name: openmc_core_3x3_zooming
+  core_mask:
+    - "XXX"
+    - "XXX"
+    - "XXX"
+  assembly_pitch: 215.0 mm
+  n_z: 12
+  symmetry: full
+  default_fidelity: lumped_1ch
+  zoom_assemblies:
+    - [1, 1]
+  boundary_mode: shared
+  include_baffle_wall_friction: true
+  assembly:
+    preset: vera_17x17
+    n_z: 12
+    boundary_condition: symmetry
+  bypass:
+    enabled: true
+    area_fraction: 0.06
+    dh: 20 mm
+    flow_fraction: 0.05
+    gamma_heating_fraction: 0.01
+  nozzles:
+    lower:
+      k_base: 1.8
+    upper:
+      k_base: 1.4
+      spider:
+        k_seated: 2.0
+        blockage_seated: 0.25
+        decay_fraction: 0.20
+        spatial_mode: guide_tube_channels
+        default_insertion: 0.0
+        insertions:
+          "1,1": 0.0
+
+spacer_grids:
+  preset: vera_17x17
+  loss_model: rehme
+  vane_pattern: checkerboard_swirl
+  decay_superposition: max
+
+operating:
+  pressure_out: 15.513 MPa
+  t_inlet: 565.0 K
+  total_power: 160 MW
+  total_mass_flow: 810 kg/s
+  is_full_core_power: true
+  is_full_core_flow: true
+  radial_profile: cosine
+  radial_peaking_factor: 1.25
+  axial_profile: sine
+
+fluid:
+  source: auto
+
+fuel:
+  enabled: true
+  fuel_material: uo2_vera
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm
+  r_clad_inner: 4.180 mm
+  r_clad_outer: 4.750 mm
+  h_gap: 5678.3 W/(m^2*K)
+  n_fuel_rings: 6
+  n_clad_rings: 2
+
+solver:
+  two_phase: true
+  void_model: chexal_lellouche
+  inlet_bc_mode: uniform_pressure
+  linear_solver: auto
+  max_outer_iter: 100
+  tol_pressure: 1.0e-6
+  tol_enthalpy: 1.0e-6
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  vtk: true
+  vtk_binary: true
+  print_summary: true
+
+neutronics:
+  cross_sections: null
+  batches: 100
+  inactive: 25
+  particles: 20000
+  axial_mesh: match_th
+  temperature_method: interpolation
+  temperature_range: [500.0, 2200.0]
+  temperature_tolerance: 1000.0
+  entropy_mesh_enabled: true
+  boundary_conditions:
+    x_min: vacuum
+    x_max: vacuum
+    y_min: vacuum
+    y_max: vacuum
+    z_min: vacuum
+    z_max: vacuum
+  materials:
+    fuel:
+      enrichment_wt: 3.1
+      assembly_enrichment_map:
+        - [2.1, 2.6, 2.1]
+        - [2.6, 3.1, 2.6]
+        - [2.1, 2.6, 2.1]
+    coolant:
+      boron_ppm: 1000.0
+      s_alpha_beta: c_H_in_H2O
+    gap: helium
+    spacer_grid_default: zircaloy_4
+    spacer_grid_end: inconel_718
+    nozzle: ss304
+    core_plate: ss304
+  core:
+    coupling_granularity: match_th
+    baffle_thickness: 2.22 cm
+    baffle_material: ss304
+    radial_reflector_thickness: 20 cm
+  control_rods:
+    enabled: true
+    sync_with_spider: true
+    absorber_material: ag_in_cd
+    absorber_radius: 4.33 mm
+    default_insertion: 0.0
+  axial_structures:
+    bottom_reflector: 20 cm
+    top_reflector: 20 cm
+    include_spacer_grids: true
+  tallies:
+    power_score: heating-local
+    fuel_flux_2g: true
+    energy_cutoff_ev: 0.625 eV
+  depletion:
+    enabled: false
+    chain_file: null
+    timesteps: []
+    timestep_units: MWd/kg
+    integrator: predictor
+    th_coupling: per_step
+    burnup_k_degradation: true
+
+coupling:
+  mode: openmc
+  relaxation:
+    scheme: aitken
+    omega: 0.5
+    omega_min: 0.1
+    omega_max: 1.0
+  openmc:
+    backend: auto
+    run_immediately: false
+    run_mode: coupled
+    docker_image: openmc/openmc:latest
+    doppler_formula: arnold_dannels
+    convergence_mode: hierarchical
+    max_iterations: 15
+    tol_power: 5.0e-3
+    tol_t_fuel_k: 1.0
+    tol_rho_kg_m3: 1.0
+    tol_keff_pcm: 25.0
+    tol_rms_t_cool_k: 0.2
+    use_mc_sigma: true
+    plateau_enabled: true
+    plateau_window: 3
+    bypass_fraction: 0.0
+    keep_statepoints: false
+"""
 
 
 def list_templates() -> dict[str, str]:
-    """Retorna `{nome_preset: descrição + arquivo .yaml}` de todos os presets oficiais."""
-    return list_template_names_map()
+    """Return `{preset_name: description + .yaml file}` for all official presets."""
+    out = dict(list_template_names_map())
+    out["openmc_bundle"] = "Single-file 5x5 PWR bundle coupled with OpenMC (neutronics + coupling sections)"
+    out["openmc_core"] = "Single-file 3x3 zooming PWR mini-core coupled with OpenMC (baffle, reflector, RCCA)"
+    return out
 
 
 def get_preset_path(name: str) -> Path:
-    """Retorna o caminho físico do arquivo `.yaml` de um exemplo em `examples/` (suporta 'banana')."""
+    """Return the filesystem path of an example `.yaml` file in `examples/` (supports 'banana')."""
     if not is_banana_token(name):
         path = resolve_example_path(name)
         if path is not None and path.is_file():
@@ -5581,14 +8180,14 @@ def get_preset_path(name: str) -> Path:
         name="example",
         kind="enum",
         summary=(
-            "Arquivo YAML de exemplo em `examples/<tema>/` ou template de banco modular "
-            "(`materials_db`, `grids_db`) em `src/pysubchannel/data/templates/`."
+            "Example YAML file in `examples/<topic>/` or modular database template "
+            "(`materials_db`, `grids_db`) in `src/pysubchannel/data/templates/`."
         ),
-        choices=list_template_names_map(),
+        choices=list_templates(),
         default="bundles/pwr_3x3",
-        example="pysubchannel init bundles/pwr_3x3 -o caso.yaml",
+        example="pysubchannel init bundles/pwr_3x3 -o case.yaml",
     )
-    all_keys: list[str] = []
+    all_keys: list[str] = ["openmc_bundle", "openmc_core"]
     for e in list_examples():
         all_keys.append(e.id)
         all_keys.append(e.name)
@@ -5599,16 +8198,245 @@ def get_preset_path(name: str) -> Path:
         spec,
         "example",
         name,
-        f"Exemplo/template desconhecido {name!r}.",
+        f"Unknown example/template {name!r}.",
         {},
         suggestion=suggest_closest(name.strip().lower(), all_keys),
     )
     raise InputValidationError([issue])
 
 
-def generate_template(template_name: str = "bundle", *, strip_example_flag: bool = False) -> str:
-    """Lê e retorna o texto YAML comentado de um exemplo em `examples/` ou template de banco."""
+def _parse_dakota(
+    root: Mapping[str, Any],
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> dict[str, Any] | None:
+    """Validate optional top-level `dakota:` (or `optimization:` alias) study block.
+
+    Keeps zero imports from `pysubchannel.optimization` to avoid circular dependencies.
+    """
+    has_dk = "dakota" in root and root["dakota"] is not None
+    has_opt = "optimization" in root and root["optimization"] is not None
+    if not has_dk and not has_opt:
+        return None
+    if has_dk and has_opt:
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA["dakota"],
+                "dakota",
+                root["dakota"],
+                "Specify either `dakota:` or its alias `optimization:`, not both simultaneously.",
+                line_map,
+            )
+        )
+        return None
+
+    key = "dakota" if has_dk else "optimization"
+    raw = root[key]
+    if is_banana_token(raw):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA[key],
+                key,
+                raw,
+                f"'banana' query for section `{key}`.",
+                line_map,
+            )
+        )
+        return None
+    if not isinstance(raw, Mapping):
+        issues.append(
+            _make_banana_or_invalid_issue(
+                TOP_LEVEL_SCHEMA[key],
+                key,
+                raw,
+                f"Section `{key}` must be a YAML mapping.",
+                line_map,
+            )
+        )
+        return None
+
+    issues.extend(unknown_keys_issues(raw, DAKOTA_FIELDS, key, line_map))
+
+    # Banana checks & enum validation for key top-level scalar fields
+    for enum_key in ("pareto_selection", "artifact_policy"):
+        if enum_key in raw and raw[enum_key] is not None:
+            val = raw[enum_key]
+            spec = DAKOTA_FIELDS[enum_key]
+            if is_banana_token(val):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        spec, f"{key}.{enum_key}", val, f"'banana' query for `{key}.{enum_key}`.", line_map
+                    )
+                )
+            elif spec.choices and str(val).strip().lower() not in spec.choices:
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        spec,
+                        f"{key}.{enum_key}",
+                        val,
+                        f"Invalid value for `{key}.{enum_key}`: {val!r}.",
+                        line_map,
+                        suggestion=suggest_closest(str(val).strip().lower(), list(spec.choices.keys())),
+                    )
+                )
+
+    # Validate algorithm section
+    if "algorithm" in raw and raw["algorithm"] is not None:
+        algo = raw["algorithm"]
+        if is_banana_token(algo) or not isinstance(algo, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    DAKOTA_FIELDS["algorithm"], f"{key}.algorithm", algo, f"Section `{key}.algorithm` must be a mapping.", line_map
+                )
+            )
+        else:
+            issues.extend(unknown_keys_issues(algo, DAKOTA_ALGORITHM_FIELDS, f"{key}.algorithm", line_map))
+            if "method" in algo and algo["method"] is not None:
+                mval = algo["method"]
+                mspec = DAKOTA_ALGORITHM_FIELDS["method"]
+                if is_banana_token(mval):
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            mspec, f"{key}.algorithm.method", mval, f"'banana' query for `{key}.algorithm.method`.", line_map
+                        )
+                    )
+                elif mspec.choices and str(mval).strip().lower() not in mspec.choices:
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            mspec,
+                            f"{key}.algorithm.method",
+                            mval,
+                            f"Unknown method {mval!r} in `{key}.algorithm.method`.",
+                            line_map,
+                            suggestion=suggest_closest(str(mval).strip().lower(), list(mspec.choices.keys())),
+                        )
+                    )
+
+    # Validate execution section
+    if "execution" in raw and raw["execution"] is not None:
+        exe = raw["execution"]
+        if is_banana_token(exe) or not isinstance(exe, Mapping):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    DAKOTA_FIELDS["execution"], f"{key}.execution", exe, f"Section `{key}.execution` must be a mapping.", line_map
+                )
+            )
+        else:
+            issues.extend(unknown_keys_issues(exe, DAKOTA_EXECUTION_FIELDS, f"{key}.execution", line_map))
+            for ekey in ("engine", "artifact_policy"):
+                if ekey in exe and exe[ekey] is not None:
+                    ev = exe[ekey]
+                    espec = DAKOTA_EXECUTION_FIELDS[ekey]
+                    if is_banana_token(ev):
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                espec, f"{key}.execution.{ekey}", ev, f"'banana' query for `{key}.execution.{ekey}`.", line_map
+                            )
+                        )
+                    elif espec.choices and str(ev).strip().lower() not in espec.choices:
+                        issues.append(
+                            _make_banana_or_invalid_issue(
+                                espec,
+                                f"{key}.execution.{ekey}",
+                                ev,
+                                f"Invalid value {ev!r} for `{key}.execution.{ekey}`.",
+                                line_map,
+                                suggestion=suggest_closest(str(ev).strip().lower(), list(espec.choices.keys())),
+                            )
+                        )
+
+    # Validate variables list
+    if "variables" in raw and raw["variables"] is not None:
+        vlist = raw["variables"]
+        if is_banana_token(vlist) or not isinstance(vlist, Sequence) or isinstance(vlist, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    DAKOTA_FIELDS["variables"], f"{key}.variables", vlist, f"`{key}.variables` must be a list.", line_map
+                )
+            )
+        else:
+            for idx, vitem in enumerate(vlist):
+                vpath = f"{key}.variables[{idx}]"
+                if not isinstance(vitem, Mapping):
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            DAKOTA_FIELDS["variables"], vpath, vitem, f"`{vpath}` must be a mapping.", line_map
+                        )
+                    )
+                    continue
+                issues.extend(unknown_keys_issues(vitem, DAKOTA_VARIABLE_FIELDS, vpath, line_map))
+                if not str(vitem.get("name", "")).strip():
+                    issues.append(
+                        _make_missing_issue(DAKOTA_VARIABLE_FIELDS["name"], f"{vpath}.name")
+                    )
+                for ekey in ("type", "role", "db_source", "distribution"):
+                    if ekey in vitem and vitem[ekey] is not None:
+                        ev = vitem[ekey]
+                        espec = DAKOTA_VARIABLE_FIELDS[ekey]
+                        if is_banana_token(ev) or (
+                            espec.choices and str(ev).strip().lower() not in espec.choices
+                        ):
+                            issues.append(
+                                _make_banana_or_invalid_issue(
+                                    espec,
+                                    f"{vpath}.{ekey}",
+                                    ev,
+                                    f"Invalid or 'banana' value {ev!r} for `{vpath}.{ekey}`.",
+                                    line_map,
+                                )
+                            )
+
+    # Validate responses list
+    if "responses" in raw and raw["responses"] is not None:
+        rlist = raw["responses"]
+        if is_banana_token(rlist) or not isinstance(rlist, Sequence) or isinstance(rlist, (str, bytes)):
+            issues.append(
+                _make_banana_or_invalid_issue(
+                    DAKOTA_FIELDS["responses"], f"{key}.responses", rlist, f"`{key}.responses` must be a list.", line_map
+                )
+            )
+        else:
+            for idx, ritem in enumerate(rlist):
+                rpath = f"{key}.responses[{idx}]"
+                if not isinstance(ritem, Mapping):
+                    issues.append(
+                        _make_banana_or_invalid_issue(
+                            DAKOTA_FIELDS["responses"], rpath, ritem, f"`{rpath}` must be a mapping.", line_map
+                        )
+                    )
+                    continue
+                issues.extend(unknown_keys_issues(ritem, DAKOTA_RESPONSE_FIELDS, rpath, line_map))
+                if not str(ritem.get("name", "")).strip():
+                    issues.append(
+                        _make_missing_issue(DAKOTA_RESPONSE_FIELDS["name"], f"{rpath}.name")
+                    )
+                for ekey in ("kind", "sense"):
+                    if ekey in ritem and ritem[ekey] is not None:
+                        ev = ritem[ekey]
+                        espec = DAKOTA_RESPONSE_FIELDS[ekey]
+                        if is_banana_token(ev) or (
+                            espec.choices and str(ev).strip().lower() not in espec.choices
+                        ):
+                            issues.append(
+                                _make_banana_or_invalid_issue(
+                                    espec,
+                                    f"{rpath}.{ekey}",
+                                    ev,
+                                    f"Invalid or 'banana' value {ev!r} for `{rpath}.{ekey}`.",
+                                    line_map,
+                                )
+                            )
+
+    return copy.deepcopy(dict(raw))
+
+
+def generate_template(template_name: str = "bundles/pwr_3x3", *, strip_example_flag: bool = False) -> str:
+    """Read and return the commented YAML text of an example in `examples/` or database template."""
     if not is_banana_token(template_name):
+        if template_name.strip().lower() == "openmc_bundle":
+            return OPENMC_BUNDLE_TEMPLATE_YAML
+        if template_name.strip().lower() == "openmc_core":
+            return OPENMC_CORE_TEMPLATE_YAML
         db_path = resolve_db_template_path(template_name)
         if db_path is not None and db_path.is_file():
             text = db_path.read_text(encoding="utf-8")
@@ -5619,17 +8447,17 @@ def generate_template(template_name: str = "bundle", *, strip_example_flag: bool
 
 
 def load_input(path: str | Path) -> SimulationInput:
-    """Atalho de alto nível para carregar e validar um arquivo único YAML/JSON."""
+    """High-level shortcut to load and validate a single YAML/JSON input file."""
     return SimulationInput.from_file(path)
 
 
 def validate_input(source: str | Path | Mapping[str, Any]) -> SimulationInput:
-    """Valida um caminho de arquivo ou dicionário, retornando ``SimulationInput`` ou lançando ``InputValidationError``."""
+    """Validate a file path or dictionary, returning ``SimulationInput`` or raising ``InputValidationError``."""
     if isinstance(source, Mapping):
         return SimulationInput.from_dict(source)
     return SimulationInput.from_file(source)
 
 
 def resolve_core_mask_array(core: CoreGeometryInput) -> np.ndarray:
-    """Converte ``core.core_mask`` imutável em array booleano 2D NumPy."""
+    """Convert immutable ``core.core_mask`` into a 2D boolean NumPy array."""
     return np.asarray(core.core_mask, dtype=np.bool_)

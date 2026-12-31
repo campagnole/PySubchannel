@@ -1,0 +1,78 @@
+# PySubchannel v0.6.0 — Minimal Starter Template: Standalone PWR Assembly
+# Copy and adapt; validate with: pysubchannel validate standalone_assembly.yaml --json
+# Inspect registered closures:  pysubchannel list-models --json
+
+case:
+  is_example: true
+  name: standalone_assembly_template
+  description: "Minimal 3x3 PWR sub-bundle with spacer grids, 1D fuel conduction, and two-phase closures"
+  schema_version: 1
+
+geometry:
+  type: bundle                 # bundle | core | psbt
+  n_rods: 3                    # Square N x N lattice (creates (N+1)^2 subchannels)
+  pitch: 12.6 mm               # Rod center-to-center pitch [m] (0.0126 m; must be > rod_diameter)
+  rod_diameter: 9.5 mm         # Fuel rod outer diameter [m] (0.0095 m)
+  height: 3.66 m               # Active heated length [m]
+  n_z: 20                      # Axial control volumes (typical: 12–48)
+  boundary_condition: wall     # wall (shrouded) | symmetry (open PWR lattice)
+  wall_distance: 6.3 mm        # Peripheral rod center to wall [m] (default: pitch / 2)
+  guide_tube_arrangement: none # none | center | vera_17x17 | beavrs_17x17 | custom
+
+spacer_grids:
+  n_grids: 5                   # 0 = bare bundle
+  spacing_mode: uniform        # uniform | individual
+  definition_mode: uniform     # uniform | individual
+  grid_type: mv                # mv | nmv | ifm | simple | support
+  loss_model: rehme            # Run `pysubchannel list-models --category spacer_grid_loss`
+  blockage_ratio: 0.22         # Frontal blockage eps in [0, 0.89)
+  vane_pattern: checkerboard_swirl  # none | checkerboard_swirl | uniform_x | uniform_y
+  vane_angle_deg: 25.0         # Mixing vane angle [deg] (0 = no vanes)
+  decay_superposition: max     # max | nearest | sum
+
+operating:
+  pressure_out: 15.5 MPa       # Outlet pressure [Pa] (15.5e6 Pa)
+  mass_flux: 3200.0            # Inlet mass flux G [kg/(m^2*s)] (or use total_mass_flow [kg/s])
+  t_inlet: 296.0 C             # Inlet temperature [K] (569.15 K; must be < T_sat)
+  q_rod_avg: 24.0 kW/m         # Average linear power per rod [W/m] (or use total_power [W])
+  axial_profile: sine          # uniform | sine | cosine | polynomial
+  radial_profile: uniform      # uniform | cosine | hot_rod | custom
+  hot_rod_factor: 1.25         # Central peak multiplier (>= 0)
+
+fluid:
+  coolant: light_water         # light_water | heavy_water | custom_npz
+  source: auto                 # auto | iapws | analytic | file
+
+fuel:
+  enabled: true                # Solve 1D cylindrical radial conduction (pellet + gap + clad)
+  fuel_material: uo2_95td      # Keys from `pysubchannel db materials`
+  clad_material: zircaloy_4
+  r_fuel: 4.096 mm             # Pellet radius [m]
+  r_clad_inner: 4.180 mm       # Cladding inner radius [m]
+  r_clad_outer: 4.750 mm       # Cladding outer radius [m]
+  h_gap: 10000 W/(m^2*K)       # He gap conductance [W/(m^2*K)]
+  n_fuel_rings: 10
+  n_clad_rings: 3
+
+solver:
+  friction_model: mcadams                  # category: friction
+  heat_transfer_model: dittus_boelter      # category: heat_transfer
+  boiling_htc_model: thom                  # category: boiling_heat_transfer
+  two_phase: true                          # true (two-phase + CHF/DNBR) | false (single-phase)
+  void_model: chexal_lellouche             # category: void_fraction
+  subcooled_boiling: true
+  subcooled_boiling_model: bowring         # category: subcooled_boiling
+  two_phase_friction_model: muller_steinhagen_heck  # category: two_phase_friction
+  two_phase_mixing_model: beus             # category: two_phase_mixing
+  void_drift_model: none                   # category: void_drift
+  chf_model: epri                          # category: chf
+  max_outer_iter: 200
+  tol_pressure: 1.0e-7
+  tol_enthalpy: 1.0e-7
+
+outputs:
+  summary_json: true
+  outlet_csv: true
+  axial_csv: true
+  vtk: false                   # Set true to export ParaView .vtu/.vtm meshes
+  print_summary: true

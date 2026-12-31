@@ -1,0 +1,42 @@
+# Built-in Spacer Grid Distribution Preset — Uniform Mixing-Vane Bank (5 MV Grids)
+# All geometric dimensions are in strict SI units (m, m^2, degrees, dimensionless).
+schema_version: 1
+id: uniform_mv
+name: "5 Uniform Mixing-Vane Grids (MV)"
+description: "Parameterizable uniform bank of 5 identical mixing-vane (MV) spacer grids"
+citation: "PySubchannel default MV reference"
+reference_height: 3.66
+scale_with_height: true
+n_grids: 5
+spacing_mode: uniform
+bottom_end_distance: 0.61
+top_end_distance: 0.61
+definition_mode: uniform
+decay_superposition: max
+uniform_template: uniform_mv_default
+uniform_grid:
+  template: uniform_mv_default
+  grid_type: mv
+  loss_model: direct
+  k_loss: 0.90
+  strap_height: 0.040
+  strap_thickness: 0.45e-3
+  strap_shape: straight
+  spring_shape: horizontal
+  dimple_shape: horizontal
+  blockage_ratio: 0.24
+  eps_strap: 0.14
+  eps_spring: 0.04
+  eps_dimple: 0.01
+  eps_weld_up: 0.0
+  eps_weld_down: 0.0
+  eps_vane: 0.06
+  vane_pattern: checkerboard_swirl
+  vane_angle_deg: 28.0
+  vane_drag_type: as_chun_oh_1998
+  chun_oh_form_mode: component_sum
+  mixing_decay_model: exponential
+  delta_beta_mv: 0.018
+  decay_length_mix_dh: 12.0
+  decay_length_vane_dh: 8.0
+  tdc: 0.038

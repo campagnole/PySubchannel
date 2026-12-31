@@ -9,7 +9,7 @@ dist/
 *.egg-info/
 .eggs/
 
-# Ambientes virtuais
+# Virtual environments
 .venv/
 venv/
 env/
@@ -21,10 +21,12 @@ env/
 *.nbc
 *.nbi
 
-# Saídas de simulação e visualização
+# Simulation and visualization outputs
 output_vtk/
 validation/psbt/cache/
 validation/psbt/results/local_run/
+validation/vera_p6/cache/
+validation/vera_p6/results/local_run/
 *.vtu
 *.vtk
 *.vtm
@@ -33,8 +35,15 @@ validation/psbt/results/local_run/
 *.hdf5
 *_RES/
 *_coupled_run/
+*_full_input_*.yaml
+*_[0-9][0-9][0-9][0-9]_summary.json
+logs/
+*.log
 
-# IDEs e Sistema Operacional
+# Unverified / hidden experimental feature setup docs (omitted until tested)
+docs/EXPERIMENTAL_COOLANTS_SETUP.md
+
+# IDEs and Operating System
 .vscode/
 .idea/
 .DS_Store

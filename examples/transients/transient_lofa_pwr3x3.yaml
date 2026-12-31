@@ -1,12 +1,12 @@
-# PySubchannel v0.4.0 — Exemplo Transiente 1: LOFA em Feixe PWR 3x3 (Coastdown de Vazão)
-# Execute com:
-#   pysubchannel validate examples/transiente_lofa_pwr3x3.yaml --check-build
-#   pysubchannel run examples/transiente_lofa_pwr3x3.yaml
+# PySubchannel v0.6.0 — Transient Example 1: LOFA in 3x3 PWR Bundle (Flow Coastdown)
+# Run with:
+#   pysubchannel validate examples/transients/transient_lofa_pwr3x3.yaml --check-build
+#   pysubchannel run examples/transients/transient_lofa_pwr3x3.yaml
 
 case:
   is_example: true
   name: transiente_lofa_pwr3x3
-  description: "Perda parcial de vazão (LOFA 100% -> 45%) em feixe PWR 3x3 com vareta 1D acoplada"
+  description: "Partial loss of flow (LOFA 100% -> 45%) in a 3x3 PWR bundle with coupled 1D fuel rod"
 
 geometry:
   type: bundle

@@ -1,12 +1,12 @@
-"""Testes de verificação física, analítica e YAML para núcleos heterogêneos (v0.3.2).
+"""Physical, analytical, and YAML verification tests for heterogeneous cores (v0.3.2).
 
-Cobre:
-  - Interseção analítica exata círculo–retângulo e conservação exata de área/perímetro/gaps sob bowing;
-  - Núcleo 2×2 heterogêneo (simetria diagonal exata, conservação massa < 1e-12 e energia < 1e-11,
-    grades espaçadoras desalinhadas multi-célula, bocais distintos e condução 1D por vareta);
-  - Combustível anômalo pino-a-pino (swelling, bowing, bloqueio axial localizado e VTK assembly_type_id);
-  - Interface não-conforme entre redes distintas (4×4 ao lado de 5×5 no mesmo assembly_pitch);
-  - Camada YAML completa, round-trip, diagnóstico "banana" e execução end-to-end do exemplo oficial.
+Covers:
+  - Exact analytical circle-rectangle intersection and exact conservation of area/perimeter/gaps under bowing;
+  - Heterogeneous 2x2 core (exact diagonal symmetry, mass < 1e-12 and energy < 1e-11 conservation,
+    staggered multi-cell spacer grids, distinct nozzles, and per-rod 1D conduction);
+  - Anomalous pin-by-pin fuel (swelling, bowing, localized axial blockage, and VTK assembly_type_id);
+  - Non-conforming interface between distinct lattices (4x4 next to 5x5 with the same assembly_pitch);
+  - Full YAML layer, round-trip, "banana" diagnostics, and end-to-end run of the official example.
 """
 
 from __future__ import annotations
@@ -46,21 +46,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
-    """Valida interseção analítica círculo–retângulo e conservação exata sob bowing lateral."""
+    """Validate exact analytical circle-rectangle intersection and conservation under lateral bowing."""
     r = 4.75e-3
 
-    # 1. Caso analítico centrado: quadrante exato = (pi*r^2/4, pi*r/2)
+    # 1. Centered analytical case: exact quadrant = (pi*r^2/4, pi*r/2)
     a_q, l_q = circle_rect_area_and_arc(0.0, 0.0, r, 0.0, 0.0, 0.02, 0.02)
     assert a_q == pytest.approx(0.25 * math.pi * r * r, rel=1e-14, abs=1e-18)
     assert l_q == pytest.approx(0.5 * math.pi * r, rel=1e-14, abs=1e-18)
 
-    # 2. Contenção completa e disjunção completa
+    # 2. Full containment and full disjunction
     a_full, l_full = circle_rect_area_and_arc(0.0, 0.0, r, -0.02, -0.02, 0.02, 0.02)
     assert a_full == pytest.approx(math.pi * r * r, rel=1e-14)
     assert l_full == pytest.approx(2.0 * math.pi * r, rel=1e-14)
     assert circle_rect_area_and_arc(0.0, 0.0, r, 0.01, 0.01, 0.02, 0.02) == (0.0, 0.0)
 
-    # 3. Conservação exata sobre os 4 retângulos ao redor para vários deslocamentos (dx, dy)
+    # 3. Exact conservation across the 4 surrounding rectangles for several displacements (dx, dy)
     quads = (
         (-0.02, -0.02, 0.0, 0.0),
         (0.0, -0.02, 0.02, 0.0),
@@ -77,7 +77,7 @@ def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
         assert tot_a == pytest.approx(math.pi * r * r, rel=1e-13, abs=1e-18)
         assert tot_l == pytest.approx(2.0 * math.pi * r, rel=1e-13, abs=1e-18)
 
-    # 4. Compara elemento 3x3 pino-a-pino sem bowing vs. com bowing no pino central (1, 1)
+    # 4. Compare 3x3 pin-by-pin assembly without bowing vs. with bowing on central pin (1, 1)
     base_assy = PWRAssembly(
         n_rods=3,
         pitch=12.6e-3,
@@ -104,7 +104,7 @@ def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
         assembly_type_map={(0, 0): "bowed"},
     ).build()
 
-    # Bowing puro conserva área total e perímetros molhado/aquecido totais à precisão de máquina
+    # Pure bowing conserves total area and total wetted/heated perimeters to machine precision
     assert float(np.sum(core_bow.geometry.area)) == pytest.approx(
         float(np.sum(core_ref.geometry.area)), rel=1e-13
     )
@@ -115,7 +115,7 @@ def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
         float(np.sum(core_ref.geometry.heated_perim)), rel=1e-13
     )
 
-    # Subcanal superior-direito (2,2) é comprimido; inferior-esquerdo (1,1) é dilatado
+    # Upper-right subchannel (2,2) is compressed; lower-left (1,1) is expanded
     grid_ref = core_ref.assembly_slots[0].local_grid_channel_ids
     grid_bow = core_bow.assembly_slots[0].local_grid_channel_ids
     ch_ur_ref, ch_ur_bow = grid_ref[2][2], grid_bow[2][2]
@@ -125,7 +125,7 @@ def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
     assert core_bow.geometry.heated_perim[ch_ur_bow] > core_ref.geometry.heated_perim[ch_ur_ref]
     assert core_bow.geometry.area[ch_ll_bow] > core_ref.geometry.area[ch_ll_ref]
 
-    # Gap horizontal entre (2,1) e (2,2) é delimitado pelos pinos (1,1) e (2,1): distância euclidiana exata!
+    # Horizontal gap between (2,1) and (2,2) is bounded by pins (1,1) and (2,1): exact Euclidean distance!
     ch_ul_bow = grid_bow[2][1]
     g_match = [
         g
@@ -136,11 +136,11 @@ def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
     expected_sg = math.hypot(0.0 - dx_b, 12.6e-3 - dy_b) - 9.5e-3
     assert float(core_bow.geometry.gap_width[g_match[0]]) == pytest.approx(expected_sg, rel=1e-12)
 
-    # 5. Guarda física contra colisão entre pinos
+    # 5. Physical guard against pin-to-pin collision
     bad_bow = CoreAssemblyTypeSpec.create(
         "colisao", base_assy, rod_bowing_offsets={(1, 1): (3.5e-3, 0.0)}
     )
-    with pytest.raises(ValueError, match="Colisão|interpenetração"):
+    with pytest.raises(ValueError, match="Collision|interpenetration"):
         ReactorCoreBuilder(
             base_assy,
             [[1]],
@@ -151,7 +151,7 @@ def test_circle_rect_analytical_and_bowing_exact_conservation() -> None:
 
 
 def test_heterogeneous_2x2_symmetry_conservation_staggered_grids_nozzles_and_fuel() -> None:
-    """Núcleo 2×2 xadrez heterogêneo: simetria exata, conservação < 1e-12/1e-11, grades/bocais/varetas distintos."""
+    """Heterogeneous checkerboard 2x2 core: exact symmetry, < 1e-12/1e-11 conservation, distinct grids/nozzles/rods."""
     fluid = build_analytic_pwr_table()
     assy_std = PWRAssembly(
         n_rods=4,
@@ -169,7 +169,7 @@ def test_heterogeneous_2x2_symmetry_conservation_staggered_grids_nozzles_and_fue
         n_z=12,
         boundary_condition="symmetry",
     )
-    # Grades desalinhadas e com sobreposição parcial entre tipos A e B!
+    # Staggered and partially overlapping spacer grids between types A and B!
     grids_std = (
         SpacerGridSpec(z_center=0.60, strap_height=0.040, k_loss=0.80, loss_model="direct"),
         SpacerGridSpec(z_center=1.20, strap_height=0.040, k_loss=0.90, loss_model="direct"),
@@ -209,7 +209,7 @@ def test_heterogeneous_2x2_symmetry_conservation_staggered_grids_nozzles_and_fue
     assert core.is_heterogeneous
     assert set(core.assembly_type_names) == {"default", "lta"}
 
-    # Verifica conservação exata da perda K total das grades por canal mesmo em células subdivididas!
+    # Verify exact conservation of total grid loss K per channel even across subdivided cells!
     ch_std = core.get_slot(0, 0).channel_ids[0]
     ch_lta = core.get_slot(0, 1).channel_ids[0]
     assert float(np.sum(core.geometry.k_grid[:, ch_std])) == pytest.approx(0.80 + 0.90 + 0.80, rel=1e-13)
@@ -236,7 +236,7 @@ def test_heterogeneous_2x2_symmetry_conservation_staggered_grids_nozzles_and_fue
     assert metrics["energy_balance_error"] < 1e-11
 
     sums = {(s.ay, s.ax): s for s in core.summarize_by_assembly(sess.state, sess.fuel_state)}
-    # Simetria xadrez diagonal exata
+    # Exact diagonal checkerboard symmetry
     for a, b in (((0, 0), (1, 1)), ((0, 1), (1, 0))):
         assert sums[a].assembly_type == sums[b].assembly_type
         assert sums[a].mass_flow_in_kg_s == pytest.approx(sums[b].mass_flow_in_kg_s, rel=1e-6)
@@ -246,16 +246,16 @@ def test_heterogeneous_2x2_symmetry_conservation_staggered_grids_nozzles_and_fue
             sums[b].max_t_fuel_centerline_k, rel=1e-6
         )
 
-    # Física: LTA tem bocal inferior mais restritivo (K=3.0 vs 1.2) -> entra menos vazão no LTA!
+    # Physics: LTA has a more restrictive lower nozzle (K=3.0 vs. 1.2) -> lower mass flow enters LTA!
     assert sums[(0, 1)].mass_flow_in_kg_s < sums[(0, 0)].mass_flow_in_kg_s
-    # Física: LTA tem h_gap degradado (5500 vs 10000) -> T_UO2,cl estritamente maior no LTA!
+    # Physics: LTA has degraded h_gap (5500 vs. 10000) -> T_UO2,cl strictly higher in LTA!
     assert sums[(0, 1)].max_t_fuel_centerline_k > sums[(0, 0)].max_t_fuel_centerline_k + 40.0
 
 
 def test_heterogeneous_pin_by_pin_anomalous_swelling_bowing_axial_blockage_and_vtk(
     tmp_path: Path,
 ) -> None:
-    """Compara elemento normal vs. anômalo pino-a-pino (shared seam) com swelling, bowing, bloqueio axial e VTK."""
+    """Compare normal vs. anomalous pin-by-pin assembly (shared seam) with swelling, bowing, axial blockage, and VTK."""
     fluid = build_analytic_pwr_table()
     assy = PWRAssembly(
         n_rods=3,
@@ -319,22 +319,22 @@ def test_heterogeneous_pin_by_pin_anomalous_swelling_bowing_axial_blockage_and_v
     assert sums[(0, 1)].assembly_type == "anomalo"
     assert sums[(0, 0)].has_axial_blockage is False
     assert sums[(0, 1)].has_axial_blockage is True
-    # Elemento anômalo recebe menos vazão e aquece mais no pico local do subcanal comprimido/bloqueado
+    # Anomalous assembly receives less flow and runs hotter at the local peak of the compressed/blocked subchannel
     assert sums[(0, 1)].mass_flow_in_kg_s < sums[(0, 0)].mass_flow_in_kg_s
     assert sums[(0, 1)].t_out_max_k > sums[(0, 0)].t_out_max_k
 
-    # Verifica que o pino dilatado (1, 1) teve r_clad_outer expandido para 5.30 mm na condução 1D
+    # Verify swollen pin (1, 1) had r_clad_outer expanded to 5.30 mm in 1D conduction
     _, _, r_co_arr, _ = core.resolve_rod_fuel_arrays(fuel_spec)
     assert float(np.max(r_co_arr)) == pytest.approx(5.30e-3, rel=1e-12)
 
-    # Exportação VTK inclui campo `assembly_type_id`
+    # VTK export includes `assembly_type_id` field
     vtu_path = export_core_vtu(tmp_path / "het_core.vtu", core, sess.state, binary=False)
     vtu_txt = vtu_path.read_text(encoding="utf-8")
     assert 'Name="assembly_type_id"' in vtu_txt
 
 
 def test_heterogeneous_nonconforming_lattice_4x4_next_to_5x5() -> None:
-    """Valida interface não-conforme 1-para-N entre elemento 4×4 e elemento 5×5 no mesmo assembly_pitch."""
+    """Validate non-conforming 1-to-N interface between a 4x4 assembly and a 5x5 assembly with the same assembly_pitch."""
     fluid = build_analytic_pwr_table()
     assy_4 = PWRAssembly(
         n_rods=4,
@@ -365,9 +365,9 @@ def test_heterogeneous_nonconforming_lattice_4x4_next_to_5x5() -> None:
         assembly_type_map={(0, 1): "lattice_5x5"},
     ).build()
 
-    # 25 canais no 4x4 + 36 canais no 5x5 = 61 canais (sem fusão de faces incompatíveis)
+    # 25 channels in 4x4 + 36 channels in 5x5 = 61 channels (no merging of incompatible faces)
     assert core.geometry.n_ch == 25 + 36
-    # Confirma existência de gaps laterais cruzando a interface entre os 2 elementos
+    # Confirm existence of lateral gaps crossing the interface between the 2 assemblies
     g_cross = [
         g
         for g in range(core.geometry.n_gap)
@@ -396,8 +396,8 @@ def test_heterogeneous_nonconforming_lattice_4x4_next_to_5x5() -> None:
 
 
 def test_heterogeneous_yaml_round_trip_banana_and_official_example(tmp_path: Path) -> None:
-    """Valida preset/exemplo YAML heterogêneo end-to-end, round-trip YAML e diagnósticos 'banana'."""
-    # 1. Execução end-to-end do exemplo oficial `examples/full_core/core_heterogeneous_mixed.yaml`
+    """Validate heterogeneous YAML preset/example end-to-end, YAML round-trip, and 'banana' diagnostics."""
+    # 1. End-to-end run of the official example `examples/full_core/core_heterogeneous_mixed.yaml`
     ex_path = REPO_ROOT / "examples" / "full_core" / "core_heterogeneous_mixed.yaml"
     res = run_input_file(ex_path, output_dir=tmp_path / "het_ex_out")
     assert res.core_model is not None
@@ -413,7 +413,7 @@ def test_heterogeneous_yaml_round_trip_banana_and_official_example(tmp_path: Pat
     assert res.report.energy_balance_error < 1e-11
     assert res.report.all_constraints_satisfied
 
-    # Verifica metadados de tipo no CSV e no JSON
+    # Check type metadata in CSV and JSON
     with res.exported_files["assemblies_csv"].open(encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == 9
@@ -430,7 +430,7 @@ def test_heterogeneous_yaml_round_trip_banana_and_official_example(tmp_path: Pat
         "anomalo_deformado": 1,
     }
 
-    # 2. Round-trip YAML preserva todos os tipos, swelling, bowing, bloqueios axiais e overrides
+    # 2. YAML round-trip preserves all types, swelling, bowing, axial blockages, and overrides
     preset_sim = load_input(get_preset_path("full_core/core_heterogeneous_mixed"))
     rt_path = tmp_path / "het_roundtrip.yaml"
     preset_sim.to_yaml(rt_path)
@@ -443,7 +443,7 @@ def test_heterogeneous_yaml_round_trip_banana_and_official_example(tmp_path: Pat
     assert len(anom_rt.rod_bowing_offsets) == 2
     assert len(anom_rt.local_blockages) == 1
 
-    # 3. Diagnósticos "banana" em `assembly_types`, typo em nome de tipo e colisão por bowing
+    # 3. "banana" diagnostics on `assembly_types`, typo in type name, and bowing collision
     with pytest.raises(InputValidationError) as exc_b:
         SimulationInput.from_yaml(
             """
@@ -459,7 +459,7 @@ operating:
   total_mass_flow: 160 kg/s
 """
         )
-    assert "Ops! Isso não está certo em `geometry.assembly_types`" in str(exc_b.value)
+    assert "Oops! That's not right at `geometry.assembly_types`" in str(exc_b.value)
     assert "rod_bowing_offsets" in str(exc_b.value)
 
     with pytest.raises(InputValidationError) as exc_typo:
@@ -472,8 +472,8 @@ geometry:
 """
         )
     tmsg = str(exc_typo.value)
-    assert "Ops! Isso não está certo" in tmsg
-    assert "Você quis dizer `lta_fino_ifm`?" in tmsg
+    assert "Oops! That's not right" in tmsg
+    assert "Did you mean `lta_fino_ifm`?" in tmsg
 
     with pytest.raises(InputValidationError) as exc_col:
         SimulationInput.from_yaml(
@@ -501,4 +501,4 @@ operating:
   total_mass_flow: 6 kg/s
 """
         )
-    assert "Colisão física entre pinos" in str(exc_col.value)
+    assert "Physical collision between rods" in str(exc_col.value)

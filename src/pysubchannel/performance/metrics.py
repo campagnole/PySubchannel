@@ -14,7 +14,7 @@ from pysubchannel.core.state import SubchannelState
 
 @dataclass(frozen=True)
 class DesignLimits:
-    """Limites de projeto PWR (SI) para cálculo de margens de segurança e restrições Dakota."""
+    """PWR design limits (SI) for computing safety margins and Dakota constraints."""
 
     dnbr_min: float = 1.30
     t_fuel_centerline_max_k: float = 2800.0
@@ -25,34 +25,34 @@ class DesignLimits:
 
     def __post_init__(self) -> None:
         if self.dnbr_min <= 0.0:
-            raise ValueError("dnbr_min deve ser > 0.")
+            raise ValueError("dnbr_min must be > 0.")
         if self.t_fuel_centerline_max_k <= 273.15 or self.t_clad_outer_max_k <= 273.15:
-            raise ValueError("Limites de temperatura devem ser > 273.15 K.")
+            raise ValueError("Temperature limits must be > 273.15 K.")
         if self.delta_p_max_pa <= 0.0:
-            raise ValueError("delta_p_max_pa deve ser > 0 Pa.")
+            raise ValueError("delta_p_max_pa must be > 0 Pa.")
         if not (0.0 < self.max_void_limit <= 1.0):
-            raise ValueError("max_void_limit deve estar em (0, 1].")
+            raise ValueError("max_void_limit must be in (0, 1].")
         if self.max_velocity_m_s <= 0.0:
-            raise ValueError("max_velocity_m_s deve ser > 0 m/s.")
+            raise ValueError("max_velocity_m_s must be > 0 m/s.")
 
 
 @dataclass(frozen=True)
 class ReferenceBaseline:
-    """Referência de feixe liso (sem grades) para normalização do índice PEC de Webb."""
+    """Bare-bundle reference (without spacer grids) for normalizing the Webb PEC index."""
 
     htc_ref_w_m2k: float
     k_loss_ref: float
 
     def __post_init__(self) -> None:
         if self.htc_ref_w_m2k <= 0.0 or self.k_loss_ref <= 0.0:
-            raise ValueError("Valores de referência htc_ref_w_m2k e k_loss_ref devem ser > 0.")
+            raise ValueError("Reference values htc_ref_w_m2k and k_loss_ref must be > 0.")
 
 
 @dataclass(frozen=True)
 class PerformanceReport:
-    """Conjunto canônico de KPIs termohidráulicos, margens de segurança e figuras de mérito (SI)."""
+    """Canonical set of thermal-hydraulic KPIs, safety margins, and figures of merit (SI)."""
 
-    # KPIs termohidráulicos diretos
+    # Direct thermal-hydraulic KPIs
     min_dnbr: float
     max_t_fuel_centerline_k: float
     max_t_fuel_doppler_k: float
@@ -72,7 +72,7 @@ class PerformanceReport:
     total_power_w: float
     htc_mean_w_m2k: float
 
-    # Margens de segurança assinadas (>= 0: viável; < 0: violada)
+    # Signed safety margins (>= 0: feasible; < 0: violated)
     margin_dnbr: float
     margin_t_fuel_k: float
     margin_t_clad_k: float
@@ -81,12 +81,12 @@ class PerformanceReport:
     margin_velocity_m_s: float
     all_constraints_satisfied: bool
 
-    # Figuras de mérito compostas
+    # Composite figures of merit
     thermal_to_pumping_ratio: float
     dnbr_per_delta_p_kpa: float
     pec_index: float
 
-    # Diagnóstico numérico e de conservação
+    # Numerical and conservation diagnostics
     converged: bool
     mass_balance_error: float
     energy_balance_error: float
@@ -96,7 +96,7 @@ class PerformanceReport:
     wall_time_s: float
 
     def to_flat_dict(self) -> dict[str, float]:
-        """Retorna todas as métricas como dicionário escalar `str -> float` (para Dakota/CSV)."""
+        """Return all metrics as a scalar `str -> float` dictionary (for Dakota/CSV)."""
         raw = asdict(self)
         out: dict[str, float] = {}
         for k, v in raw.items():
@@ -121,11 +121,11 @@ def evaluate_performance(
     tol_energy_conservation: float = 1e-9,
     wall_time_s: float = 0.0,
 ) -> PerformanceReport:
-    """Avalia KPIs físicos, margens de segurança e índice PEC de Webb sobre um estado resolvido."""
+    """Evaluate physical KPIs, safety margins, and the Webb PEC index on a solved state."""
     lim = limits if limits is not None else DesignLimits()
     metrics = solver_metrics or {}
 
-    # 1. Erros globais de conservação de massa e energia
+    # 1. Global mass and energy conservation errors
     m_in = state.mass_flow[0, :]
     m_out = state.mass_flow[-1, :]
     m_in_tot = float(np.sum(m_in))
@@ -141,7 +141,7 @@ def evaluate_performance(
     res_h = float(metrics.get("res_enthalpy", 0.0))
     iterations = int(round(float(metrics.get("iterations", 0.0))))
 
-    # 2. Hidráulica, velocidade, perda de carga e potência de bombeamento
+    # 2. Hydraulics, velocity, pressure drop, and pumping power
     m_in_safe = max(m_in_tot, 1e-30)
     m_out_safe = max(m_out_tot, 1e-30)
     p_in_plenum = state.pressure[0, :] + state.pressure_drop_total[0, :]
@@ -160,7 +160,7 @@ def evaluate_performance(
     max_velocity_m_s = float(np.max(state.axial_velocity))
     avg_velocity_out_m_s = float(np.mean(state.axial_velocity[-1, :]))
 
-    # 3. Campos térmicos, vazio, DNBR e fatores de canal quente
+    # 3. Thermal fields, void fraction, DNBR, and hot-channel factors
     max_t_coolant_out_k = float(np.max(state.temperature[-1, :]))
     max_void_fraction = float(np.max(state.void_fraction))
 
@@ -195,7 +195,7 @@ def evaluate_performance(
         max_t_fuel_centerline_k = max_t_fuel_doppler_k
         htc_mean_w_m2k = 0.0
 
-    # 4. Figuras de mérito compostas (Q/W_pump, DNBR/ΔP e índice PEC de Webb)
+    # 4. Composite figures of merit (Q/W_pump, DNBR/ΔP, and Webb PEC index)
     thermal_to_pumping_ratio = total_power_w / max(abs(pumping_power_w), 1e-12)
     dnbr_per_delta_p_kpa = (
         min_dnbr / max(delta_p_core_pa * 1.0e-3, 1e-6) if min_dnbr < 1.0e5 else 0.0
@@ -206,8 +206,8 @@ def evaluate_performance(
         k_ratio = max(k_loss_total_avg / baseline.k_loss_ref, 1e-12)
         pec_index = htc_ratio / (k_ratio ** (1.0 / 3.0))
     else:
-        # Referência intrínseca de feixe liso: Nu/Nu_0 = média ponderada de htc_grid_mult
-        # e K_wall = K_tot - soma(K_grid_eff * phi2_grid_est)
+        # Intrinsic bare-bundle reference: Nu/Nu_0 = weighted average of htc_grid_mult
+        # and K_wall = K_tot - sum(K_grid_eff * phi2_grid_est)
         dz_w = geom.dz[:, None] / max(float(np.sum(geom.dz)), 1e-12)
         htc_ratio = float(np.sum(geom.htc_grid_mult * dz_w)) / max(geom.n_ch, 1)
         k_grid_sum = np.sum(state.k_grid_eff, axis=0)
@@ -216,7 +216,7 @@ def evaluate_performance(
         k_ratio = max(k_loss_total_avg / max(k_wall_avg, 1e-9), 1.0)
         pec_index = htc_ratio / (k_ratio ** (1.0 / 3.0))
 
-    # 5. Margens de segurança assinadas (>= 0: viável; < 0: violada)
+    # 5. Signed safety margins (>= 0: feasible; < 0: violated)
     margin_dnbr = min_dnbr - lim.dnbr_min
     margin_t_fuel_k = lim.t_fuel_centerline_max_k - max_t_fuel_centerline_k
     margin_t_clad_k = lim.t_clad_outer_max_k - max_t_clad_outer_k
@@ -290,13 +290,13 @@ def evaluate_performance(
 
 @dataclass(frozen=True)
 class SecondaryFlowProfile:
-    """Perfil axial da intensidade de escoamento secundário SF(z) (Santos, 2012, Eq. 3.34/3.60)."""
+    """Axial profile of secondary flow intensity SF(z)."""
 
-    z_mid: NDArray[np.float64]       # Elevação média dos volumes axiais [m], shape (n_z,)
-    sf_gap: NDArray[np.float64]      # Média ponderada por gap de |v_lat| / U_0 [-], shape (n_z,)
-    sf_rms: NDArray[np.float64]      # RMS ponderado por gap de |v_lat| / U_0 [-], shape (n_z,)
-    u_bulk_mean: float               # Velocidade axial média de referência U_0 [m/s]
-    v_lat_gap: NDArray[np.float64]   # Velocidade lateral por gap [m/s], shape (n_z, n_gap)
+    z_mid: NDArray[np.float64]       # Mid-plane elevation of axial volumes [m], shape (n_z,)
+    sf_gap: NDArray[np.float64]      # Gap-weighted mean of |v_lat| / U_0 [-], shape (n_z,)
+    sf_rms: NDArray[np.float64]      # Gap-weighted RMS of |v_lat| / U_0 [-], shape (n_z,)
+    u_bulk_mean: float               # Reference mean axial velocity U_0 [m/s]
+    v_lat_gap: NDArray[np.float64]   # Lateral velocity per gap [m/s], shape (n_z, n_gap)
 
 
 def compute_secondary_flow_profile(
@@ -306,11 +306,10 @@ def compute_secondary_flow_profile(
     gap_mask: NDArray[np.bool_] | None = None,
     u_ref: float | None = None,
 ) -> SecondaryFlowProfile:
-    """Calcula o perfil axial de escoamento secundário `SF(z)` sobre um estado convergido.
+    """Compute the axial secondary flow profile `SF(z)` on a converged state.
 
-    Segue a definição de intensidade de escoamento secundário de Santos (2012, Eqs. 3.34 e 3.60),
-    avaliando a velocidade lateral através dos gaps `v_lat = w / (rho_bar * s_g)` normalizada
-    pela velocidade axial média `U_0`.
+    Evaluates the lateral velocity across gaps `v_lat = w / (rho_bar * s_g)` normalized
+    by the mean axial velocity `U_0`.
     """
     n_z = geom.n_z
     n_gap = geom.n_gap
@@ -342,11 +341,11 @@ def compute_secondary_flow_profile(
     if gap_mask is not None:
         mask = np.asarray(gap_mask, dtype=np.bool_)
         if mask.shape != (n_gap,):
-            raise ValueError(f"gap_mask deve ter shape ({n_gap},), recebido {mask.shape}.")
+            raise ValueError(f"gap_mask must have shape ({n_gap},), got {mask.shape}.")
     else:
         mask = np.all(gap_w_2d > 0.0, axis=0)
 
-    # `state.cross_flow[n + 1, g]` armazena a vazão cruzada w [kg/(m.s)] do volume axial n
+    # `state.cross_flow[n + 1, g]` stores the cross-flow w [kg/(m.s)] of axial volume n
     w_vol = state.cross_flow[1:, :]
     rho_bar = 0.5 * (
         state.density[1:, geom.gap_from] + state.density[1:, geom.gap_to]

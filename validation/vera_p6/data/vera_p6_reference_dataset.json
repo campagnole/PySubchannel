@@ -1,0 +1,1148 @@
+{
+  "schema_version": 1,
+  "benchmark": "Test Case 2B — VERA Core Physics Benchmark Progression Problem 6 (3D HFP Single 17x17 PWR Assembly)",
+  "references": [
+    "Godfrey, A. T. (2014). VERA Core Physics Benchmark Progression Problem Specifications, CASL-U-2012-0131-004.",
+    "Kelly, D. J. et al. (2017). MC21/CTF and VERA multiphysics solutions to VERA core physics benchmark progression problems 6 and 7, NET 49(6), 1326-1338.",
+    "Aviles, B. N. et al. (2017). MC21/COBRA-IE and VERA-CS multiphysics solutions to VERA core physics benchmark problem #6, PNE 101, 338-351.",
+    "Yuan, X. et al. (2026). A coupled neutronics/thermal-hydraulics calculation method for PWRs based on OpenMC/COBRA-EN, Nuclear Techniques 49(6), 060603."
+  ],
+  "operating_conditions": {
+    "rated_power_w": 17670000.0,
+    "mass_flow_rate_kg_s": 85.98,
+    "bypass_flow_fraction_necp_spec": 0.09,
+    "system_pressure_pa": 15510000.0,
+    "inlet_temperature_k": 565.0,
+    "inlet_density_g_cm3": 0.743,
+    "soluble_boron_ppm": 1300.0,
+    "fuel_enrichment_wt_pct": 3.1,
+    "fuel_density_g_cm3": 10.257,
+    "relaxation_lambda": 0.5,
+    "nuclear_data_library": "ENDF/B-VIII.0",
+    "openmc_particles_per_gen": 2000000,
+    "openmc_batches": 500,
+    "openmc_inactive": 200
+  },
+  "geometry": {
+    "n_full": 17,
+    "n_quarter": 9,
+    "n_axial": 49,
+    "n_fuel_rods": 264,
+    "n_guide_tubes": 24,
+    "n_instrument_tubes": 1,
+    "pin_pitch_cm": 1.26,
+    "assembly_pitch_cm": 21.5,
+    "r_fuel_cm": 0.4096,
+    "r_clad_in_cm": 0.418,
+    "r_clad_out_cm": 0.475,
+    "r_gt_in_cm": 0.561,
+    "r_gt_out_cm": 0.602,
+    "r_it_in_cm": 0.559,
+    "r_it_out_cm": 0.605,
+    "z_fuel_bot_cm": 11.951,
+    "z_fuel_top_cm": 377.711,
+    "active_height_cm": 365.76,
+    "it_quarter_pos": [
+      0,
+      0
+    ],
+    "gt_quarter_positions": [
+      [
+        0,
+        3
+      ],
+      [
+        0,
+        6
+      ],
+      [
+        3,
+        0
+      ],
+      [
+        3,
+        3
+      ],
+      [
+        3,
+        6
+      ],
+      [
+        5,
+        5
+      ],
+      [
+        6,
+        0
+      ],
+      [
+        6,
+        3
+      ]
+    ],
+    "active_spacer_grids": [
+      {
+        "name": "Grid 1 (Inconel)",
+        "material": "inconel",
+        "z_mid_abs_cm": 13.884,
+        "z_mid_rel_cm": 1.933,
+        "height_cm": 3.866,
+        "mass_g": 1017.0,
+        "rho_g_cm3": 8.19,
+        "k_loss_ctf": 0.907
+      },
+      {
+        "name": "Grid 2 (Zirc-4)",
+        "material": "zirc4",
+        "z_mid_abs_cm": 75.2,
+        "z_mid_rel_cm": 63.249,
+        "height_cm": 3.81,
+        "mass_g": 875.0,
+        "rho_g_cm3": 6.56,
+        "k_loss_ctf": 0.9065
+      },
+      {
+        "name": "Grid 3 (Zirc-4)",
+        "material": "zirc4",
+        "z_mid_abs_cm": 127.4,
+        "z_mid_rel_cm": 115.449,
+        "height_cm": 3.81,
+        "mass_g": 875.0,
+        "rho_g_cm3": 6.56,
+        "k_loss_ctf": 0.9065
+      },
+      {
+        "name": "Grid 4 (Zirc-4)",
+        "material": "zirc4",
+        "z_mid_abs_cm": 179.6,
+        "z_mid_rel_cm": 167.649,
+        "height_cm": 3.81,
+        "mass_g": 875.0,
+        "rho_g_cm3": 6.56,
+        "k_loss_ctf": 0.9065
+      },
+      {
+        "name": "Grid 5 (Zirc-4)",
+        "material": "zirc4",
+        "z_mid_abs_cm": 231.8,
+        "z_mid_rel_cm": 219.849,
+        "height_cm": 3.81,
+        "mass_g": 875.0,
+        "rho_g_cm3": 6.56,
+        "k_loss_ctf": 0.9065
+      },
+      {
+        "name": "Grid 6 (Zirc-4)",
+        "material": "zirc4",
+        "z_mid_abs_cm": 284.0,
+        "z_mid_rel_cm": 272.049,
+        "height_cm": 3.81,
+        "mass_g": 875.0,
+        "rho_g_cm3": 6.56,
+        "k_loss_ctf": 0.9065
+      },
+      {
+        "name": "Grid 7 (Zirc-4)",
+        "material": "zirc4",
+        "z_mid_abs_cm": 336.2,
+        "z_mid_rel_cm": 324.249,
+        "height_cm": 3.81,
+        "mass_g": 875.0,
+        "rho_g_cm3": 6.56,
+        "k_loss_ctf": 0.9065
+      }
+    ],
+    "upper_plenum_spacer_grid": {
+      "name": "Grid 8 (Inconel)",
+      "material": "inconel",
+      "z_mid_abs_cm": 388.2,
+      "height_cm": 3.866,
+      "mass_g": 1017.0,
+      "rho_g_cm3": 8.19
+    },
+    "z_edges_rel_cm": [
+      0.0,
+      3.866,
+      12.077143,
+      20.288286,
+      28.499429,
+      36.710571,
+      44.921714,
+      53.132857,
+      61.344,
+      65.154,
+      73.219,
+      81.284,
+      89.349,
+      97.414,
+      105.479,
+      113.544,
+      117.354,
+      125.419,
+      133.484,
+      141.549,
+      149.614,
+      157.679,
+      165.744,
+      169.554,
+      177.619,
+      185.684,
+      193.749,
+      201.814,
+      209.879,
+      217.944,
+      221.754,
+      229.819,
+      237.884,
+      245.949,
+      254.014,
+      262.079,
+      270.144,
+      273.954,
+      282.019,
+      290.084,
+      298.149,
+      306.214,
+      314.279,
+      322.344,
+      326.154,
+      334.0752,
+      341.9964,
+      349.9176,
+      357.8388,
+      365.76
+    ],
+    "z_centers_rel_cm": [
+      1.933,
+      7.971572,
+      16.182714,
+      24.393858,
+      32.605,
+      40.816142,
+      49.027286,
+      57.238428,
+      63.249,
+      69.1865,
+      77.2515,
+      85.3165,
+      93.3815,
+      101.4465,
+      109.5115,
+      115.449,
+      121.3865,
+      129.4515,
+      137.5165,
+      145.5815,
+      153.6465,
+      161.7115,
+      167.649,
+      173.5865,
+      181.6515,
+      189.7165,
+      197.7815,
+      205.8465,
+      213.9115,
+      219.849,
+      225.7865,
+      233.8515,
+      241.9165,
+      249.9815,
+      258.0465,
+      266.1115,
+      272.049,
+      277.9865,
+      286.0515,
+      294.1165,
+      302.1815,
+      310.2465,
+      318.3115,
+      324.249,
+      330.1146,
+      338.0358,
+      345.957,
+      353.8782,
+      361.7994
+    ],
+    "is_spacer_grid_level": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "tolerances": {
+    "keff_pcm": 5.0,
+    "radial_power_pct": 0.25,
+    "vera3a_radial_power_pct": 0.25,
+    "axial_power_rms_pct": 0.5,
+    "coolant_outlet_c": 1.0,
+    "fuel_temp_min_k": -6.8,
+    "fuel_temp_max_k": 4.0
+  },
+  "keff_primary_ref": 1.16424,
+  "keff_primary_std": 2.6e-05,
+  "keff_mpact_ref": 1.1636,
+  "keff_benchmarks": [
+    {
+      "code": "MC21/COBRA-IE",
+      "keff": 1.16424,
+      "std": 2.6e-05,
+      "group": "MC Reference",
+      "source": "Kelly/Aviles 2017 (OpenMC/COBRA-EN T3)"
+    },
+    {
+      "code": "MC21/CTF",
+      "keff": 1.16424,
+      "std": 2.6e-05,
+      "group": "MC Reference",
+      "source": "Kelly et al. 2017 (Primary Baseline)"
+    },
+    {
+      "code": "OpenMC/COBRA-EN",
+      "keff": 1.16428,
+      "std": 5.1e-05,
+      "group": "MC Coupled",
+      "source": "Yuan et al. 2026 (Table 3)"
+    },
+    {
+      "code": "RMC/CTF",
+      "keff": 1.16433,
+      "std": 6.6e-05,
+      "group": "MC Coupled",
+      "source": "Yuan et al. 2026 (Table 3)"
+    },
+    {
+      "code": "MPACT/CTF",
+      "keff": 1.1636,
+      "std": null,
+      "group": "Deterministic",
+      "source": "NECP-X/SUBSC (Table 8)"
+    },
+    {
+      "code": "MC21/COBRA-IE (NECP)",
+      "keff": 1.16431,
+      "std": 3e-05,
+      "group": "MC Reference",
+      "source": "NECP-X/SUBSC (Table 8)"
+    },
+    {
+      "code": "NECP-X/SUBSC",
+      "keff": 1.16484,
+      "std": null,
+      "group": "Deterministic",
+      "source": "NECP-X/SUBSC (Table 8)"
+    },
+    {
+      "code": "MCNP6",
+      "keff": 1.165,
+      "std": null,
+      "group": "MC Coupled",
+      "source": "NECP-X/SUBSC (Table 8)"
+    },
+    {
+      "code": "nTRACER",
+      "keff": 1.16629,
+      "std": null,
+      "group": "Deterministic",
+      "source": "NECP-X/SUBSC (Table 8)"
+    },
+    {
+      "code": "McCARD",
+      "keff": 1.16782,
+      "std": 6e-05,
+      "group": "MC Coupled",
+      "source": "NECP-X/SUBSC (Table 8)"
+    }
+  ],
+  "radial_pin_power_coupled_9x9": {
+    "description": "9x9 quarter-assembly normalized pin power (row 0 = center/IT, row 8 = outer edge; null = GT/IT).",
+    "source": "Kelly et al. (2017); Yuan et al. (2026) Fig. 7",
+    "MC21_CTF": [
+      [
+        null,
+        1.0373,
+        1.0372,
+        null,
+        1.0354,
+        1.0323,
+        null,
+        1.0122,
+        0.9768
+      ],
+      [
+        1.0373,
+        1.0098,
+        1.0099,
+        1.0372,
+        1.0085,
+        1.0056,
+        1.0259,
+        0.988,
+        0.9725
+      ],
+      [
+        1.0372,
+        1.01,
+        1.0106,
+        1.0387,
+        1.0112,
+        1.0086,
+        1.0275,
+        0.988,
+        0.9718
+      ],
+      [
+        null,
+        1.0373,
+        1.0388,
+        null,
+        1.0448,
+        1.045,
+        null,
+        1.0114,
+        0.974
+      ],
+      [
+        1.0354,
+        1.0085,
+        1.0112,
+        1.045,
+        1.0318,
+        1.0512,
+        1.0362,
+        0.9832,
+        0.9649
+      ],
+      [
+        1.0324,
+        1.0056,
+        1.0085,
+        1.0451,
+        1.0511,
+        null,
+        1.0173,
+        0.9647,
+        0.9553
+      ],
+      [
+        null,
+        1.0262,
+        1.0275,
+        null,
+        1.0361,
+        1.0174,
+        0.9732,
+        0.9479,
+        0.9462
+      ],
+      [
+        1.012,
+        0.988,
+        0.9882,
+        1.0116,
+        0.9832,
+        0.9645,
+        0.9479,
+        0.9383,
+        0.9421
+      ],
+      [
+        0.9768,
+        0.9725,
+        0.9719,
+        0.9741,
+        0.965,
+        0.9555,
+        0.9463,
+        0.9423,
+        0.9479
+      ]
+    ],
+    "OpenMC_COBRA_EN": [
+      [
+        null,
+        1.035,
+        1.0352,
+        null,
+        1.0345,
+        1.0312,
+        null,
+        1.0114,
+        0.9769
+      ],
+      [
+        1.0356,
+        1.0093,
+        1.0098,
+        1.0355,
+        1.0091,
+        1.0059,
+        1.0253,
+        0.9888,
+        0.9736
+      ],
+      [
+        1.0359,
+        1.0104,
+        1.01,
+        1.0371,
+        1.011,
+        1.0092,
+        1.0261,
+        0.9889,
+        0.9734
+      ],
+      [
+        null,
+        1.0363,
+        1.0375,
+        null,
+        1.0437,
+        1.044,
+        null,
+        1.0101,
+        0.9756
+      ],
+      [
+        1.035,
+        1.0095,
+        1.0116,
+        1.0436,
+        1.0324,
+        1.0495,
+        1.0345,
+        0.9841,
+        0.9654
+      ],
+      [
+        1.0313,
+        1.0065,
+        1.0091,
+        1.0443,
+        1.0501,
+        null,
+        1.0165,
+        0.9659,
+        0.9568
+      ],
+      [
+        null,
+        1.0253,
+        1.0273,
+        null,
+        1.0355,
+        1.0168,
+        0.9741,
+        0.9491,
+        0.947
+      ],
+      [
+        1.0109,
+        0.9882,
+        0.9885,
+        1.0109,
+        0.9835,
+        0.966,
+        0.9493,
+        0.9394,
+        0.9436
+      ],
+      [
+        0.9773,
+        0.9729,
+        0.9732,
+        0.9754,
+        0.9656,
+        0.9568,
+        0.9479,
+        0.9436,
+        0.9493
+      ]
+    ]
+  },
+  "coolant_outlet_temp_c_9x9": {
+    "description": "9x9 quarter-assembly subchannel coolant outlet temperature in degC (row 0 = interior near IT, row 8 = corner/edge).",
+    "source": "Kelly et al. (2017); Yuan et al. (2026) Fig. 8",
+    "MC21_CTF": [
+      [
+        327.2,
+        328.2,
+        327.2,
+        327.2,
+        328.1,
+        326.9,
+        326.5,
+        326.7,
+        325.0
+      ],
+      [
+        328.2,
+        328.5,
+        328.2,
+        328.2,
+        328.4,
+        328.0,
+        327.5,
+        326.9,
+        325.0
+      ],
+      [
+        327.2,
+        328.2,
+        327.2,
+        327.3,
+        328.3,
+        327.0,
+        326.5,
+        326.7,
+        324.9
+      ],
+      [
+        327.2,
+        328.2,
+        327.3,
+        327.3,
+        328.3,
+        326.9,
+        326.4,
+        326.6,
+        324.8
+      ],
+      [
+        328.1,
+        328.4,
+        328.3,
+        328.3,
+        327.4,
+        326.7,
+        327.2,
+        326.5,
+        324.6
+      ],
+      [
+        326.9,
+        328.1,
+        327.0,
+        327.0,
+        326.7,
+        326.3,
+        326.9,
+        326.2,
+        324.3
+      ],
+      [
+        326.5,
+        327.5,
+        326.5,
+        326.4,
+        327.2,
+        326.9,
+        326.6,
+        325.8,
+        323.9
+      ],
+      [
+        326.8,
+        326.9,
+        326.7,
+        326.6,
+        326.5,
+        326.2,
+        325.8,
+        325.1,
+        323.3
+      ],
+      [
+        325.0,
+        325.0,
+        324.9,
+        324.8,
+        324.6,
+        324.3,
+        324.0,
+        323.3,
+        321.9
+      ]
+    ],
+    "OpenMC_COBRA_EN": [
+      [
+        327.9,
+        328.4,
+        327.8,
+        327.8,
+        328.1,
+        327.4,
+        326.6,
+        326.3,
+        325.1
+      ],
+      [
+        328.4,
+        328.6,
+        328.3,
+        328.2,
+        328.3,
+        327.8,
+        327.1,
+        326.4,
+        325.1
+      ],
+      [
+        327.9,
+        328.3,
+        327.8,
+        327.7,
+        327.9,
+        327.2,
+        326.5,
+        326.2,
+        325.0
+      ],
+      [
+        327.8,
+        328.2,
+        327.7,
+        327.3,
+        327.5,
+        326.6,
+        326.3,
+        326.1,
+        324.9
+      ],
+      [
+        328.1,
+        328.3,
+        327.9,
+        327.4,
+        326.9,
+        326.4,
+        326.7,
+        326.2,
+        324.9
+      ],
+      [
+        327.4,
+        327.8,
+        327.2,
+        326.6,
+        326.4,
+        326.4,
+        326.8,
+        326.0,
+        324.7
+      ],
+      [
+        326.6,
+        327.1,
+        326.5,
+        326.3,
+        326.7,
+        326.7,
+        326.5,
+        325.6,
+        324.3
+      ],
+      [
+        326.3,
+        326.4,
+        326.2,
+        326.1,
+        326.2,
+        326.0,
+        325.6,
+        324.7,
+        323.5
+      ],
+      [
+        325.1,
+        325.1,
+        325.0,
+        324.9,
+        324.9,
+        324.7,
+        324.3,
+        323.5,
+        322.8
+      ]
+    ],
+    "NECP_X_SUBSC_range_K": [
+      598.6,
+      601.9
+    ]
+  },
+  "radial_pin_power_vera3a_isothermal_9x9": {
+    "description": "9x9 quarter-assembly isothermal VERA Problem 3A standalone radial pin power (565 K, 0.743 g/cm3).",
+    "source": "Yuan et al. (2026) Fig. 4 (deviation range: -0.20% to +0.12%)",
+    "VERA_KENO_V": [
+      [
+        null,
+        1.0356,
+        1.0363,
+        null,
+        1.0355,
+        1.0318,
+        null,
+        1.0112,
+        0.9771
+      ],
+      [
+        1.0356,
+        1.0096,
+        1.01,
+        1.0364,
+        1.0091,
+        1.0061,
+        1.0256,
+        0.9883,
+        0.9729
+      ],
+      [
+        1.0363,
+        1.01,
+        1.0107,
+        1.0382,
+        1.0117,
+        1.0091,
+        1.0271,
+        0.9884,
+        0.9725
+      ],
+      [
+        null,
+        1.0365,
+        1.0382,
+        null,
+        1.0445,
+        1.0443,
+        null,
+        1.0109,
+        0.9746
+      ],
+      [
+        1.0354,
+        1.0091,
+        1.0117,
+        1.0443,
+        1.0317,
+        1.0505,
+        1.035,
+        0.9835,
+        0.9655
+      ],
+      [
+        1.0318,
+        1.0061,
+        1.0091,
+        1.0443,
+        1.0505,
+        null,
+        1.0166,
+        0.9656,
+        0.9559
+      ],
+      [
+        null,
+        1.0256,
+        1.0271,
+        null,
+        1.035,
+        1.0166,
+        0.9729,
+        0.9491,
+        0.9465
+      ],
+      [
+        1.0112,
+        0.9883,
+        0.9884,
+        1.0109,
+        0.9835,
+        0.9656,
+        0.9491,
+        0.9392,
+        0.9426
+      ],
+      [
+        0.9771,
+        0.9729,
+        0.9725,
+        0.9746,
+        0.9655,
+        0.9559,
+        0.9465,
+        0.9426,
+        0.9479
+      ]
+    ],
+    "OpenMC_standalone": [
+      [
+        null,
+        1.0353,
+        1.0353,
+        null,
+        1.0343,
+        1.0318,
+        null,
+        1.0114,
+        0.9774
+      ],
+      [
+        1.0361,
+        1.0082,
+        1.0105,
+        1.0356,
+        1.0073,
+        1.0063,
+        1.0252,
+        0.9881,
+        0.9725
+      ],
+      [
+        1.0356,
+        1.0095,
+        1.0111,
+        1.039,
+        1.011,
+        1.0086,
+        1.0258,
+        0.9878,
+        0.9724
+      ],
+      [
+        null,
+        1.0368,
+        1.0385,
+        null,
+        1.0442,
+        1.0443,
+        null,
+        1.0093,
+        0.9746
+      ],
+      [
+        1.0344,
+        1.0084,
+        1.0118,
+        1.0443,
+        1.0323,
+        1.0507,
+        1.0355,
+        0.9828,
+        0.9649
+      ],
+      [
+        1.0314,
+        1.0065,
+        1.0095,
+        1.0432,
+        1.0512,
+        null,
+        1.0162,
+        0.9636,
+        0.9544
+      ],
+      [
+        null,
+        1.0247,
+        1.0271,
+        null,
+        1.0349,
+        1.0161,
+        0.9734,
+        0.9493,
+        0.9454
+      ],
+      [
+        1.0118,
+        0.9889,
+        0.9882,
+        1.0104,
+        0.9843,
+        0.9651,
+        0.9484,
+        0.9394,
+        0.9409
+      ],
+      [
+        0.9783,
+        0.9721,
+        0.9715,
+        0.9749,
+        0.9668,
+        0.9556,
+        0.947,
+        0.9424,
+        0.9471
+      ]
+    ]
+  },
+  "picard_convergence_reference": {
+    "OpenMC_COBRA_EN": {
+      "source": "Yuan et al. (2026) Fig. 6",
+      "relaxation_lambda": 0.5,
+      "iterations": 9,
+      "final_rms_S": 0.00572,
+      "final_rms_Tf_C": 1.99,
+      "final_rms_Tc_C": 0.016,
+      "rms_U_order": 0.0001,
+      "plateau_fallback_used": true
+    },
+    "NECP_X_SUBSC": {
+      "source": "Test Case 2B spec Sec. 4.1 (deterministic tight coupling)",
+      "iterations": 7,
+      "keff_iter1": 1.16677,
+      "keff_iter7": 1.16484,
+      "final_delta_keff_pcm": -3.0,
+      "final_power_diff_pct": 0.1,
+      "final_fuel_temp_diff_k": 0.3
+    }
+  },
+  "axial_fuel_temp_reference_fig9": {
+    "is_digitized": true,
+    "source": "Digitized from Yuan et al. (2026) Fig. 9 (VERA / MC21-CTF, Pins 11, 41, 71; peak ~1115 K near axial level 25).",
+    "note": "Approximate digitized baseline for visual and diagnostic comparison; exact CTF table may differ slightly.",
+    "points": [
+      {
+        "z_cm": 0.0,
+        "T_ref_pin11_K": 625.0,
+        "T_ref_pin41_K": 628.0,
+        "T_ref_pin71_K": 620.0
+      },
+      {
+        "z_cm": 20.0,
+        "T_ref_pin11_K": 725.0,
+        "T_ref_pin41_K": 732.0,
+        "T_ref_pin71_K": 708.0
+      },
+      {
+        "z_cm": 45.0,
+        "T_ref_pin11_K": 835.0,
+        "T_ref_pin41_K": 846.0,
+        "T_ref_pin71_K": 808.0
+      },
+      {
+        "z_cm": 63.2,
+        "T_ref_pin11_K": 895.0,
+        "T_ref_pin41_K": 908.0,
+        "T_ref_pin71_K": 862.0
+      },
+      {
+        "z_cm": 85.0,
+        "T_ref_pin11_K": 982.0,
+        "T_ref_pin41_K": 996.0,
+        "T_ref_pin71_K": 944.0
+      },
+      {
+        "z_cm": 115.4,
+        "T_ref_pin11_K": 1020.0,
+        "T_ref_pin41_K": 1034.0,
+        "T_ref_pin71_K": 978.0
+      },
+      {
+        "z_cm": 140.0,
+        "T_ref_pin11_K": 1088.0,
+        "T_ref_pin41_K": 1105.0,
+        "T_ref_pin71_K": 1044.0
+      },
+      {
+        "z_cm": 156.0,
+        "T_ref_pin11_K": 1098.0,
+        "T_ref_pin41_K": 1116.0,
+        "T_ref_pin71_K": 1054.0
+      },
+      {
+        "z_cm": 167.6,
+        "T_ref_pin11_K": 1058.0,
+        "T_ref_pin41_K": 1075.0,
+        "T_ref_pin71_K": 1014.0
+      },
+      {
+        "z_cm": 195.0,
+        "T_ref_pin11_K": 1068.0,
+        "T_ref_pin41_K": 1086.0,
+        "T_ref_pin71_K": 1025.0
+      },
+      {
+        "z_cm": 219.8,
+        "T_ref_pin11_K": 1004.0,
+        "T_ref_pin41_K": 1020.0,
+        "T_ref_pin71_K": 965.0
+      },
+      {
+        "z_cm": 248.0,
+        "T_ref_pin11_K": 980.0,
+        "T_ref_pin41_K": 995.0,
+        "T_ref_pin71_K": 944.0
+      },
+      {
+        "z_cm": 272.0,
+        "T_ref_pin11_K": 895.0,
+        "T_ref_pin41_K": 908.0,
+        "T_ref_pin71_K": 865.0
+      },
+      {
+        "z_cm": 300.0,
+        "T_ref_pin11_K": 835.0,
+        "T_ref_pin41_K": 846.0,
+        "T_ref_pin71_K": 810.0
+      },
+      {
+        "z_cm": 324.2,
+        "T_ref_pin11_K": 748.0,
+        "T_ref_pin41_K": 755.0,
+        "T_ref_pin71_K": 732.0
+      },
+      {
+        "z_cm": 365.76,
+        "T_ref_pin11_K": 612.0,
+        "T_ref_pin41_K": 615.0,
+        "T_ref_pin71_K": 608.0
+      }
+    ]
+  }
+}

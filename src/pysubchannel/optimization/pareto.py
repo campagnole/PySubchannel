@@ -17,8 +17,19 @@ from pysubchannel.optimization.case_spec import (
 from pysubchannel.optimization.evaluator import EvaluationRecord
 
 
+def _objective_canonical_value(raw: float, obj: ResponseSpec) -> float:
+    """Transform objective scalar into canonical minimization form."""
+    sense = obj.sense.strip().lower()
+    if sense == "maximize":
+        return -raw
+    if sense == "target":
+        tv = 0.0 if obj.target_value is None else float(obj.target_value)
+        return abs(raw - tv)
+    return raw
+
+
 def _extract_response_value(rec: EvaluationRecord, resp: ResponseSpec) -> float | None:
-    """Extrai valor escalar finito de uma resposta a partir de `rec.responses` ou `rec.metrics`."""
+    """Extract a finite scalar response value from `rec.responses` or `rec.metrics`."""
     raw: float | None = None
     if rec.responses is not None and resp.name in rec.responses:
         raw = float(rec.responses[resp.name])
@@ -32,12 +43,12 @@ def _extract_response_value(rec: EvaluationRecord, resp: ResponseSpec) -> float 
 
 
 def constraint_violation_score(rec: EvaluationRecord, spec: OptimizationCaseSpec) -> float:
-    """Calcula violação quadrática normalizada V(x) >= 0 (DesignLimits + ResponseSpec constraints)."""
+    """Compute normalized quadratic violation V(x) >= 0 (DesignLimits + ResponseSpec constraints)."""
     if rec.status != "OK":
         return 1.0e9
 
     viol = 0.0
-    # 1. Margens de DesignLimits (negativas quando violadas)
+    # 1. DesignLimits margins (negative when violated)
     for mkey_name, scale_ref in (
         ("margin_dnbr", 1.0),
         ("margin_t_fuel_k", 100.0),
@@ -50,7 +61,7 @@ def constraint_violation_score(rec: EvaluationRecord, spec: OptimizationCaseSpec
         if math.isfinite(mval) and mval < 0.0:
             viol += (abs(mval) / scale_ref) ** 2
 
-    # 2. Restrições explícitas declaradas em spec.responses (kind == "constraint")
+    # 2. Explicit constraints declared in spec.responses (kind == "constraint")
     for c in spec.constraints:
         val = _extract_response_value(rec, c)
         if val is None:
@@ -67,7 +78,7 @@ def constraint_violation_score(rec: EvaluationRecord, spec: OptimizationCaseSpec
 
 
 def record_is_feasible(rec: EvaluationRecord, spec: OptimizationCaseSpec) -> bool:
-    """Verifica se `rec` é OK e satisfaz tanto `DesignLimits` quanto `spec.constraints`."""
+    """Check whether `rec` is OK and satisfies both `DesignLimits` and `spec.constraints`."""
     if rec.status != "OK" or not rec.all_constraints_satisfied:
         return False
     for c in spec.constraints:
@@ -89,7 +100,7 @@ def dominates(
     viol_b: float = 0.0,
     tol: float = 1e-12,
 ) -> bool:
-    """Dominância de Pareto restrita (Deb, 2002) em forma canônica de minimização."""
+    """Constrained Pareto dominance (Deb, 2002) in canonical minimization form."""
     feas_a = viol_a <= tol
     feas_b = viol_b <= tol
     if feas_a and not feas_b:
@@ -99,7 +110,7 @@ def dominates(
     if not feas_a and not feas_b:
         return viol_a < viol_b - tol
 
-    # Ambos viáveis: dominância de Pareto clássica
+    # Both feasible: classical Pareto dominance
     no_worse = bool(np.all(a <= b + tol))
     strictly_better = bool(np.any(a < b - tol))
     return no_worse and strictly_better
@@ -111,7 +122,7 @@ def non_dominated_sort(
     *,
     tol: float = 1e-12,
 ) -> list[list[int]]:
-    """Ordenação não-dominada de Deb (NSGA-II) retornando listas de índices por frente."""
+    """Deb's non-dominated sorting (NSGA-II) returning index lists per front."""
     n = int(obj_min.shape[0])
     if n == 0:
         return []
@@ -154,7 +165,7 @@ def non_dominated_sort(
 
 
 def crowding_distance(obj_min: np.ndarray, front_indices: Sequence[int]) -> np.ndarray:
-    """Distância de aglomeração (crowding distance) de Deb para preservação de diversidade."""
+    """Deb's crowding distance for diversity preservation."""
     k = len(front_indices)
     if k == 0:
         return np.empty(0, dtype=np.float64)
@@ -179,7 +190,7 @@ def crowding_distance(obj_min: np.ndarray, front_indices: Sequence[int]) -> np.n
 
 
 def _hypervolume_2d_norm(pts: np.ndarray) -> float:
-    """Hipervolume exato em [0, 1]^2 dominado por `pts` em relação ao nadir (1, 1)."""
+    """Exact hypervolume in [0, 1]^2 dominated by `pts` relative to nadir (1, 1)."""
     if pts.shape[0] == 0:
         return 0.0
     order = np.lexsort((pts[:, 1], pts[:, 0]))
@@ -199,14 +210,14 @@ def _hypervolume_2d_norm(pts: np.ndarray) -> float:
 
 
 def compute_normalized_hypervolume(norm_pts: np.ndarray) -> float:
-    """Hipervolume dominado no cubo normalizado [0, 1]^M em relação ao nadir (1, ..., 1)."""
+    """Dominated hypervolume in the normalized cube [0, 1]^M relative to nadir (1, ..., 1)."""
     n_pts, n_obj = norm_pts.shape
     if n_pts == 0 or n_obj < 2:
         return 0.0
     if n_obj == 2:
         return _hypervolume_2d_norm(norm_pts)
     if n_obj == 3:
-        # Fatiamento exato ao longo do 3º objetivo reduzindo cada fatia a 2D exato
+        # Exact slicing along the 3rd objective, reducing each slice to exact 2D
         order = np.argsort(norm_pts[:, 2], kind="mergesort")
         pts = np.clip(norm_pts[order], 0.0, 1.0)
         hv = 0.0
@@ -217,7 +228,7 @@ def compute_normalized_hypervolume(norm_pts: np.ndarray) -> float:
                 hv += (z_next - z_cur) * _hypervolume_2d_norm(pts[: i + 1, :2])
         return float(max(0.0, min(1.0, hv)))
 
-    # M >= 4: amostragem determinística fixa em [0, 1]^M
+    # M >= 4: fixed deterministic sampling in [0, 1]^M
     rng = np.random.default_rng(0)
     samples = rng.random((4096, n_obj))
     dominated = np.zeros(samples.shape[0], dtype=np.bool_)
@@ -228,7 +239,7 @@ def compute_normalized_hypervolume(norm_pts: np.ndarray) -> float:
 
 @dataclass(frozen=True)
 class ParetoAnalysis:
-    """Resultado completo da análise multi-objetivo (Frente de Pareto + ótimo indicado)."""
+    """Complete result of the multi-objective analysis (Pareto front + recommended optimum)."""
 
     objectives: tuple[ResponseSpec, ...]
     front: tuple[EvaluationRecord, ...]
@@ -282,11 +293,11 @@ def compute_pareto_analysis(
     selection_method: str | None = None,
     tol: float = 1e-12,
 ) -> ParetoAnalysis:
-    """Extrai a Frente de Pareto não-dominada e indica o ponto ótimo de compromisso."""
+    """Extract the non-dominated Pareto front and identify the compromise optimum."""
     method = (selection_method or spec.pareto_selection or "utopia").strip().lower()
     if method not in VALID_PARETO_SELECTIONS:
         raise ValueError(
-            f"Critério de seleção Pareto inválido: '{method}'. "
+            f"Invalid Pareto selection criterion: '{method}'. "
             f"Use {sorted(VALID_PARETO_SELECTIONS)}."
         )
 
@@ -305,7 +316,7 @@ def compute_pareto_analysis(
             uses_infeasible_fallback=False,
         )
 
-    # Filtra registros válidos com todos os objetivos finitos
+    # Filter valid records with finite values for all objectives
     valid_recs: list[EvaluationRecord] = []
     valid_raw: list[list[float]] = []
     for rec in records:
@@ -337,7 +348,7 @@ def compute_pareto_analysis(
             uses_infeasible_fallback=False,
         )
 
-    # Prioridade estrita de viabilidade (Deb): usa apenas viáveis se houver >= 1
+    # Strict feasibility priority (Deb): use only feasible points when >= 1 exists
     feas_mask = [record_is_feasible(r, spec) for r in valid_recs]
     uses_fallback = not any(feas_mask)
     if uses_fallback:
@@ -350,16 +361,15 @@ def compute_pareto_analysis(
             dtype=np.float64,
         )
 
-    signs = np.array(
-        [-1.0 if obj.sense.strip().lower() == "maximize" else 1.0 for obj in objectives],
-        dtype=np.float64,
-    )
-    pool_min = pool_raw * signs[None, :]
+    pool_min = np.empty_like(pool_raw)
+    for m_idx, obj in enumerate(objectives):
+        for r_idx in range(pool_raw.shape[0]):
+            pool_min[r_idx, m_idx] = _objective_canonical_value(float(pool_raw[r_idx, m_idx]), obj)
 
     fronts = non_dominated_sort(pool_min, tol=tol)
     front_idx = fronts[0] if fronts else []
 
-    # Ordena a frente de forma determinística pelo 1º objetivo bruto (ideal para gráficos 2D)
+    # Deterministically sort the front by the raw 1st objective (ideal for 2D plots)
     front_idx.sort(
         key=lambda idx: (
             tuple(float(pool_raw[idx, m]) for m in range(len(objectives))),
@@ -371,15 +381,24 @@ def compute_pareto_analysis(
     front_recs = tuple(pool_recs[idx] for idx in front_idx)
     front_min = pool_min[front_idx, :]
 
-    # Pontos Utopia (ideal) e Nadir sobre a Frente de Pareto
+    # Utopia (ideal) and Nadir points on the Pareto front
     u_min = np.min(front_min, axis=0)
     n_min = np.max(front_min, axis=0)
-    utopia_raw = u_min * signs
-    nadir_raw = n_min * signs
-    utopia_point = {obj.name: float(utopia_raw[m]) for m, obj in enumerate(objectives)}
-    nadir_point = {obj.name: float(nadir_raw[m]) for m, obj in enumerate(objectives)}
+    utopia_point: dict[str, float] = {}
+    nadir_point: dict[str, float] = {}
+    for m, obj in enumerate(objectives):
+        sense = obj.sense.strip().lower()
+        if sense == "maximize":
+            utopia_point[obj.name] = float(-u_min[m])
+            nadir_point[obj.name] = float(-n_min[m])
+        elif sense == "target":
+            utopia_point[obj.name] = float(obj.target_value) if obj.target_value is not None else float(u_min[m])
+            nadir_point[obj.name] = float(n_min[m])
+        else:
+            utopia_point[obj.name] = float(u_min[m])
+            nadir_point[obj.name] = float(n_min[m])
 
-    # Normalização para [0, 1]^M (0 = utopia, 1 = nadir)
+    # Normalize to [0, 1]^M (0 = utopia, 1 = nadir)
     spans = n_min - u_min
     norm_pts = np.zeros_like(front_min)
     for m in range(len(objectives)):
@@ -391,14 +410,14 @@ def compute_pareto_analysis(
     weights = np.array([obj.weight for obj in objectives], dtype=np.float64)
     w_norm = weights / float(np.sum(weights))
 
-    # Distância ponderada L2 à Utopia para todos os pontos da frente
+    # Weighted L2 distance to Utopia for all points on the front
     d_plus = np.sqrt(np.sum(w_norm[None, :] * np.square(norm_pts), axis=1))
     d_minus = np.sqrt(np.sum(w_norm[None, :] * np.square(1.0 - norm_pts), axis=1))
     utopia_distances = {
         front_recs[i].eval_id: float(d_plus[i]) for i in range(len(front_recs))
     }
 
-    # Critério de seleção do ótimo indicado (quanto menor o `rank_key`, melhor)
+    # Selection criterion for the recommended optimum (smaller score is better for utopia/weighted_sum)
     selection_scores: dict[str, float] = {}
     if len(front_recs) == 1:
         best_pos = 0
@@ -420,7 +439,7 @@ def compute_pareto_analysis(
     else:  # "knee"
         if len(front_recs) >= 3 and len(objectives) >= 2:
             if len(objectives) == 2:
-                # Corda ligando os pontos âncora extremos (min norm_0 e min norm_1)
+                # Chord connecting the extreme anchor points (min norm_0 and min norm_1)
                 idx_a = int(np.argmin(norm_pts[:, 0]))
                 idx_b = int(np.argmin(norm_pts[:, 1]))
                 pa = norm_pts[idx_a]
@@ -428,14 +447,14 @@ def compute_pareto_analysis(
                 v = pb - pa
                 v_norm = float(np.linalg.norm(v))
                 if v_norm > 1e-12:
-                    # Distância com sinal para dentro (em direção à utopia (0, 0))
-                    # Em 2D com pa próximo a (0, 1) e pb próximo a (1, 0), v = (+, -)
+                    # Signed inward distance (toward utopia (0, 0))
+                    # In 2D with pa near (0, 1) and pb near (1, 0), v = (+, -)
                     cross = v[0] * (norm_pts[:, 1] - pa[1]) - v[1] * (norm_pts[:, 0] - pa[0])
                     knee_dist = -cross / v_norm
                 else:
                     knee_dist = -d_plus
             else:
-                # Em M >= 3, distância ao hiperplano normalizado sum(f_hat) = 1 em direção à utopia
+                # For M >= 3, distance to the normalized hyperplane sum(f_hat) = 1 toward utopia
                 knee_dist = (1.0 - np.sum(norm_pts, axis=1)) / math.sqrt(float(len(objectives)))
 
             if float(np.max(knee_dist)) > 1e-9:
@@ -475,7 +494,7 @@ def write_pareto_csv(
     spec: OptimizationCaseSpec,
     pareto: ParetoAnalysis,
 ) -> Path:
-    """Exporta a Frente de Pareto ordenada em CSV com marcação do ótimo indicado."""
+    """Export the ordered Pareto front to CSV, marking the recommended optimum."""
     dst = Path(path)
     dst.parent.mkdir(parents=True, exist_ok=True)
 
