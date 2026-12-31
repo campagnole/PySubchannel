@@ -1015,8 +1015,10 @@ def _compile_grid_loss_for_channels(
     re_dependent = bool(meta.get_extra("re_dependent", False))
     kernel = meta.kernel
 
-    k_static = np.zeros(n_ch, dtype=np.float64)
-    params_ch = np.zeros((n_ch, N_CHUN_OH_PARAMS), dtype=np.float64)
+    k_static: NDArray[np.float64] = np.zeros(n_ch, dtype=np.float64)
+    params_ch: NDArray[np.float64] = np.zeros((n_ch, N_CHUN_OH_PARAMS), dtype=np.float64)
+    eps_vec: NDArray[np.float64]
+    vane_ev_vec: NDArray[np.float64]
 
     if lm == "direct":
         k_vec = _resolve_channel_vector(
@@ -1130,8 +1132,8 @@ def _compile_grid_loss_for_channels(
         )
         vane_ev_vec = np.full(n_ch, grid.effective_vane_eps, dtype=np.float64)
         if active_mask is not None:
-            eps_vec = np.where(active_mask, eps_vec, 0.0)
-            vane_ev_vec = np.where(active_mask, vane_ev_vec, 0.0)
+            eps_vec = np.asarray(np.where(active_mask, eps_vec, 0.0), dtype=np.float64)
+            vane_ev_vec = np.asarray(np.where(active_mask, vane_ev_vec, 0.0), dtype=np.float64)
     else:
         scale_vec = _resolve_channel_vector(1.0, n_ch, ch_labels, factors_map, None)
         (
@@ -1164,8 +1166,8 @@ def _compile_grid_loss_for_channels(
                 0.89,
             )
         if active_mask is not None:
-            eps_vec = np.where(active_mask, eps_vec, 0.0)
-            vane_ev_vec = np.where(active_mask, vane_ev_vec, 0.0)
+            eps_vec = np.asarray(np.where(active_mask, eps_vec, 0.0), dtype=np.float64)
+            vane_ev_vec = np.asarray(np.where(active_mask, vane_ev_vec, 0.0), dtype=np.float64)
 
     theta_rad = math.radians(grid.vane_angle_deg) if grid.has_vanes else 0.0
     for i in range(n_ch):

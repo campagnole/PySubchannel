@@ -572,8 +572,10 @@ class SurrogateBundleDriver:
             self._enr_m = enr_full[self._center :, self._center :]
         else:
             self._enr_m = enr_full
-        self._t_fuel = np.full((spec.n_axial, spec.n_xy, spec.n_xy), spec.t_fuel_init_k, dtype=np.float64)
-        self._rho_cool = np.full(
+        self._t_fuel: NDArray[np.float64] = np.full(
+            (spec.n_axial, spec.n_xy, spec.n_xy), spec.t_fuel_init_k, dtype=np.float64
+        )
+        self._rho_cool: NDArray[np.float64] = np.full(
             (spec.n_axial, spec.n_xy, spec.n_xy), spec.rho_cool_init_g_cm3 * 1.0e3, dtype=np.float64
         )
         self._boron_ppm = float(spec.boron_ppm)
@@ -912,7 +914,7 @@ def _run_coupled_inner_loop(
     last_m_err = 0.0
     last_e_err = 0.0
     last_metrics: dict[str, float] = {}
-    last_p_full = np.zeros((n_z_th, n_rods, n_rods), dtype=np.float64)
+    last_p_full: NDArray[np.float64] = np.zeros((n_z_th, n_rods, n_rods), dtype=np.float64)
     last_flux_2g: FuelFlux2GResult | None = None
     converged = False
 
@@ -1234,7 +1236,7 @@ def run_openmc_workflow(
 
     all_coupling_hist: list[dict[str, Any]] = []
     burnup_hist: list[dict[str, Any]] = []
-    last_p_full = np.zeros((sess.geom.n_z, spec.n_rods, spec.n_rods), dtype=np.float64)
+    last_p_full: NDArray[np.float64] = np.zeros((sess.geom.n_z, spec.n_rods, spec.n_rods), dtype=np.float64)
     last_flux_2g: FuelFlux2GResult | None = None
     burnup_arr_j_kg: NDArray[np.float64] | None = None
     converged = False

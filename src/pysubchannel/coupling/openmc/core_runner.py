@@ -526,8 +526,12 @@ class SurrogateCoreDriver:
             self._zone_rad_fac[z.zone_id] = helm * math.pow(max(z.enrichment_wt, 0.1) / self._zone_enr_mean, 0.75)
             self._zone_rcca_ins[z.zone_id] = float(slot_by_idx[z.slot_index].rcca_insertion) if spec.control_rods_enabled else 0.0
 
-        self._t_fuel = np.full((spec.n_axial, spec.n_zones), spec.t_fuel_init_k, dtype=np.float64)
-        self._rho_cool = np.full((spec.n_axial, spec.n_zones), spec.rho_cool_init_g_cm3 * 1.0e3, dtype=np.float64)
+        self._t_fuel: NDArray[np.float64] = np.full(
+            (spec.n_axial, spec.n_zones), spec.t_fuel_init_k, dtype=np.float64
+        )
+        self._rho_cool: NDArray[np.float64] = np.full(
+            (spec.n_axial, spec.n_zones), spec.rho_cool_init_g_cm3 * 1.0e3, dtype=np.float64
+        )
         self._boron_ppm = float(spec.boron_ppm)
         self._burnup_mwd_kg = 0.0
 
@@ -1039,7 +1043,7 @@ def _run_core_coupled_inner_loop(
     rms_tc_hist: list[float] = []
 
     history: list[dict[str, Any]] = []
-    last_p_zone = np.zeros((spec.n_axial, spec.n_zones), dtype=np.float64)
+    last_p_zone: NDArray[np.float64] = np.zeros((spec.n_axial, spec.n_zones), dtype=np.float64)
     last_fth: NDArray[np.float64] | None = None
     last_ffa: NDArray[np.float64] | None = None
     last_frat: NDArray[np.float64] | None = None
@@ -1250,7 +1254,7 @@ def run_openmc_core_workflow(
 
     all_coupling_hist: list[dict[str, Any]] = []
     burnup_hist: list[dict[str, Any]] = []
-    last_p_zone = np.zeros((spec.n_axial, spec.n_zones), dtype=np.float64)
+    last_p_zone: NDArray[np.float64] = np.zeros((spec.n_axial, spec.n_zones), dtype=np.float64)
     last_fth: NDArray[np.float64] | None = None
     last_ffa: NDArray[np.float64] | None = None
     last_frat: NDArray[np.float64] | None = None
