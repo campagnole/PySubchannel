@@ -86,6 +86,12 @@ def is_dakota_wsl_available(distro: str | None = None) -> bool:
 
 def _win_to_wsl_path(path: str | Path) -> str:
     """Convert a Windows path (`D:\\foo\\bar`) to its WSL mount path (`/mnt/d/foo/bar`)."""
+    raw_in = str(path).strip()
+    m_in = re.match(r"^([A-Za-z]):[\\/](.*)$", raw_in)
+    if m_in:
+        drive = m_in.group(1).lower()
+        rest = m_in.group(2).replace("\\", "/")
+        return f"/mnt/{drive}/{rest}"
     raw = str(Path(path).resolve())
     m = re.match(r"^([A-Za-z]):[\\/](.*)$", raw)
     if not m:

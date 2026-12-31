@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import yaml
 
+from pysubchannel.backends.base import SolverConfig
 from pysubchannel.config import (
     AssemblyPresetConfig,
     CoolantConfig,
@@ -53,8 +54,9 @@ def test_bundle_end_nozzles_increase_dp_with_exact_conservation_and_2x2_symmetry
     )
     assert noz_assy.total_axial_length == pytest.approx(3.24, abs=1e-12)
 
-    s_base = SubchannelSession.from_assembly(base_assy, fluid)
-    s_noz = SubchannelSession.from_assembly(noz_assy, fluid)
+    tight_cfg = SolverConfig(max_outer_iter=200, tol_pressure=1.0e-10, tol_enthalpy=1.0e-10)
+    s_base = SubchannelSession.from_assembly(base_assy, fluid, config=tight_cfg)
+    s_noz = SubchannelSession.from_assembly(noz_assy, fluid, config=tight_cfg)
 
     for s, assy in ((s_base, base_assy), (s_noz, noz_assy)):
         m_in = 3200.0 * s.geom.area

@@ -1576,17 +1576,29 @@ def _auto_detect_backend(nuclear_data: str | None, docker_image: str, openmc_exe
 
 def _build_fluid_for_vera_p6(run_dir: Path, p_out: float, t_inlet: float) -> tuple[FluidTable2D, str]:
     cache = run_dir / "fluid_iapws_vera_p6.npz"
-    tbl = build_or_load_iapws_table(
-        cache,
-        p_min=13.0e6,
-        p_max=17.5e6,
-        n_p=30,
-        h_min=1.10e6,
-        h_max=2.70e6,
-        n_h=166,
-    )
+    try:
+        tbl = build_or_load_iapws_table(
+            cache,
+            p_min=13.0e6,
+            p_max=17.5e6,
+            n_p=30,
+            h_min=1.10e6,
+            h_max=2.70e6,
+            n_h=166,
+        )
+        label = "iapws_npz"
+    except ImportError:
+        offline_npz = REPO_ROOT / "validation" / "psbt" / "data" / "iapws_psbt_full.npz"
+        if offline_npz.is_file():
+            tbl = FluidTable2D.load_npz(offline_npz)
+            label = "iapws_offline_npz"
+        else:
+            from pysubchannel.core.properties import build_analytic_pwr_table
+
+            tbl = build_analytic_pwr_table(constant_properties=False)
+            label = "analytic"
     _ = enthalpy_from_pt(tbl, p_out, t_inlet)
-    return tbl, "iapws_npz"
+    return tbl, label
 
 
 def _quarter_pin_id_1based(qr: int, qc: int) -> int:

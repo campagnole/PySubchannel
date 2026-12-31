@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from pysubchannel.core.state import FluidTable2D
 from pysubchannel.coupling import (
     detect_convergence_plateau,
     evaluate_hierarchical_convergence,
@@ -31,6 +32,7 @@ TC2B_YAML = REPO_ROOT / "examples" / "multiphysics_coupling" / "test_case_2b_ver
 TC2B_SCRIPT = REPO_ROOT / "examples" / "multiphysics_coupling" / "run_test_case_2b_vera_p6_openmc.py"
 VERA_REF_JSON = REPO_ROOT / "validation" / "vera_p6" / "data" / "vera_p6_reference_dataset.json"
 VERA_VALIDATE_SCRIPT = REPO_ROOT / "validation" / "vera_p6" / "scripts" / "validate_vera_p6.py"
+OFFLINE_IAPWS_NPZ = REPO_ROOT / "validation" / "psbt" / "data" / "iapws_psbt_full.npz"
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -100,7 +102,15 @@ def test_vera_p6_yaml_validates_exact_49_mesh_and_gate3_standalone() -> None:
     assert sim.mode == "bundle"
     assert sim.bundle is not None and sim.bundle.n_rods == 17
 
-    built = build_simulation(sim)
+    # Use embedded offline IAPWS-IF97 table when CoolProp is not installed (e.g., minimal CI)
+    if importlib.util.find_spec("CoolProp") is None and OFFLINE_IAPWS_NPZ.is_file():
+        built = build_simulation(
+            sim,
+            fluid_table=FluidTable2D.load_npz(OFFLINE_IAPWS_NPZ),
+            fluid_source_label="iapws_offline_npz",
+        )
+    else:
+        built = build_simulation(sim)
     sess = built.session
     assert sess.geom.n_ch == 324
     assert sess.geom.n_z == 49
@@ -163,7 +173,15 @@ def test_quarter_unfold_fold_exact_conservation_and_symmetry() -> None:
 def test_guide_tube_feedback_active_mask_and_plateau_fallback() -> None:
     """Validate distinct GT radius, active-power renormalization, mask, and plateau detection."""
     sim = SimulationInput.from_file(TC2B_YAML)
-    built = build_simulation(sim)
+    # Use embedded offline IAPWS-IF97 table when CoolProp is not installed (e.g., minimal CI)
+    if importlib.util.find_spec("CoolProp") is None and OFFLINE_IAPWS_NPZ.is_file():
+        built = build_simulation(
+            sim,
+            fluid_table=FluidTable2D.load_npz(OFFLINE_IAPWS_NPZ),
+            fluid_source_label="iapws_offline_npz",
+        )
+    else:
+        built = build_simulation(sim)
     sess = built.session
 
     # 1. Feedback uses GT radius (6.02 mm) at (8,8) -> different A_ov than a fuel rod (4.75 mm)
