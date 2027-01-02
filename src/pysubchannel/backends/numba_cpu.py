@@ -24,6 +24,7 @@ from pysubchannel.backends.linear_solvers import (
     solve_pressure_correction_pcg_ssor_transient_kernel,
     solve_pressure_correction_pyamg,
 )
+from pysubchannel.backends.parallel import ParallelCommunicator, local_thread_context
 from pysubchannel.closures.chf._base import CHFKernel
 from pysubchannel.closures.chf.w3 import w3_spacer_factor_tong
 from pysubchannel.closures.friction._base import FrictionKernel
@@ -2703,7 +2704,20 @@ class NumbaCPUBackend:
         *,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> dict[str, float]:
+        if comm is not None and comm.size > 1:
+            from pysubchannel.backends.mpi_solver import solve_steady_state_mpi
+
+            return solve_steady_state_mpi(
+                geom,
+                state,
+                fluid,
+                config,
+                comm,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
         if geom.has_axial_deformation:
             from pysubchannel.backends.numba_cpu_deformed import solve_steady_state_deformed
 
@@ -2715,6 +2729,30 @@ class NumbaCPUBackend:
                 progress_callback=progress_callback,
                 cancel_event=cancel_event,
             )
+        with local_thread_context(
+            config.num_threads,
+            threading_layer=config.threading_layer,
+            guard_blas=config.guard_blas_threads,
+        ):
+            return self._solve_steady_state_1d_local(
+                geom,
+                state,
+                fluid,
+                config,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+
+    def _solve_steady_state_1d_local(
+        self,
+        geom: SubchannelGeometry,
+        state: SubchannelState,
+        fluid: FluidTable2D,
+        config: SolverConfig,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, float]:
         t_solve_start = time.perf_counter()
         n_z = geom.n_z
         n_ch = geom.n_ch
@@ -2817,7 +2855,9 @@ class NumbaCPUBackend:
         p_scale = max(float(np.mean(p_out)), 1.0)
 
         # Linear solver and parallelism selection
-        use_parallel = bool(config.parallel and n_ch >= 64)
+        use_parallel = bool(
+            config.parallel and n_ch >= max(1, int(config.min_channels_parallel))
+        )
         area_ratio = float(np.max(geom.area) / max(float(np.min(geom.area)), 1e-18))
         if lin_mode == "auto":
             if n_unknowns <= 1024:
@@ -2886,6 +2926,7 @@ class NumbaCPUBackend:
             np.sum(np.abs(state.mass_flow[0, :])) / max(float(np.sum(geom.area)), 1.0e-12)
         )
 
+        t_iter_start = time.perf_counter()
         for it in range(1, config.max_outer_iter + 1):
             if cancel_event is not None and cancel_event.is_set():
                 raise SimulationCancelledError(
@@ -3363,6 +3404,8 @@ class NumbaCPUBackend:
                 converged = True
                 break
 
+        iter_elapsed_s = time.perf_counter() - t_iter_start
+
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError(
                 f"Simulation interrupted by the user after SIMPLE iteration {n_iter}."
@@ -3502,6 +3545,8 @@ class NumbaCPUBackend:
                 "max_velocity": float(np.max(state.axial_velocity)),
                 "delta_p_core": float(np.mean(state.pressure_drop_total[-1, :])),
                 "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
+                "iterative_solve_time_s": float(iter_elapsed_s),
+                "solve_time_s": float(time.perf_counter() - t_solve_start),
             }
 
         sp_kernel = (
@@ -3583,6 +3628,8 @@ class NumbaCPUBackend:
             "max_velocity": float(np.max(state.axial_velocity)),
             "delta_p_core": float(np.mean(state.pressure_drop_total[-1, :])),
             "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
+            "iterative_solve_time_s": float(iter_elapsed_s),
+            "solve_time_s": float(time.perf_counter() - t_solve_start),
         }
 
     def solve_transient_step(
@@ -3596,8 +3643,23 @@ class NumbaCPUBackend:
         *,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> dict[str, float]:
         """Solve one implicit Backward Euler transient step in place in `state`."""
+        if comm is not None and comm.size > 1:
+            from pysubchannel.backends.mpi_solver import solve_transient_step_mpi
+
+            return solve_transient_step_mpi(
+                geom,
+                state,
+                state_old,
+                fluid,
+                config,
+                dt,
+                comm,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
         if geom.has_axial_deformation:
             from pysubchannel.backends.numba_cpu_deformed import solve_transient_step_deformed
 
@@ -3611,6 +3673,34 @@ class NumbaCPUBackend:
                 progress_callback=progress_callback,
                 cancel_event=cancel_event,
             )
+        with local_thread_context(
+            config.num_threads,
+            threading_layer=config.threading_layer,
+            guard_blas=config.guard_blas_threads,
+        ):
+            return self._solve_transient_step_1d_local(
+                geom,
+                state,
+                state_old,
+                fluid,
+                config,
+                dt,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+
+    def _solve_transient_step_1d_local(
+        self,
+        geom: SubchannelGeometry,
+        state: SubchannelState,
+        state_old: SubchannelState,
+        fluid: FluidTable2D,
+        config: SolverConfig,
+        dt: float,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, float]:
         if dt <= 0.0 or not np.isfinite(dt):
             raise ValueError(f"dt must be finite and > 0 s, got {dt}.")
         t_solve_start = time.perf_counter()
@@ -3702,7 +3792,9 @@ class NumbaCPUBackend:
         use_vane_momentum = closures.use_vane_momentum
         use_vane_thermal = closures.use_vane_thermal
 
-        use_parallel = bool(config.parallel and n_ch >= 64)
+        use_parallel = bool(
+            config.parallel and n_ch >= max(1, int(config.min_channels_parallel))
+        )
         area_ratio = float(np.max(geom.area) / max(float(np.min(geom.area)), 1e-18))
         if lin_mode == "auto":
             if n_unknowns <= 1024:
@@ -3783,6 +3875,7 @@ class NumbaCPUBackend:
         amg_cache: dict[str, object] = {}
         max_iters = max(int(config.max_outer_iter), 150)
 
+        t_iter_start = time.perf_counter()
         for it in range(1, max_iters + 1):
             if cancel_event is not None and cancel_event.is_set():
                 raise SimulationCancelledError(
@@ -4389,6 +4482,8 @@ class NumbaCPUBackend:
                 converged = True
                 break
 
+        iter_elapsed_s = time.perf_counter() - t_iter_start
+
         all_main_finite = bool(
             np.all(np.isfinite(state.pressure))
             and np.all(np.isfinite(state.enthalpy))
@@ -4418,6 +4513,8 @@ class NumbaCPUBackend:
                 "k_loss_total_mean": float("nan"),
                 "has_flow_reversal": 0.0,
                 "has_superheat": 0.0,
+                "iterative_solve_time_s": float(iter_elapsed_s),
+                "solve_time_s": float(time.perf_counter() - t_solve_start),
             }
 
         has_rev, min_m, has_sup, max_dh_sup = _check_transient_envelope_kernel(
@@ -4545,6 +4642,8 @@ class NumbaCPUBackend:
             "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
             "has_flow_reversal": 1.0 if has_rev else 0.0,
             "has_superheat": 1.0 if has_sup else 0.0,
+            "iterative_solve_time_s": float(iter_elapsed_s),
+            "solve_time_s": float(time.perf_counter() - t_solve_start),
         }
         if config.two_phase:
             out_metrics["max_void"] = float(np.max(state.void_fraction))

@@ -8,11 +8,43 @@ Todas as mudanças relevantes de física, solver numérico, arquitetura e valida
 
 ## [Unreleased] — Próxima Versão (`0.7.0+`)
 
-> **Fronteira de versão:** A versão **`v0.6.0`** inaugura o lançamento público *open-source* com arquitetura de fechamentos físicos plugáveis sem *hardcoding* (`ModelRegistry` + autodescoberta via `pkgutil` em 14 categorias), CLI determinística amigável para IA (`list-models`, `list-presets`, `schema --json`, `validate --json`, `run --dry-run/--json` + `RUN_NAME_XXXX_summary.json`), templates YAML mínimos, limpeza de artefatos legados/internos e deduplicação de código, preservando deriva numérica zero frente a todas as linhas de base de verificação e PSBT.
+> **Fronteira de versão:** A versão **`v0.6.1`** adiciona processamento paralelo híbrido em memória compartilhada (`Numba prange`) e distribuído com OpenMPI (`mpi4py`) no solver termo-hidráulico, condução 1D em varetas, campanhas de otimização Dakota, acoplamento OpenMC, CLI e GUI Web, além da auditoria da linha de comando executada e do resumo detalhado de tempos (wall-clock, solver iterativo, por processo e acoplamento paralelo) em todos os logs de execução.
 > **Regra obrigatória:** Qualquer futuro aprimoramento físico ou numérico deve avançar a versão em `pyproject.toml` e `src/pysubchannel/__init__.py` e executar `validation/psbt/run_psbt_validation.bat` (ou `.sh`) para registrar e comparar contra `validation/psbt/results/v0.4.0/`.
 
 ### Aprimoramentos Planejados (`0.7.0+`)
 - **`v0.7.0` (Pós-CHF & Reversão):** curva completa de ebulição pós-CHF, `FluidTable2D` `format_version = 2` (vapor superaquecido $h > h_g$) e *upwind* axial bidirecional ($\dot{m} < 0$).
+
+---
+
+## [0.6.1] — 2027-01-01 *(Paralelismo Local & Distribuído com OpenMPI + Auditoria de Linha de Comando e Tempos nos Logs)*
+
+### Adicionado
+- **Paralelismo Local em Memória Compartilhada e Guarda contra *Oversubscription* (`backends/parallel.py`, `backends/numba_cpu.py`, `backends/numba_cpu_deformed.py`, `core/fuel.py`):**
+  - Adicionados `ParallelConfig` / `MPIParallelConfig` (`mode: auto | serial | local | mpi | hybrid`, `threads`, `threading_layer: default | workqueue | omp | tbb`, `min_channels_parallel`, `min_rods_parallel`, `guard_blas_threads`) e o contexto `local_thread_context(...)` limitando automaticamente threads Numba/OpenMP/BLAS em execuções híbridas MPI e multi-worker.
+  - Paridade completa `@njit(cache=True, parallel=True)` (`prange`) nos kernels 2D axialmente deformados (`numba_cpu_deformed.py`) e de condução radial 1D em varetas (`core/fuel.py`, feixe e núcleo CSR, permanente e transiente), com particionamento `rod_range` para execução distribuída.
+- **Decomposição Lateral 2D com OpenMPI e PCG 2-Níveis *Matrix-Free* (`backends/partition.py`, `backends/mpi_linear_solvers.py`, `backends/mpi_solver.py`, `session.py`, `docs/PHYSICS_SPEC_pt.md` §12.12):**
+  - Adicionado extra opcional `[mpi]` (`mpi4py>=3.1`) com imports estritamente *lazy* mantendo o núcleo MIT sem dependências obrigatórias, além do comunicador `InProcessMultiRankCommunicator` para validação determinística multi-rank em CI sem `mpirun`.
+  - Implementados particionadores determinísticos CSR 2D (`auto`, `coarse_group` alinhado a elementos combustíveis, `graph_bfs`, `contiguous`, `pymetis` opcional *lazy*) com troca *halo/ghost* de 1 camada (`Isend`/`Irecv` + `Waitall`).
+  - Implementado PCG 2-níveis distribuído *matrix-free* (`mpi_linear_solvers.py`) combinando suavizador axial `Line-TDMA` 100% local (`prange`) com operador grosso de Galerkin global exato $A_c = P^T A P$ (sem dupla contagem em gaps cortados) e acoplamento distribuído de pleno inferior uniforme.
+  - Implementado solver SIMPLE distribuído unificado permanente e transiente Backward Euler (`mpi_solver.py`) para geometrias 1D e 2D deformadas, escoamento bifásico, grades espaçadoras e condução distribuída de varetas 1D, preservando equivalência com o serial e conservação exata ($\varepsilon_m < 10^{-12}$, $\varepsilon_E < 10^{-11}$, simetria $< 10^{-12}$).
+- **I/O Paralelo, Lançador OpenMPI/MS-MPI/SLURM/WSL e Gerador de Scripts HPC (`io/vtk_export.py`, `io/parallel_launcher.py`, `io/schema.py`, `io/input_file.py`, `io/cli.py`):**
+  - I/O centralizado no Rank 0 por padrão (`.vtu`/`.vtm`, `checkpoint.npz`, CSV, `summary.json` e logs idênticos ao serial) + modo opcional distribuído ParaView (`vtk_distributed: true` → `<stem>.pvtu` + `<stem>_rank<r>.vtu`).
+  - Adicionada seção YAML `parallel:`, flags CLI (`--parallel-mode`, `--threads`, `--threading-layer`, `--mpi`, `--np`, `--mpi-launch`, `--partitioner`, `--hostfile`, `--map-by`, `--bind-to`, `--oversubscribe`, `--vtk-distributed`) e subcomandos `pysubchannel parallel info [--json]` e `pysubchannel parallel job-script --scheduler slurm|pbs|openmpi`.
+  - Suporte automático para OpenMPI nativo (`mpirun`), MS-MPI no Windows (`mpiexec`), SLURM (`srun`) e OpenMPI via WSL com tradução automática de caminhos Windows↔WSL.
+- **Pool MPI Distribuído para Dakota e OpenMC Híbrido MPI+OpenMP (`optimization/mpi_pool.py`, `optimization/study_runner.py`, `optimization/cli.py`, `coupling/openmc/`):**
+  - Novo pool dinâmico mestre-trabalhador OpenMPI (`optimization/mpi_pool.py`) para campanhas Dakota/nativas com *checkpoint/resume* (`eval_history.jsonl`) no Rank 0 e flags `--mpi` / `--np` / `--threads-per-worker` em `pysubchannel-dakota`.
+  - Execução híbrida MPI+OpenMP (`mpi_ranks`, `openmp_threads`, `mpi_launcher`, `mpi_hostfile`, `mpi_oversubscribe`) nos runners de feixe e núcleo do OpenMC e em `pysubchannel-openmc`.
+- **Painel Paralelo na Web GUI (`gui/server.py`, `gui/service.py`, `gui/yaml_bridge.py`, `gui/static/`):**
+  - Nova seção **Parallel** na interface web (modo, threads, *threading layer*, ranks OpenMPI, particionador, lançador, *hostfile*, `.pvtu` distribuído, cartão de detecção do ambiente e gerador/download de scripts HPC SLURM/PBS/OpenMPI) via `/api/parallel/info` e `/api/parallel/job-script`.
+- **Auditoria da Linha de Comando e Resumo de Tempos / Acoplamento Paralelo nos Logs (`logging_utils/header.py`, `logging_utils/run_logger.py`, `io/runner.py`, `io/cli.py`, `gui/service.py`):**
+  - O cabeçalho de cada log (`RUN_NAME_XXXX.log`) registra a **linha de comando executada** (incluindo comandos completos `mpirun`/`srun`/`wsl` propagados via `PYSUBCHANNEL_COMMAND_LINE`).
+  - Novo rodapé padronizado **Execution Timing & Parallel Performance Summary** (e bloco `"timing"` em `summary.json`) reportando *total wall clock time*, tempo da solução iterativa, tempo de condução em varetas, número de processos/ranks e threads, tabela por processo (*min/mean/max* e desbalanceamento de carga) e tempo total nas funções de acoplamento paralelo (trocas *halo*, `Allreduce`, `Gather`/`Bcast`, barreiras e comunicação ponto a ponto).
+- **Testes de Aceitação e Regressão (`tests/test_parallel_local_and_mpi.py`, `tests/test_architecture.py`):**
+  - Adicionados 24 testes cobrindo `prange` local, particionadores CSR, paridade MPI 2/3/4/6 ranks (permanente, transiente, 2D deformado e núcleo multiescala), `.pvtu`, pool MPI Dakota LHS/NSGA-II, comandos híbridos OpenMC, lançador/scripts HPC, YAML/CLI/GUI, auditoria dos logs e fallback seguro no Windows sem DLL MPI.
+
+### Corrigido
+- **Termo Inercial `divfree` de Aletas Misturadoras em 2D Deformado e MPI (`backends/numba_cpu_deformed.py`, `backends/mpi_solver.py`):** Corrigido o termo axial de `vane_rhs` para usar `w_vane_prev` de forma consistente com o kernel 1D de referência (`numba_cpu.py`), eliminando divergência numérica em feixes bifásicos com grades de aletas.
+- **Fallback Seguro sem Biblioteca MPI Nativa no Windows (`backends/parallel.py`, `io/parallel_launcher.py`, `gui/service.py`):** Tratamento seguro quando `mpi4py` está instalado no Windows sem `msmpi.dll`/`impi.dll` no PATH; execuções não-MPI utilizam `SerialCommunicator` sem carregar `mpi4py.MPI`, e `parallel info` exibe diagnóstico claro com orientação de instalação.
 
 ---
 

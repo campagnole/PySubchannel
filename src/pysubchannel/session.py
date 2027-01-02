@@ -4,6 +4,7 @@ import json
 import math
 import os
 import threading
+import time
 import uuid
 import warnings
 from collections.abc import Callable, Mapping
@@ -16,6 +17,12 @@ from numpy.typing import NDArray
 
 from pysubchannel.backends.base import SimulationCancelledError, SolverBackend, SolverConfig
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
+from pysubchannel.backends.parallel import (
+    ParallelCommunicator,
+    SerialCommunicator,
+    local_thread_context,
+)
+from pysubchannel.backends.partition import partition_rods_balanced
 from pysubchannel.core.builders import (
     PWRAssembly,
     build_guide_tube_mask,
@@ -25,6 +32,8 @@ from pysubchannel.core.core_map import CoreModel
 from pysubchannel.core.fuel import (
     FuelRodSpec,
     FuelRodState,
+    aggregate_bundle_rods_to_state,
+    aggregate_core_rods_to_state,
     compute_rod_coolant_bulk_and_htc,
     compute_rod_stored_energy_j,
     solve_bundle_fuel_rods,
@@ -101,6 +110,51 @@ _STATE_CELL_FIELDS: tuple[str, ...] = (
     "loss_coeff_local",
     "k_grid_eff",
 )
+
+
+def _concat_fuel_rod_states(slices: list[FuelRodState]) -> FuelRodState:
+    """Concatenate disjoint per-rank `FuelRodState` rod slices along the rod axis (axis=1)."""
+    non_empty = [s for s in slices if s.t_radial.shape[1] > 0]
+    if not non_empty:
+        return slices[0]
+    if len(non_empty) == 1:
+        return non_empty[0]
+
+    def _cat1(arrs: list[NDArray[np.float64]]) -> NDArray[np.float64]:
+        return np.ascontiguousarray(np.concatenate(arrs, axis=1), dtype=np.float64)
+
+    has_gt = all(s.is_guide_tube is not None for s in non_empty)
+    has_wall = all(s.wall_linear_power is not None for s in non_empty)
+    has_bu = all(s.burnup_j_kg is not None for s in non_empty)
+    return FuelRodState(
+        t_radial=_cat1([s.t_radial for s in non_empty]),
+        t_fuel_centerline=_cat1([s.t_fuel_centerline for s in non_empty]),
+        t_fuel_surface=_cat1([s.t_fuel_surface for s in non_empty]),
+        t_fuel_avg=_cat1([s.t_fuel_avg for s in non_empty]),
+        t_fuel_doppler=_cat1([s.t_fuel_doppler for s in non_empty]),
+        t_clad_inner=_cat1([s.t_clad_inner for s in non_empty]),
+        t_clad_outer=_cat1([s.t_clad_outer for s in non_empty]),
+        htc=_cat1([s.htc for s in non_empty]),
+        linear_power=_cat1([s.linear_power for s in non_empty]),
+        is_guide_tube=(
+            np.ascontiguousarray(
+                np.concatenate([s.is_guide_tube for s in non_empty if s.is_guide_tube is not None], axis=0),
+                dtype=np.bool_,
+            )
+            if has_gt
+            else None
+        ),
+        wall_linear_power=(
+            _cat1([s.wall_linear_power for s in non_empty if s.wall_linear_power is not None])
+            if has_wall
+            else None
+        ),
+        burnup_j_kg=(
+            _cat1([s.burnup_j_kg for s in non_empty if s.burnup_j_kg is not None])
+            if has_bu
+            else None
+        ),
+    )
 
 
 def _norm_axial_coords(z_nodes: NDArray[np.float64] | None, n_z: int) -> NDArray[np.float64]:
@@ -649,12 +703,14 @@ class SubchannelSession:
         core_model: CoreModel | None = None,
         kinetics_spec: KineticsSpec | None = None,
         assembly: PWRAssembly | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> None:
         self.geom = geom
         self._base_geom = geom
         self.fluid = fluid
         self.backend: SolverBackend = backend if backend is not None else NumbaCPUBackend()
         self.config: SolverConfig = config if config is not None else SolverConfig()
+        self.comm: ParallelCommunicator = comm if comm is not None else SerialCommunicator()
         self.fuel_spec = fuel_spec
         self.n_rods_side = n_rods_side
         self.core_model = core_model
@@ -676,6 +732,9 @@ class SubchannelSession:
         self.time: float = 0.0
         self.last_metrics: dict[str, float] = {}
         self.last_failure_reason: str = ""
+        self.cumulative_iterative_solve_time_s: float = 0.0
+        self.cumulative_fuel_solve_time_s: float = 0.0
+        self.cumulative_solve_time_s: float = 0.0
         self._initialized: bool = False
         self._q_rod: NDArray[np.float64] | None = None
         self._q_ch_gen: NDArray[np.float64] = np.zeros((geom.n_z, geom.n_ch), dtype=np.float64)
@@ -690,6 +749,12 @@ class SubchannelSession:
         self._external_t_fuel_doppler: NDArray[np.float64] | None = None
         self._external_t_clad_outer: NDArray[np.float64] | None = None
         self._fuel_burnup_j_kg: NDArray[np.float64] | None = None
+
+    def reset_timing_stats(self) -> None:
+        """Reset cumulative solver and fuel conduction timing counters on this session."""
+        self.cumulative_iterative_solve_time_s = 0.0
+        self.cumulative_fuel_solve_time_s = 0.0
+        self.cumulative_solve_time_s = 0.0
 
     def set_fuel_burnup(
         self,
@@ -733,6 +798,7 @@ class SubchannelSession:
         config: SolverConfig | None = None,
         fuel_spec: FuelRodSpec | None = None,
         kinetics_spec: KineticsSpec | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> SubchannelSession:
         """Build a session from a high-level `PWRAssembly`."""
         geom = assembly.build_geometry()
@@ -746,6 +812,7 @@ class SubchannelSession:
             guide_tube_mask=assembly.guide_tube_mask(),
             kinetics_spec=kinetics_spec,
             assembly=assembly,
+            comm=comm,
         )
 
     @classmethod
@@ -758,6 +825,7 @@ class SubchannelSession:
         config: SolverConfig | None = None,
         fuel_spec: FuelRodSpec | None = None,
         kinetics_spec: KineticsSpec | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> SubchannelSession:
         """Build a session from a multi-scale `CoreModel` (Wave 3)."""
         return cls(
@@ -768,6 +836,7 @@ class SubchannelSession:
             fuel_spec=fuel_spec,
             core_model=core_model,
             kinetics_spec=kinetics_spec,
+            comm=comm,
         )
 
     def reset_state(self) -> None:
@@ -1802,6 +1871,176 @@ class SubchannelSession:
 
         return mass_err, e_tot_err, e_fl_err, e_rod_err
 
+    def _solve_fuel_rods_maybe_distributed(
+        self,
+        *,
+        q_rod: NDArray[np.float64],
+        fuel_old: FuelRodState | None,
+        dt_s: float | None,
+        core_rod_args: tuple[Any, ...] | None,
+    ) -> FuelRodState:
+        """Solve 1D radial fuel conduction locally or distributed across `self.comm` ranks."""
+        assert self.fuel_spec is not None
+        t_fuel0 = time.perf_counter()
+        is_trans = dt_s is not None
+        comm = self.comm
+        result_fs: FuelRodState
+        with local_thread_context(
+            self.config.num_threads,
+            threading_layer=self.config.threading_layer,
+            guard_blas=self.config.guard_blas_threads,
+        ):
+            if core_rod_args is not None:
+                topo, rf, rci, rco, hg, mb, fid, cid = core_rod_args
+                n_rods_tot = int(topo.rod_ch_ptr.shape[0] - 1)
+                if comm.size > 1:
+                    slices = partition_rods_balanced(n_rods_tot, comm.size)
+                    my_idx = slices[comm.rank]
+                    r_range = (int(my_idx[0]), int(my_idx[-1]) + 1) if my_idx.size > 0 else (0, 0)
+                else:
+                    r_range = None
+
+                if is_trans:
+                    assert dt_s is not None
+                    local_fs = solve_core_fuel_rods_transient(
+                        self.geom,
+                        self.state,
+                        self.fluid,
+                        self.fuel_spec,
+                        q_rod,
+                        fuel_old,
+                        dt_s,
+                        topo.rod_ch_ptr,
+                        topo.rod_ch_indices,
+                        topo.rod_ch_weights,
+                        is_guide_tube=topo.rod_is_guide_tube,
+                        rod_multiplicity=topo.rod_power_scale,
+                        rod_r_fuel=rf,
+                        rod_r_clad_inner=rci,
+                        rod_r_clad_outer=rco,
+                        rod_h_gap=hg,
+                        material_bank=mb,
+                        rod_fuel_mat_id=fid,
+                        rod_clad_mat_id=cid,
+                        parallel=self.config.parallel,
+                        min_rods_parallel=self.config.min_rods_parallel,
+                        rod_range=r_range,
+                        two_phase=self.config.two_phase,
+                        burnup_j_kg=self._fuel_burnup_j_kg,
+                        heat_transfer_model=self.config.heat_transfer_model,
+                        boiling_htc_model=self.config.boiling_htc_model,
+                    )
+                else:
+                    local_fs = solve_core_fuel_rods(
+                        self.geom,
+                        self.state,
+                        self.fluid,
+                        self.fuel_spec,
+                        q_rod,
+                        topo.rod_ch_ptr,
+                        topo.rod_ch_indices,
+                        topo.rod_ch_weights,
+                        is_guide_tube=topo.rod_is_guide_tube,
+                        rod_multiplicity=topo.rod_power_scale,
+                        rod_r_fuel=rf,
+                        rod_r_clad_inner=rci,
+                        rod_r_clad_outer=rco,
+                        rod_h_gap=hg,
+                        material_bank=mb,
+                        rod_fuel_mat_id=fid,
+                        rod_clad_mat_id=cid,
+                        parallel=self.config.parallel,
+                        min_rods_parallel=self.config.min_rods_parallel,
+                        rod_range=r_range,
+                        two_phase=self.config.two_phase,
+                        burnup_j_kg=self._fuel_burnup_j_kg,
+                        heat_transfer_model=self.config.heat_transfer_model,
+                        boiling_htc_model=self.config.boiling_htc_model,
+                    )
+                if r_range is not None:
+                    full_fs = _concat_fuel_rod_states(comm.allgather(local_fs))
+                    aggregate_core_rods_to_state(
+                        self.geom,
+                        self.state,
+                        topo.rod_ch_ptr,
+                        topo.rod_ch_indices,
+                        topo.rod_ch_weights,
+                        topo.rod_power_scale,
+                        topo.rod_is_guide_tube,
+                        full_fs.t_clad_outer,
+                        full_fs.t_fuel_doppler,
+                    )
+                    result_fs = full_fs
+                else:
+                    result_fs = local_fs
+            else:
+                assert self.n_rods_side is not None
+                n_rods_tot = int(self.n_rods_side) * int(self.n_rods_side)
+                if comm.size > 1:
+                    slices = partition_rods_balanced(n_rods_tot, comm.size)
+                    my_idx = slices[comm.rank]
+                    r_range = (int(my_idx[0]), int(my_idx[-1]) + 1) if my_idx.size > 0 else (0, 0)
+                else:
+                    r_range = None
+
+                if is_trans:
+                    assert dt_s is not None
+                    local_fs = solve_bundle_fuel_rods_transient(
+                        self.geom,
+                        self.state,
+                        self.fluid,
+                        self.fuel_spec,
+                        q_rod,
+                        fuel_old,
+                        dt_s,
+                        n_rods_side=self.n_rods_side,
+                        guide_tube_mask=self.guide_tube_mask,
+                        parallel=self.config.parallel,
+                        min_rods_parallel=self.config.min_rods_parallel,
+                        rod_range=r_range,
+                        two_phase=self.config.two_phase,
+                        burnup_j_kg=self._fuel_burnup_j_kg,
+                        heat_transfer_model=self.config.heat_transfer_model,
+                        boiling_htc_model=self.config.boiling_htc_model,
+                    )
+                else:
+                    local_fs = solve_bundle_fuel_rods(
+                        self.geom,
+                        self.state,
+                        self.fluid,
+                        self.fuel_spec,
+                        q_rod,
+                        n_rods_side=self.n_rods_side,
+                        guide_tube_mask=self.guide_tube_mask,
+                        parallel=self.config.parallel,
+                        min_rods_parallel=self.config.min_rods_parallel,
+                        rod_range=r_range,
+                        two_phase=self.config.two_phase,
+                        burnup_j_kg=self._fuel_burnup_j_kg,
+                        heat_transfer_model=self.config.heat_transfer_model,
+                        boiling_htc_model=self.config.boiling_htc_model,
+                    )
+                if r_range is not None:
+                    full_fs = _concat_fuel_rod_states(comm.allgather(local_fs))
+                    is_gt = (
+                        full_fs.is_guide_tube
+                        if full_fs.is_guide_tube is not None
+                        else np.zeros(n_rods_tot, dtype=np.bool_)
+                    )
+                    aggregate_bundle_rods_to_state(
+                        self.geom,
+                        self.state,
+                        self.n_rods_side,
+                        full_fs.t_clad_outer,
+                        full_fs.t_fuel_doppler,
+                        is_gt,
+                    )
+                    result_fs = full_fs
+                else:
+                    result_fs = local_fs
+        self.cumulative_fuel_solve_time_s += time.perf_counter() - t_fuel0
+        return result_fs
+
     def _solve_single_transient_step(
         self,
         dt_s: float,
@@ -1899,51 +2138,12 @@ class SubchannelSession:
             # 2. 1D transient radial rod conduction -> actual heat flux q'_wall
             q_wall_ch_new: NDArray[np.float64]
             if has_fuel and self.fuel_spec is not None and q_rod_gen is not None and fuel_old is not None:
-                if core_rod_args is not None:
-                    topo, rf, rci, rco, hg, mb, fid, cid = core_rod_args
-                    self.fuel_state = solve_core_fuel_rods_transient(
-                        self.geom,
-                        self.state,
-                        self.fluid,
-                        self.fuel_spec,
-                        q_rod_gen,
-                        fuel_old,
-                        dt_s,
-                        topo.rod_ch_ptr,
-                        topo.rod_ch_indices,
-                        topo.rod_ch_weights,
-                        is_guide_tube=topo.rod_is_guide_tube,
-                        rod_multiplicity=topo.rod_power_scale,
-                        rod_r_fuel=rf,
-                        rod_r_clad_inner=rci,
-                        rod_r_clad_outer=rco,
-                        rod_h_gap=hg,
-                        material_bank=mb,
-                        rod_fuel_mat_id=fid,
-                        rod_clad_mat_id=cid,
-                        parallel=self.config.parallel,
-                        two_phase=self.config.two_phase,
-                        burnup_j_kg=self._fuel_burnup_j_kg,
-                        heat_transfer_model=self.config.heat_transfer_model,
-                        boiling_htc_model=self.config.boiling_htc_model,
-                    )
-                else:
-                    assert self.n_rods_side is not None
-                    self.fuel_state = solve_bundle_fuel_rods_transient(
-                        self.geom,
-                        self.state,
-                        self.fluid,
-                        self.fuel_spec,
-                        q_rod_gen,
-                        fuel_old,
-                        dt_s,
-                        n_rods_side=self.n_rods_side,
-                        guide_tube_mask=self.guide_tube_mask,
-                        two_phase=self.config.two_phase,
-                        burnup_j_kg=self._fuel_burnup_j_kg,
-                        heat_transfer_model=self.config.heat_transfer_model,
-                        boiling_htc_model=self.config.boiling_htc_model,
-                    )
+                self.fuel_state = self._solve_fuel_rods_maybe_distributed(
+                    q_rod=q_rod_gen,
+                    fuel_old=fuel_old,
+                    dt_s=dt_s,
+                    core_rod_args=core_rod_args,
+                )
                 q_wall_rod = (
                     self.fuel_state.wall_linear_power
                     if self.fuel_state.wall_linear_power is not None
@@ -1961,6 +2161,7 @@ class SubchannelSession:
                 self.state.linear_power[:, :] = q_ch_gen
 
             # 3. Transient fluid SIMPLE solver
+            t_b0 = time.perf_counter()
             metrics = dict(
                 self.backend.solve_transient_step(
                     self.geom,
@@ -1971,8 +2172,14 @@ class SubchannelSession:
                     dt_s,
                     progress_callback=progress_callback,
                     cancel_event=cancel_event,
+                    comm=self.comm,
                 )
             )
+            t_b_el = time.perf_counter() - t_b0
+            self.cumulative_iterative_solve_time_s += float(
+                metrics.get("iterative_solve_time_s", t_b_el)
+            )
+            self.cumulative_solve_time_s += float(metrics.get("solve_time_s", t_b_el))
             if metrics.get("converged", 0.0) < 0.5:
                 rp_m = metrics.get("res_pressure", float("nan"))
                 rh_m = metrics.get("res_enthalpy", float("nan"))
@@ -2092,6 +2299,7 @@ class SubchannelSession:
 
         self.last_failure_reason = ""
         if dt is None:
+            t_b0 = time.perf_counter()
             metrics = dict(
                 self.backend.solve_steady_state(
                     self.geom,
@@ -2100,8 +2308,14 @@ class SubchannelSession:
                     self.config,
                     progress_callback=progress_callback,
                     cancel_event=cancel_event,
+                    comm=self.comm,
                 )
             )
+            t_b_el = time.perf_counter() - t_b0
+            self.cumulative_iterative_solve_time_s += float(
+                metrics.get("iterative_solve_time_s", t_b_el)
+            )
+            self.cumulative_solve_time_s += float(metrics.get("solve_time_s", t_b_el))
             if cancel_event is not None and cancel_event.is_set():
                 raise SimulationCancelledError(
                     "Simulation interrupted by the user before 1D conduction."
@@ -2120,29 +2334,11 @@ class SubchannelSession:
                 mat_bank, rod_f_mid, rod_c_mid = self.core_model.resolve_rod_material_arrays(
                     self.fuel_spec
                 )
-                self.fuel_state = solve_core_fuel_rods(
-                    self.geom,
-                    self.state,
-                    self.fluid,
-                    self.fuel_spec,
-                    self._q_rod,
-                    topo.rod_ch_ptr,
-                    topo.rod_ch_indices,
-                    topo.rod_ch_weights,
-                    is_guide_tube=topo.rod_is_guide_tube,
-                    rod_multiplicity=topo.rod_power_scale,
-                    rod_r_fuel=r_fuel_arr,
-                    rod_r_clad_inner=r_ci_arr,
-                    rod_r_clad_outer=r_co_arr,
-                    rod_h_gap=h_gap_arr,
-                    material_bank=mat_bank,
-                    rod_fuel_mat_id=rod_f_mid,
-                    rod_clad_mat_id=rod_c_mid,
-                    parallel=self.config.parallel,
-                    two_phase=self.config.two_phase,
-                    burnup_j_kg=self._fuel_burnup_j_kg,
-                    heat_transfer_model=self.config.heat_transfer_model,
-                    boiling_htc_model=self.config.boiling_htc_model,
+                self.fuel_state = self._solve_fuel_rods_maybe_distributed(
+                    q_rod=self._q_rod,
+                    fuel_old=None,
+                    dt_s=None,
+                    core_rod_args=(topo, r_fuel_arr, r_ci_arr, r_co_arr, h_gap_arr, mat_bank, rod_f_mid, rod_c_mid),
                 )
                 fuel_cols = ~topo.rod_is_guide_tube
                 if np.any(fuel_cols):
@@ -2157,18 +2353,11 @@ class SubchannelSession:
                 and self.n_rods_side is not None
                 and self._q_rod is not None
             ):
-                self.fuel_state = solve_bundle_fuel_rods(
-                    self.geom,
-                    self.state,
-                    self.fluid,
-                    self.fuel_spec,
-                    self._q_rod,
-                    n_rods_side=self.n_rods_side,
-                    guide_tube_mask=self.guide_tube_mask,
-                    two_phase=self.config.two_phase,
-                    burnup_j_kg=self._fuel_burnup_j_kg,
-                    heat_transfer_model=self.config.heat_transfer_model,
-                    boiling_htc_model=self.config.boiling_htc_model,
+                self.fuel_state = self._solve_fuel_rods_maybe_distributed(
+                    q_rod=self._q_rod,
+                    fuel_old=None,
+                    dt_s=None,
+                    core_rod_args=None,
                 )
                 metrics["max_t_fuel_centerline"] = float(np.max(self.fuel_state.t_fuel_centerline))
                 metrics["max_t_clad_outer"] = float(np.max(self.fuel_state.t_clad_outer))

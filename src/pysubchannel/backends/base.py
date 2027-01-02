@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from pysubchannel.backends.parallel import ParallelCommunicator
 from pysubchannel.closures import ModelRegistry
 from pysubchannel.core.geometry import SubchannelGeometry
 from pysubchannel.core.state import FluidTable2D, SubchannelState
@@ -50,7 +51,13 @@ class SolverConfig:
     inlet_bc_mode: str = "mass_flow"       # "mass_flow" or "uniform_pressure"
     relax_inlet_flow: float = 0.5          # Under-relaxation for inlet redistribution in uniform_pressure
     linear_solver: str = "auto"            # "auto", "direct", "pcg_ssor", "pcg_2level", "pcg_pyamg"
-    parallel: bool = True                  # Enables Numba prange kernels above n_ch >= 64
+    parallel: bool = True                  # Enables Numba prange kernels above min_channels_parallel
+    num_threads: int | None = None         # Optional explicit Numba/OpenMP thread count per rank
+    threading_layer: str = "default"       # "default", "workqueue", "omp", "tbb"
+    min_channels_parallel: int = 64        # Channel count threshold to activate prange kernels
+    min_rods_parallel: int = 64            # Rod count threshold to activate prange rod kernels
+    guard_blas_threads: bool = True        # Clamp BLAS/OpenMP threads to prevent oversubscription
+    mpi_partitioner: str = "auto"          # "auto", "coarse_group", "graph_bfs", "contiguous", "metis"
     direct_solver_max_unknowns: int = 12000  # Safe ceiling against RAM blow-up with direct spsolve
     # Transient solver controls
     transient_auto_substep: bool = True
@@ -203,6 +210,7 @@ class SolverBackend(Protocol):
         *,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> dict[str, float]:
         """Solve steady state in place in `state` and return convergence metrics."""
         ...
@@ -218,6 +226,7 @@ class SolverBackend(Protocol):
         *,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> dict[str, float]:
         """Solve one Backward Euler transient step in place in `state` given `state_old` and `dt`."""
         ...

@@ -29,6 +29,7 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from pysubchannel.backends.parallel import MPIParallelConfig
 from pysubchannel.core.database import BURNUP_J_PER_MWD_KG
 from pysubchannel.coupling.base import CouplingDependencyError
 from pysubchannel.coupling.common.relaxation import FieldRelaxer, RelaxationConfig
@@ -51,6 +52,7 @@ from pysubchannel.coupling.openmc.builder import (
     prepare_openmc_case,
 )
 from pysubchannel.io.input_file import SimulationInput
+from pysubchannel.io.parallel_launcher import build_mpi_command
 from pysubchannel.io.result_store import sanitize_case_stem, save_result_bundle
 from pysubchannel.io.runner import BuiltSimulation, build_simulation, export_standard_outputs
 from pysubchannel.performance.metrics import evaluate_performance
@@ -261,6 +263,71 @@ def _patch_bundle_materials_xml(
     return out
 
 
+def build_openmc_native_command(
+    *,
+    threads: int | None,
+    mpi_config: MPIParallelConfig | None,
+    env: dict[str, str],
+) -> tuple[list[str], dict[str, str]]:
+    """Build native `openmc` command (standalone or hybrid OpenMPI `mpirun -np R openmc -s T`)."""
+    base_cmd = ["openmc"]
+    if threads is not None:
+        base_cmd.extend(["-s", str(int(threads))])
+        env["OMP_NUM_THREADS"] = str(int(threads))
+
+    if mpi_config is not None:
+        eff_ranks = int(mpi_config.openmc_ranks if mpi_config.openmc_ranks is not None else mpi_config.ranks)
+        use_mpi = bool(mpi_config.openmc_mpi or (mpi_config.enabled and eff_ranks > 1))
+        if use_mpi and eff_ranks > 1:
+            extra_env: dict[str, str] = {}
+            if "OPENMC_CROSS_SECTIONS" in env:
+                extra_env["OPENMC_CROSS_SECTIONS"] = env["OPENMC_CROSS_SECTIONS"]
+            cmd, mpi_env = build_mpi_command(
+                base_cmd,
+                mpi_config,
+                ranks=eff_ranks,
+                threads_per_rank=threads,
+                env_overrides=extra_env,
+            )
+            merged_env = dict(env)
+            merged_env.update(mpi_env)
+            return cmd, merged_env
+    return base_cmd, env
+
+
+def build_openmc_docker_command(
+    base_docker_cmd: list[str],
+    docker_image: str,
+    *,
+    threads: int | None,
+    mpi_config: MPIParallelConfig | None,
+) -> list[str]:
+    """Build Docker OpenMC command (standalone or in-container `mpirun --allow-run-as-root`)."""
+    cmd = list(base_docker_cmd)
+    if threads is not None:
+        cmd.extend(["-e", f"OMP_NUM_THREADS={int(threads)}"])
+    cmd.append(docker_image)
+
+    if mpi_config is not None:
+        eff_ranks = int(mpi_config.openmc_ranks if mpi_config.openmc_ranks is not None else mpi_config.ranks)
+        use_mpi = bool(mpi_config.openmc_mpi or (mpi_config.enabled and eff_ranks > 1))
+        if use_mpi and eff_ranks > 1:
+            cmd.extend(["mpirun", "--allow-run-as-root", "-np", str(eff_ranks)])
+            if mpi_config.map_by:
+                cmd.extend(["--map-by", str(mpi_config.map_by)])
+            if mpi_config.bind_to:
+                cmd.extend(["--bind-to", str(mpi_config.bind_to)])
+            if mpi_config.oversubscribe:
+                cmd.append("--oversubscribe")
+            for ea in mpi_config.extra_args:
+                cmd.append(str(ea))
+
+    cmd.append("openmc")
+    if threads is not None:
+        cmd.extend(["-s", str(int(threads))])
+    return cmd
+
+
 class _SubprocessBundleDriverBase:
     """Shared XML patching / cleanup helper for Native and Docker bundle drivers."""
 
@@ -270,6 +337,7 @@ class _SubprocessBundleDriverBase:
         spec: OpenMCModelSpec,
         *,
         threads: int | None = None,
+        mpi_config: MPIParallelConfig | None = None,
         keep_statepoints: bool = False,
         runner_fn: Callable[[list[str], Path], int] | None = None,
         cancel_event: threading.Event | None = None,
@@ -277,6 +345,7 @@ class _SubprocessBundleDriverBase:
         self.openmc_dir = openmc_dir.resolve()
         self.spec = spec
         self.threads = threads if threads is not None else spec.threads
+        self.mpi_config = mpi_config
         self.keep_statepoints = keep_statepoints
         self._runner_fn = runner_fn
         self._cancel_event = cancel_event
@@ -352,10 +421,12 @@ class NativeOpenMCBundleDriver(_SubprocessBundleDriverBase):
         env = dict(os.environ)
         if self.spec.cross_sections:
             env["OPENMC_CROSS_SECTIONS"] = self.spec.cross_sections
-        cmd = ["openmc"]
-        if self.threads is not None:
-            cmd.extend(["-s", str(int(self.threads))])
-        rc = self._exec(cmd, env=env)
+        cmd, run_env = build_openmc_native_command(
+            threads=self.threads,
+            mpi_config=self.mpi_config,
+            env=env,
+        )
+        rc = self._exec(cmd, env=run_env)
         if rc != 0:
             raise RuntimeError(f"Native OpenMC failed with exit code {rc}.")
         rc2 = self._exec([sys.executable, "extract_statepoint.py"], env=env)
@@ -398,6 +469,7 @@ class DockerOpenMCBundleDriver(_SubprocessBundleDriverBase):
         *,
         docker_image: str = "openmc/openmc:latest",
         threads: int | None = None,
+        mpi_config: MPIParallelConfig | None = None,
         keep_statepoints: bool = False,
         runner_fn: Callable[[list[str], Path], int] | None = None,
         cancel_event: threading.Event | None = None,
@@ -406,6 +478,7 @@ class DockerOpenMCBundleDriver(_SubprocessBundleDriverBase):
             openmc_dir,
             spec,
             threads=threads,
+            mpi_config=mpi_config,
             keep_statepoints=keep_statepoints,
             runner_fn=runner_fn,
             cancel_event=cancel_event,
@@ -427,9 +500,12 @@ class DockerOpenMCBundleDriver(_SubprocessBundleDriverBase):
 
     def run_transport(self, iteration: int) -> BundleTransportStepResult:
         self._cleanup(iteration)
-        omc_cmd = [*self._base_docker_cmd(), self.docker_image, "openmc"]
-        if self.threads is not None:
-            omc_cmd.extend(["-s", str(int(self.threads))])
+        omc_cmd = build_openmc_docker_command(
+            self._base_docker_cmd(),
+            self.docker_image,
+            threads=self.threads,
+            mpi_config=self.mpi_config,
+        )
         rc = self._exec(omc_cmd)
         if rc != 0:
             raise RuntimeError(f"Docker OpenMC failed with exit code {rc}.")
@@ -817,10 +893,12 @@ def _create_driver(
     docker_image: str,
     cancel_event: threading.Event | None,
     driver_override: BundleOpenMCDriver | None,
+    mpi_config: MPIParallelConfig | None = None,
 ) -> BundleOpenMCDriver:
     if driver_override is not None:
         return driver_override
     cp = sim.coupling
+    eff_mpi = mpi_config if mpi_config is not None else sim.parallel.mpi
     bk = prepared.backend_resolved
     if bk == "surrogate":
         return SurrogateBundleDriver(
@@ -834,6 +912,7 @@ def _create_driver(
             prepared.spec,
             docker_image=docker_image,
             threads=threads,
+            mpi_config=eff_mpi,
             keep_statepoints=(cp.openmc_keep_statepoints if cp is not None else False),
             cancel_event=cancel_event,
         )
@@ -842,6 +921,7 @@ def _create_driver(
             prepared.openmc_dir,
             prepared.spec,
             threads=threads,
+            mpi_config=eff_mpi,
             keep_statepoints=(cp.openmc_keep_statepoints if cp is not None else False),
             cancel_event=cancel_event,
         )
@@ -1117,6 +1197,7 @@ def run_openmc_workflow(
     nuclear_data: str | Path | None = None,
     docker_image: str | None = None,
     threads: int | None = None,
+    mpi_config: MPIParallelConfig | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
     driver_override: Any | None = None,
@@ -1214,6 +1295,7 @@ def run_openmc_workflow(
             eff_run_mode=eff_run_mode,
             eff_docker_img=eff_docker_img,
             threads=threads,
+            mpi_config=mpi_config,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
             driver_override=driver_override,
@@ -1227,6 +1309,7 @@ def run_openmc_workflow(
         docker_image=eff_docker_img,
         cancel_event=cancel_event,
         driver_override=driver_override,
+        mpi_config=mpi_config,
     )
     spec = prepared.spec
     sess = built.session

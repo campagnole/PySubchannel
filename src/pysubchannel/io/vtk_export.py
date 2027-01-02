@@ -765,3 +765,176 @@ def export_multiblock_vtm(
     lines.extend(["  </vtkMultiBlockDataSet>", "</VTKFile>", ""])
     target.write_text("\n".join(lines), encoding="utf-8")
     return target
+
+
+def export_distributed_pvtu(
+    filepath: str | Path,
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+    owned_channels: NDArray[np.int32],
+    rank: int,
+    n_ranks: int,
+    *,
+    core_model: CoreModel | None = None,
+    n_rods: int | None = None,
+    pitch: float | None = None,
+    wall_distance: float | None = None,
+    binary: bool = True,
+    compress: bool = True,
+    write_master_pvtu: bool = True,
+    nonempty_ranks: Sequence[int] | None = None,
+) -> tuple[Path, Path | None]:
+    """Export per-rank `.vtu` subdomain piece and ParaView master `.pvtu` descriptor.
+
+    Each MPI rank writes only its owned subchannels (`owned_channels`) into
+    `<stem>_rank<r:04d>.vtu` (with an added `mpi_rank` cell field), while Rank 0
+    writes `<stem>.pvtu` referencing all non-empty rank pieces.
+    """
+    pvtu_path = Path(filepath)
+    if pvtu_path.suffix.lower() != ".pvtu":
+        pvtu_path = pvtu_path.with_suffix(".pvtu")
+    pvtu_path.parent.mkdir(parents=True, exist_ok=True)
+
+    owned = np.ascontiguousarray(owned_channels, dtype=np.int32)
+    n_z = geom.n_z
+    n_planes = n_z + 1
+    n_own = int(owned.shape[0])
+
+    # Build 2D channel bounds (x0, y0, x1, y1) for owned channels
+    if core_model is not None:
+        bounds_own = core_model.channel_bounds[owned]
+    elif n_rods is not None and pitch is not None:
+        n_side = int(n_rods) + 1
+        wd = float(wall_distance) if wall_distance is not None else 0.5 * float(pitch)
+        x_edges = np.empty(n_side + 1, dtype=np.float64)
+        x_edges[0] = -wd
+        for k in range(1, n_side):
+            x_edges[k] = (k - 0.5) * float(pitch)
+        x_edges[n_side] = (n_rods - 1) * float(pitch) + wd
+        y_edges = x_edges.copy()
+        bounds_own = np.empty((n_own, 4), dtype=np.float64)
+        for loc_i, gid_int in enumerate(owned):
+            gid = int(gid_int)
+            cy = gid // n_side
+            cx = gid % n_side
+            bounds_own[loc_i, 0] = x_edges[cx]
+            bounds_own[loc_i, 1] = y_edges[cy]
+            bounds_own[loc_i, 2] = x_edges[cx + 1]
+            bounds_own[loc_i, 3] = y_edges[cy + 1]
+    else:
+        # Fallback unit grid layout for generic graphs
+        side = max(int(math.ceil(math.sqrt(max(geom.n_ch, 1)))), 1)
+        dh_nom = float(np.mean(geom.dh)) if geom.dh.size > 0 else 0.012
+        bounds_own = np.empty((n_own, 4), dtype=np.float64)
+        for loc_i, gid_int in enumerate(owned):
+            gid = int(gid_int)
+            cy = gid // side
+            cx = gid % side
+            bounds_own[loc_i, 0] = cx * dh_nom
+            bounds_own[loc_i, 1] = cy * dh_nom
+            bounds_own[loc_i, 2] = (cx + 1) * dh_nom
+            bounds_own[loc_i, 3] = (cy + 1) * dh_nom
+
+    piece_path: Path | None = None
+    field_names: list[str] = [
+        "temperature_K",
+        "enthalpy_J_kg",
+        "density_kg_m3",
+        "pressure_Pa",
+        "mass_flux_kg_m2s",
+        "linear_power_W_m",
+        "void_fraction",
+        "dnbr",
+        "axial_velocity_m_s",
+        "pressure_drop_total_Pa",
+        "mpi_rank",
+    ]
+
+    if n_own > 0:
+        x0 = bounds_own[:, 0]
+        y0 = bounds_own[:, 1]
+        x1 = bounds_own[:, 2]
+        y1 = bounds_own[:, 3]
+        corners_xy = np.stack(
+            [
+                np.column_stack([x0, y0]),
+                np.column_stack([x1, y0]),
+                np.column_stack([x1, y1]),
+                np.column_stack([x0, y1]),
+            ],
+            axis=1,
+        )
+        pts = np.empty((n_own, n_planes, 4, 3), dtype=np.float64)
+        pts[:, :, :, 0] = corners_xy[:, None, :, 0]
+        pts[:, :, :, 1] = corners_xy[:, None, :, 1]
+        pts[:, :, :, 2] = geom.z_nodes[None, :, None]
+        points = pts.reshape(-1, 3)
+
+        ch_idx = np.arange(n_own, dtype=np.int32)[None, :]
+        z_idx = np.arange(n_z, dtype=np.int32)[:, None]
+        base_bot = (ch_idx * n_planes + z_idx) * 4
+        base_top = base_bot + 4
+        conn = np.stack(
+            [
+                base_bot + 0,
+                base_bot + 1,
+                base_bot + 2,
+                base_bot + 3,
+                base_top + 0,
+                base_top + 1,
+                base_top + 2,
+                base_top + 3,
+            ],
+            axis=-1,
+        ).reshape(-1, 8)
+
+        def _mid_own(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+            sub = arr[:, owned]
+            return np.ascontiguousarray(0.5 * (sub[:-1, :] + sub[1:, :]), dtype=np.float64).ravel()
+
+        m_mid = 0.5 * (state.mass_flow[:-1, owned] + state.mass_flow[1:, owned])
+        gflux = (m_mid / geom.area[None, owned]).ravel()
+        dnbr_sub = state.dnbr[:, owned]
+        dnbr_clean = np.where(np.isfinite(dnbr_sub), np.minimum(dnbr_sub, 20.0), 20.0).ravel()
+
+        cell_data: dict[str, NDArray[np.float64]] = {
+            "temperature_K": _mid_own(state.temperature),
+            "enthalpy_J_kg": _mid_own(state.enthalpy),
+            "density_kg_m3": _mid_own(state.density),
+            "pressure_Pa": _mid_own(state.pressure),
+            "mass_flux_kg_m2s": gflux,
+            "linear_power_W_m": np.ascontiguousarray(state.linear_power[:, owned], dtype=np.float64).ravel(),
+            "void_fraction": _mid_own(state.void_fraction),
+            "dnbr": dnbr_clean,
+            "axial_velocity_m_s": _mid_own(state.axial_velocity),
+            "pressure_drop_total_Pa": _mid_own(state.pressure_drop_total),
+            "mpi_rank": np.full(n_z * n_own, float(rank), dtype=np.float64),
+        }
+        piece_path = pvtu_path.with_name(f"{pvtu_path.stem}_rank{int(rank):04d}.vtu")
+        _write_vtu_hexahedra(piece_path, points, conn, cell_data, binary=binary, compress=compress)
+
+    if write_master_pvtu:
+        ranks_to_list = (
+            [int(r) for r in nonempty_ranks]
+            if nonempty_ranks is not None
+            else list(range(max(int(n_ranks), 1)))
+        )
+        lines = [
+            '<?xml version="1.0"?>',
+            '<VTKFile type="PUnstructuredGrid" version="0.1" byte_order="LittleEndian">',
+            '  <PUnstructuredGrid GhostLevel="0">',
+            "    <PPoints>",
+            '      <PDataArray type="Float64" NumberOfComponents="3"/>',
+            "    </PPoints>",
+            "    <PCellData>",
+        ]
+        for fname in field_names:
+            lines.append(f'      <PDataArray type="Float64" Name={quoteattr(fname)}/>')
+        lines.append("    </PCellData>")
+        for r_id in ranks_to_list:
+            pname = f"{pvtu_path.stem}_rank{r_id:04d}.vtu"
+            lines.append(f"    <Piece Source={quoteattr(pname)}/>")
+        lines.extend(["  </PUnstructuredGrid>", "</VTKFile>", ""])
+        pvtu_path.write_text("\n".join(lines), encoding="utf-8")
+
+    return pvtu_path, piece_path

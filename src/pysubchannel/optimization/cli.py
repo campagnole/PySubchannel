@@ -199,6 +199,11 @@ def _apply_execution_overrides(
     wsl_distro: str | None = None,
     dakota_exe: str | None = None,
     workers: int | None = None,
+    threads_per_worker: int | None = None,
+    mpi_enabled: bool = False,
+    mpi_ranks: int | None = None,
+    mpi_hostfile: str | None = None,
+    mpi_oversubscribe: bool = False,
     out_csv: str | None = None,
     pareto_selection: str | None = None,
 ):
@@ -218,6 +223,16 @@ def _apply_execution_overrides(
         exe = replace(exe, dakota_executable=str(dakota_exe))
     if workers is not None:
         exe = replace(exe, n_workers=max(1, int(workers)))
+    if threads_per_worker is not None:
+        exe = replace(exe, threads_per_worker=max(1, int(threads_per_worker)))
+    if mpi_enabled or (mpi_ranks is not None and int(mpi_ranks) > 1):
+        exe = replace(exe, mpi_enabled=True)
+    if mpi_ranks is not None:
+        exe = replace(exe, mpi_ranks=max(1, int(mpi_ranks)))
+    if mpi_hostfile:
+        exe = replace(exe, mpi_hostfile=str(mpi_hostfile))
+    if mpi_oversubscribe:
+        exe = replace(exe, mpi_oversubscribe=True)
     spec = replace(spec, execution=exe)
     if out_csv:
         spec = replace(spec, log_csv=str(out_csv))
@@ -378,6 +393,39 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Parallel worker processes (or Dakota evaluation_concurrency).",
     )
     parser.add_argument(
+        "--threads-per-worker",
+        type=int,
+        default=None,
+        help="Numba/BLAS threads per worker process/rank (prevents oversubscription).",
+    )
+    parser.add_argument(
+        "--mpi",
+        action="store_true",
+        help="Enable OpenMPI distributed master-worker evaluation pool.",
+    )
+    parser.add_argument(
+        "--np",
+        type=int,
+        default=None,
+        help="Number of OpenMPI ranks (1 coordinator + N-1 workers).",
+    )
+    parser.add_argument(
+        "--mpi-launch",
+        action="store_true",
+        help="Auto-launch via mpirun/mpiexec/srun/wsl when not already under MPI.",
+    )
+    parser.add_argument(
+        "--hostfile",
+        type=str,
+        default=None,
+        help="Optional OpenMPI hostfile/machinefile.",
+    )
+    parser.add_argument(
+        "--oversubscribe",
+        action="store_true",
+        help="Pass --oversubscribe to OpenMPI mpirun.",
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=42,
@@ -471,6 +519,16 @@ def run_dakota_subcommand(args: argparse.Namespace) -> int:
         return 0
 
     if act == "run":
+        import os
+        import sys
+
+        from pysubchannel.backends.parallel import (
+            MPIParallelConfig,
+            detect_mpi_environment,
+            get_active_communicator,
+        )
+        from pysubchannel.io.parallel_launcher import launch_mpi_subprocess
+
         spec = _apply_execution_overrides(
             args.case,
             engine=getattr(args, "engine", None),
@@ -480,7 +538,61 @@ def run_dakota_subcommand(args: argparse.Namespace) -> int:
             wsl_distro=getattr(args, "wsl_distro", None),
             dakota_exe=getattr(args, "dakota_exe", None),
             workers=getattr(args, "workers", None),
+            threads_per_worker=getattr(args, "threads_per_worker", None),
+            mpi_enabled=bool(getattr(args, "mpi", False)),
+            mpi_ranks=getattr(args, "np", None),
+            mpi_hostfile=getattr(args, "hostfile", None),
+            mpi_oversubscribe=bool(getattr(args, "oversubscribe", False)),
             pareto_selection=getattr(args, "pareto_selection", None),
+        )
+        rt_env = detect_mpi_environment()
+        if (
+            bool(getattr(args, "mpi_launch", False))
+            and not rt_env.in_mpi_environment
+            and os.environ.get("PYSUBCHANNEL_MPI_LAUNCHED") != "1"
+        ):
+            n_ranks = max(int(spec.execution.mpi_ranks), 2)
+            mpi_cfg = MPIParallelConfig(
+                enabled=True,
+                ranks=n_ranks,
+                wsl_distro=spec.execution.wsl_distro,
+                hostfile=spec.execution.mpi_hostfile,
+                oversubscribe=spec.execution.mpi_oversubscribe,
+            )
+            relaunch = [
+                sys.executable,
+                "-m",
+                "pysubchannel.io.cli",
+                "dakota",
+                "run",
+                str(Path(args.case).resolve()),
+                "--mpi",
+            ]
+            if getattr(args, "method", None):
+                relaunch.extend(["--method", str(args.method)])
+            if getattr(args, "samples", None) is not None:
+                relaunch.extend(["--samples", str(args.samples)])
+            if getattr(args, "seed", None) is not None:
+                relaunch.extend(["--seed", str(args.seed)])
+            if getattr(args, "output_dir", None):
+                relaunch.extend(["-o", str(Path(args.output_dir).resolve())])
+            if getattr(args, "workdir", None):
+                relaunch.extend(["--workdir", str(Path(args.workdir).resolve())])
+            if getattr(args, "threads_per_worker", None) is not None:
+                relaunch.extend(["--threads-per-worker", str(args.threads_per_worker)])
+            if getattr(args, "resume", False):
+                relaunch.append("--resume")
+            proc = launch_mpi_subprocess(
+                relaunch,
+                mpi_cfg,
+                ranks=n_ranks,
+                threads_per_rank=spec.execution.threads_per_worker,
+                env_overrides={"PYSUBCHANNEL_MPI_LAUNCHED": "1"},
+            )
+            return int(proc.returncode)
+
+        comm = get_active_communicator(
+            require_mpi=bool(spec.execution.mpi_enabled and rt_env.in_mpi_environment)
         )
         runner = StudyRunner()
         res = runner.run(
@@ -494,8 +606,11 @@ def run_dakota_subcommand(args: argparse.Namespace) -> int:
             engine=getattr(args, "engine", None),
             resume=bool(getattr(args, "resume", False)),
             persist_bundle=True,
+            comm=comm,
         )
-        _print_study_summary(spec, res, getattr(args, "out_pareto", None))
+        if comm.is_root:
+            _print_study_summary(spec, res, getattr(args, "out_pareto", None))
+        comm.barrier()
         return 0
 
     if act == "driver":
@@ -534,6 +649,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         wsl_distro=args.wsl_distro,
         dakota_exe=args.dakota_exe,
         workers=args.workers if args.workers != 1 else None,
+        threads_per_worker=args.threads_per_worker,
+        mpi_enabled=bool(args.mpi),
+        mpi_ranks=args.np,
+        mpi_hostfile=args.hostfile,
+        mpi_oversubscribe=bool(args.oversubscribe),
         out_csv=args.out_csv,
         pareto_selection=args.pareto_selection,
     )
@@ -570,6 +690,65 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.run_study:
+        import os
+        import sys
+
+        from pysubchannel.backends.parallel import (
+            MPIParallelConfig,
+            detect_mpi_environment,
+            get_active_communicator,
+        )
+        from pysubchannel.io.parallel_launcher import launch_mpi_subprocess
+
+        rt_env = detect_mpi_environment()
+        if (
+            bool(args.mpi_launch)
+            and not rt_env.in_mpi_environment
+            and os.environ.get("PYSUBCHANNEL_MPI_LAUNCHED") != "1"
+        ):
+            n_ranks = max(int(spec.execution.mpi_ranks), 2)
+            mpi_cfg = MPIParallelConfig(
+                enabled=True,
+                ranks=n_ranks,
+                wsl_distro=spec.execution.wsl_distro,
+                hostfile=spec.execution.mpi_hostfile,
+                oversubscribe=spec.execution.mpi_oversubscribe,
+            )
+            relaunch = [
+                sys.executable,
+                "-m",
+                "pysubchannel.optimization.cli",
+                "--case",
+                str(Path(args.case).resolve()),
+                "--run-study",
+                "--method",
+                str(args.method),
+                "--samples",
+                str(args.samples),
+                "--seed",
+                str(args.seed),
+                "--mpi",
+            ]
+            if args.output_dir:
+                relaunch.extend(["--output-dir", str(Path(args.output_dir).resolve())])
+            if args.workdir:
+                relaunch.extend(["--workdir", str(Path(args.workdir).resolve())])
+            if args.threads_per_worker is not None:
+                relaunch.extend(["--threads-per-worker", str(args.threads_per_worker)])
+            if args.resume:
+                relaunch.append("--resume")
+            proc = launch_mpi_subprocess(
+                relaunch,
+                mpi_cfg,
+                ranks=n_ranks,
+                threads_per_rank=spec.execution.threads_per_worker,
+                env_overrides={"PYSUBCHANNEL_MPI_LAUNCHED": "1"},
+            )
+            return int(proc.returncode)
+
+        comm = get_active_communicator(
+            require_mpi=bool(spec.execution.mpi_enabled and rt_env.in_mpi_environment)
+        )
         runner = StudyRunner()
         res = runner.run(
             spec,
@@ -582,8 +761,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine=args.engine,
             resume=args.resume,
             persist_bundle=bool(args.output_dir or args.workdir),
+            comm=comm,
         )
-        _print_study_summary(spec, res, args.out_pareto)
+        if comm.is_root:
+            _print_study_summary(spec, res, args.out_pareto)
+        comm.barrier()
         return 0
 
     if not args.params_file or not args.results_file:

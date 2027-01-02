@@ -11,10 +11,11 @@ Código aberto e modular de análise termo-hidráulica por subcanal para reatore
 
 ---
 
-## Principais Capacidades (`v0.6.0`)
+## Principais Capacidades (`v0.6.1`)
 
 - **Física Plugável Sem Hardcoding (`src/pysubchannel/closures/`):** `ModelRegistry` unificado + `@register_model` + autodescoberta via `pkgutil` em **14 categorias de fechamento** (atrito monofásico, HTC monofásico e em ebulição, fração de vazio, ebulição sub-resfriada, atrito bifásico, mistura turbulenta, *void drift*, CHF/DNBR, perda de carga em grades espaçadoras, decaimento de mistura, HTC YHL e bocais/aranha RCCA). Basta adicionar um único arquivo `@njit(cache=True)` para disponibilizar um novo modelo automaticamente no solver, na validação YAML/Pydantic, no JSON Schema, na CLI e na GUI Web — sem editar nenhum outro arquivo.
 - **Solver SIMPLE Acoplado Estacionário e Transiente Implícito Pré-CHF:** kernels Numba CPU em SI estrito (`float64`) com layout *Structure of Arrays* (SoA) (`backends/numba_cpu.py` e kernels isolados 2D para geometrias axialmente deformadas em `backends/numba_cpu_deformed.py`), PCG paralelo (`prange`) de 2 níveis / `pyamg` opcional, conservação exata de massa ($< 10^{-12}$) e energia ($< 10^{-11}$), condução radial 1D na vareta / tubo aquecedor PSBT, cinética pontual 0D e calor de decaimento ANSI/ANS-5.1.
+- **Paralelismo Local (Memória Compartilhada) e Distribuído com OpenMPI:** threads Numba `prange` (paridade completa nos kernels 1D, 2D deformados e de condução em varetas 1D, com guarda automática contra *oversubscription* BLAS/OpenMP) e decomposição lateral 2D via `mpi4py` opcional (`pysubchannel[mpi]`, PCG 2-níveis *matrix-free* com operador grosso de Galerkin exato, exportação distribuída ParaView `.pvtu`, lançador OpenMPI/MS-MPI/SLURM/WSL, gerador de scripts HPC, pool MPI para Dakota e OpenMC híbrido MPI+OpenMP). Os logs de execução registram a linha de comando executada e o resumo de tempos (wall-clock, solver iterativo, por processo e funções de acoplamento paralelo).
 - **Núcleos Multiescala e Elementos Heterogêneos:** subcanais individuais, feixes $N \times N$ e núcleos PWR completos ou 1/4 (`lumped_1ch`, `lumped_4ch`, `zoom_assemblies` bidirecional monolítico, `pin_by_pin` de núcleo completo, `assembly_types` heterogêneos, dilatação/*bowing*/bloqueios anômalos, bocais, aranha RCCA e canal de *bypass* paralelo).
 - **Grades Espaçadoras Orientadas por Quantidade e Grid Analyzer Integrado:** bancos uniformes ou heterogêneos por grade (`direct`, `rehme`, `detailed_geometric`, `chun_oh_in`, `idelchik`, `cigarini_donne`, `ctf_paik`, `in_2002_vane`), presets YAML externos e analisador de grades em NumPy puro (`grid_analyzer/`) comparado contra 137 grades experimentais/CFD.
 - **CLI Amigável para IA e Automação (`pysubchannel`):** CLI determinística e não interativa com saída `--json` em `list-models`, `list-presets`, `schema`, `validate` e `run --dry-run`, compilação automática de `RUN_NAME_full_input_XXXX.yaml` autocontido e resumo compacto `RUN_NAME_XXXX_summary.json`.
@@ -38,6 +39,9 @@ Extras opcionais:
 ```bash
 # Propriedades reais IAPWS-IF97 (CoolProp) + pré-condicionador AMG (pyamg, MIT)
 pip install -e ".[dev,thermo,fullcore]"
+
+# Paralelismo distribuído com OpenMPI (requer OpenMPI ou MS-MPI no sistema)
+pip install -e ".[dev,mpi]"
 
 # Ferramentas de acoplamento multifísico (h5py, fmpy, etc.)
 pip install -e ".[dev,thermo,coupling]"
@@ -109,7 +113,7 @@ O PySubchannel impõe um grafo acíclico estrito de 5 anéis (`0A → 0B → 1 �
 PySubchannel/
 ├── AGENTS.md                   # Mapa conciso de navegação para IA/devs + regras de governança
 ├── CONTRIBUTING.md             # Fluxo de contribuição e gates de qualidade
-├── CHANGELOG_pt.md             # Histórico de versões (v0.6.0 e roadmap)
+├── CHANGELOG_pt.md             # Histórico de versões (v0.6.1 e roadmap)
 ├── docs/
 │   ├── PHYSICS_SPEC.md         # Fonte única da verdade matemática (SI estrito)
 │   ├── ARCHITECTURE_pt.md      # Especificação do DAG de 5 anéis

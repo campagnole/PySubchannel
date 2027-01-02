@@ -10,7 +10,9 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -23,6 +25,12 @@ from numpy.typing import NDArray
 
 from pysubchannel import __version__
 from pysubchannel.backends.numba_cpu import NumbaCPUBackend
+from pysubchannel.backends.parallel import (
+    ParallelCommunicator,
+    get_active_communicator,
+    get_comm_stats,
+)
+from pysubchannel.backends.partition import build_subdomain_partition
 from pysubchannel.benchmarks.psbt import (
     PSBT_B5_RUN_5_1121,
     PSBT_S1_CASES,
@@ -86,9 +94,14 @@ from pysubchannel.io.transient_runner import (
 )
 from pysubchannel.io.vtk_export import (
     export_core_vtu,
+    export_distributed_pvtu,
     export_fuel_rods_vtu,
     export_multiblock_vtm,
     export_subchannels_vtu,
+)
+from pysubchannel.logging_utils.run_logger import (
+    ExecutionTimingSummary,
+    ProcessTimingRecord,
 )
 from pysubchannel.performance.metrics import (
     DesignLimits,
@@ -143,6 +156,7 @@ class SimulationRunResult:
     benchmark_comparison: dict[str, Any] | None = None
     exported_files: dict[str, Path] = field(default_factory=dict)
     transient: TransientRunResult | None = None
+    timing_summary: ExecutionTimingSummary | None = None
 
     def summary_dict(self) -> dict[str, Any]:
         """Returns a JSON-serializable dict with KPIs, margins, conservation, and metadata."""
@@ -163,10 +177,24 @@ class SimulationRunResult:
                 "height_m": float(geom.z_nodes[-1] - geom.z_nodes[0]),
                 "fluid_source": self.actual_fluid_source,
             },
+            "parallel": {
+                "mode": self.input.parallel.mode,
+                "threads": self.input.parallel.effective_num_threads(
+                    active_mpi_ranks=self.session.comm.size
+                ),
+                "threading_layer": self.input.parallel.threading_layer,
+                "mpi_ranks": self.session.comm.size,
+                "mpi_rank": self.session.comm.rank,
+                "mpi_backend": self.session.comm.backend_name,
+                "partitioner": self.input.parallel.mpi.partitioner,
+                "vtk_distributed": bool(self.input.parallel.mpi.vtk_distributed),
+            },
             "performance": _sanitize_json(asdict(self.report)),
             "solver_metrics": {k: _sanitize_json(float(v)) for k, v in self.metrics.items()},
             "exported_files": {k: str(v) for k, v in self.exported_files.items()},
         }
+        if self.timing_summary is not None:
+            payload["timing"] = _sanitize_json(self.timing_summary.to_dict())
         if self.transient is not None:
             payload["transient"] = _sanitize_json(self.transient.to_summary_dict())
         if self.benchmark_comparison is not None:
@@ -190,6 +218,11 @@ class SimulationRunResult:
         conv_str = "YES" if r.converged else "NO"
         lim_str = "OK (all satisfied)" if r.all_constraints_satisfied else "ALERT (limit violated)"
         dnbr_str = f"{r.min_dnbr:.3f}" if (math.isfinite(r.min_dnbr) and r.min_dnbr < 1.0e5) else "N/A (no critical flux)"
+        iter_s = (
+            self.timing_summary.iterative_solve_time_s
+            if self.timing_summary is not None
+            else float(self.metrics.get("iterative_solve_time_s", 0.0))
+        )
 
         lines = [
             "=" * 76,
@@ -197,7 +230,7 @@ class SimulationRunResult:
             "=" * 76,
             f"  Mode / Fluid   : {self.input.mode} | {self.actual_fluid_source.upper()}",
             f"  Mesh           : {geom.n_ch} subchannels | {geom.n_gap} gaps | {geom.n_z} axial volumes ({geom.n_z * geom.n_ch:,} unknowns)",
-            f"  Convergence    : {conv_str} ({r.iterations} iters, {self.wall_time_s:.2f} s) | res_P={r.res_pressure:.2e} | res_H={r.res_enthalpy:.2e}",
+            f"  Convergence    : {conv_str} ({r.iterations} iters, wall={self.wall_time_s:.3f} s, iter={iter_s:.3f} s) | res_P={r.res_pressure:.2e} | res_H={r.res_enthalpy:.2e}",
             f"  Conservation   : mass={r.mass_balance_error:.2e} | energy={r.energy_balance_error:.2e}",
             f"  Total power    : {r.total_power_w * 1e-6:.3f} MW ({r.total_power_w * 1e-3:.2f} kW)",
             f"  T_cool,max(out): {r.max_t_coolant_out_k:.2f} K ({r.max_t_coolant_out_k - 273.15:.2f} °C)",
@@ -851,8 +884,10 @@ def build_simulation(
     *,
     fluid_table: FluidTable2D | None = None,
     fluid_source_label: str | None = None,
+    comm: ParallelCommunicator | None = None,
 ) -> BuiltSimulation:
     """Compiles a validated ``SimulationInput`` into SI objects ready for ``session.solve()``."""
+    eff_comm = comm if comm is not None else get_active_communicator(sim.parallel)
     if fluid_table is not None:
         fluid = fluid_table
         actual_fluid_source = fluid_source_label or sim.fluid.source
@@ -870,11 +905,26 @@ def build_simulation(
     )
 
     op = sim.operating
-    eff_solver_cfg = sim.solver
+    par = sim.parallel
+    eff_threads = (
+        par.effective_num_threads(active_mpi_ranks=eff_comm.size)
+        if (par.threads is not None or eff_comm.size > 1 or par.mode in ("serial", "mpi", "hybrid"))
+        else sim.solver.num_threads
+    )
+    eff_solver_cfg = replace(
+        sim.solver,
+        parallel=bool(sim.solver.parallel and par.wants_local_threads),
+        num_threads=eff_threads,
+        threading_layer=par.threading_layer,
+        min_channels_parallel=par.min_channels_parallel,
+        min_rods_parallel=par.min_rods_parallel,
+        guard_blas_threads=par.guard_blas_threads,
+        mpi_partitioner=par.mpi.partitioner,
+    )
     if sim.transient is not None and sim.transient.enabled:
         tr = sim.transient
         eff_solver_cfg = replace(
-            sim.solver,
+            eff_solver_cfg,
             transient_auto_substep=tr.auto_substep,
             transient_dt_min=tr.dt_min,
             transient_dt_max=tr.dt_max,
@@ -908,6 +958,7 @@ def build_simulation(
             config=eff_solver_cfg,
             fuel_spec=fuel_spec,
             kinetics_spec=kin_spec,
+            comm=eff_comm,
         )
 
         h_in = enthalpy_from_pt(fluid, op.pressure_out, op.t_inlet)
@@ -1111,6 +1162,7 @@ def build_simulation(
             config=eff_solver_cfg,
             fuel_spec=fuel_spec,
             kinetics_spec=kin_spec,
+            comm=eff_comm,
         )
 
         assy_pmap: Any = None
@@ -1194,6 +1246,7 @@ def build_simulation(
             fuel_spec=fuel_spec,
             n_rods_side=5,
             kinetics_spec=kin_spec,
+            comm=eff_comm,
         )
         q_rod, q_ch_b5 = build_psbt_b5_power_type_a(geom.n_z, op.total_power)
         session.set_linear_power(q_rod)
@@ -1243,6 +1296,7 @@ def build_simulation(
         config=eff_solver_cfg,
         fuel_spec=None,
         kinetics_spec=kin_spec,
+        comm=eff_comm,
     )
     q_ch = np.full((geom.n_z, 1), op.total_power / float(geom.z_nodes[-1]), dtype=np.float64)
     session.set_linear_power(q_ch)
@@ -1581,12 +1635,18 @@ def run_simulation_input(
     save_bundle: bool | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
+    comm: ParallelCommunicator | None = None,
 ) -> SimulationRunResult:
     """Compiles, runs, and exports results (`<workdir>/<NAME>_RES/`) from a ``SimulationInput``."""
     from pysubchannel.session import SessionCheckpoint
 
     t0 = time.perf_counter()
-    built = build_simulation(sim)
+    eff_comm_init = comm if comm is not None else get_active_communicator(sim.parallel)
+    comm_stats_start = get_comm_stats(eff_comm_init)
+    built = build_simulation(sim, comm=eff_comm_init)
+    built.session.reset_timing_stats()
+    eff_comm = built.session.comm
+    is_root = eff_comm.is_root
     out_dir_eff = _resolve_effective_output_dir(sim, output_dir, workdir)
     has_custom_dir = bool((sim.outputs.directory or "results").strip() not in ("", "results"))
     should_save_bundle = (
@@ -1602,6 +1662,7 @@ def run_simulation_input(
     should_export_files = bool(
         should_save_bundle or output_dir is not None or workdir is not None
     )
+    should_export_here = bool(should_export_files and is_root)
 
     trans_res: TransientRunResult | None = None
     extra_exported: dict[str, Path] = {}
@@ -1624,10 +1685,10 @@ def run_simulation_input(
                 pitch_vtk=built.pitch_vtk,
                 wall_distance_vtk=built.wall_distance_vtk,
                 guide_tube_diameter_vtk=built.guide_tube_diameter_vtk,
-                output_dir=out_dir_eff if should_export_files else None,
+                output_dir=out_dir_eff if should_export_here else None,
                 prefix=prefix,
-                write_timeseries_csv=bool(sim.outputs.timeseries_csv and should_export_files),
-                write_vtk_pvd=bool(sim.outputs.vtk_pvd and should_export_files),
+                write_timeseries_csv=bool(sim.outputs.timeseries_csv and should_export_here),
+                write_vtk_pvd=bool(sim.outputs.vtk_pvd and should_export_here),
                 vtk_binary=sim.outputs.vtk_binary,
                 vtk_fuel_rods=sim.outputs.vtk_fuel_rods,
                 progress_callback=progress_callback,
@@ -1730,10 +1791,56 @@ def run_simulation_input(
         transient=trans_res,
     )
     exported = dict(extra_exported)
-    if should_export_files:
-        exported.update(_export_outputs(prelim, built, out_dir_eff))
+    use_pvtu = bool(
+        should_export_files
+        and sim.outputs.vtk
+        and sim.parallel.mpi.vtk_distributed
+        and eff_comm.size > 1
+    )
+    if use_pvtu:
+        out_dir_eff.mkdir(parents=True, exist_ok=True)
+        eff_comm.barrier()
+        prefix = _sanitize_prefix(sim.outputs.prefix or sim.case.name)
+        part = build_subdomain_partition(
+            built.session.geom,
+            eff_comm.rank,
+            eff_comm.size,
+            method=sim.parallel.mpi.partitioner,
+        )
+        nonempty = [r for r, cnt in enumerate(eff_comm.allgather(part.n_owned)) if int(cnt) > 0]
+        pvtu_path, piece_path = export_distributed_pvtu(
+            out_dir_eff / f"{prefix}_subchannels.pvtu",
+            built.session.geom,
+            built.session.state,
+            part.owned_global,
+            eff_comm.rank,
+            eff_comm.size,
+            core_model=built.core_model,
+            n_rods=built.n_rods_vtk or None,
+            pitch=built.pitch_vtk or None,
+            wall_distance=built.wall_distance_vtk,
+            binary=sim.outputs.vtk_binary,
+            write_master_pvtu=is_root,
+            nonempty_ranks=nonempty,
+        )
+        eff_comm.barrier()
+        if is_root:
+            exported["vtk_pvtu"] = pvtu_path
+        elif piece_path is not None:
+            exported[f"vtk_piece_rank{eff_comm.rank}"] = piece_path
 
-    if should_save_bundle:
+    if should_export_here:
+        if use_pvtu:
+            # Avoid duplicate rank-0 monolithic VTU when distributed .pvtu was requested
+            built_no_vtu = replace(
+                built,
+                input=replace(sim, outputs=replace(sim.outputs, vtk=False)),
+            )
+            exported.update(_export_outputs(prelim, built_no_vtu, out_dir_eff))
+        else:
+            exported.update(_export_outputs(prelim, built, out_dir_eff))
+
+    if should_save_bundle and is_root:
         # Save canonical <NAME>_RES/ bundle (manifest.json, input_snapshot.yaml, checkpoint.npz)
         yaml_snap = (
             sim.source_path.read_text(encoding="utf-8")
@@ -1759,18 +1866,90 @@ def run_simulation_input(
         for k, p in bundle_files.items():
             exported.setdefault(k, p)
 
+    eff_comm.barrier()
+
+    # Collect per-process timing & parallel coupling statistics BEFORE diagnostic gather
+    rank_wall_s = time.perf_counter() - t0
+    comm_delta = get_comm_stats(eff_comm).delta(comm_stats_start)
+    eff_threads = sim.parallel.effective_num_threads(active_mpi_ranks=eff_comm.size)
+    iter_solve_s = float(built.session.cumulative_iterative_solve_time_s)
+    if iter_solve_s <= 0.0 and "iterative_solve_time_s" in metrics:
+        iter_solve_s = float(metrics["iterative_solve_time_s"])
+    fuel_solve_s = float(built.session.cumulative_fuel_solve_time_s)
+
+    local_proc_rec = ProcessTimingRecord(
+        rank=eff_comm.rank,
+        wall_time_s=rank_wall_s,
+        iterative_solve_time_s=iter_solve_s,
+        fuel_solve_time_s=fuel_solve_s,
+        parallel_coupling_time_s=comm_delta.total_comm_s,
+        halo_exchange_time_s=comm_delta.halo_exchange_s,
+        allreduce_time_s=comm_delta.allreduce_s,
+        gather_bcast_time_s=comm_delta.gather_bcast_s,
+        barrier_time_s=comm_delta.barrier_s,
+        p2p_time_s=comm_delta.p2p_s,
+        halo_exchange_calls=comm_delta.halo_exchange_calls,
+        allreduce_calls=comm_delta.allreduce_calls,
+        gather_bcast_calls=comm_delta.gather_bcast_calls,
+        barrier_calls=comm_delta.barrier_calls,
+        p2p_calls=comm_delta.p2p_calls,
+        threads=eff_threads,
+        hostname=socket.gethostname(),
+        pid=os.getpid(),
+    )
+    gathered_raw = eff_comm.gather(local_proc_rec.to_dict(), root=0)
+    if is_root and gathered_raw is not None:
+        per_proc = tuple(
+            sorted(
+                (ProcessTimingRecord.from_mapping(d) for d in gathered_raw),
+                key=lambda rec: rec.rank,
+            )
+        )
+        max_iter_s = max((p.iterative_solve_time_s for p in per_proc), default=iter_solve_s)
+        max_fuel_s = max((p.fuel_solve_time_s for p in per_proc), default=fuel_solve_s)
+        max_coupl_s = max((p.parallel_coupling_time_s for p in per_proc), default=comm_delta.total_comm_s)
+        max_wall_s = max((p.wall_time_s for p in per_proc), default=rank_wall_s)
+    else:
+        per_proc = (local_proc_rec,)
+        max_iter_s = iter_solve_s
+        max_fuel_s = fuel_solve_s
+        max_coupl_s = comm_delta.total_comm_s
+        max_wall_s = rank_wall_s
+
+    eff_par_mode = (
+        ("hybrid" if eff_threads > 1 else "mpi")
+        if eff_comm.size > 1
+        else ("local" if (sim.parallel.mode != "serial" and eff_threads > 1) else sim.parallel.mode)
+    )
+    run_ok = bool(
+        report.converged and (trans_res.converged_all if trans_res is not None else True)
+    )
+    timing_summary = ExecutionTimingSummary(
+        total_wall_time_s=max_wall_s,
+        iterative_solve_time_s=max_iter_s,
+        fuel_solve_time_s=max_fuel_s,
+        parallel_mode=eff_par_mode,
+        mpi_backend=eff_comm.backend_name,
+        n_processes=eff_comm.size,
+        threads_per_process=eff_threads,
+        parallel_coupling_time_s=max_coupl_s,
+        per_process=per_proc,
+        status="COMPLETED" if run_ok else "COMPLETED (NOT CONVERGED)",
+    )
+
     return SimulationRunResult(
         input=sim,
         session=built.session,
         report=report,
         metrics=metrics,
         actual_fluid_source=built.actual_fluid_source,
-        wall_time_s=wall_s,
+        wall_time_s=max_wall_s,
         core_model=built.core_model,
         assembly_summaries=summaries,
         benchmark_comparison=bench_cmp,
         exported_files=exported,
         transient=trans_res,
+        timing_summary=timing_summary,
     )
 
 
@@ -1872,6 +2051,8 @@ def execute_from_yaml(
     run_name: str | None = None,
     save_bundle: bool | None = None,
     echo_to_console: bool = True,
+    command_line: str | None = None,
+    comm: ParallelCommunicator | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     log_callback: Callable[[str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -1882,8 +2063,14 @@ def execute_from_yaml(
     2. Opens `<run_dir>/<RUN_NAME>_XXXX.log` with the standardized diagnostic header.
     3. Reloads `SimulationInput.from_file(resolved_input_path)` and executes strictly from it.
     """
+    from contextlib import nullcontext
+
     from pysubchannel.config.resolver import compile_resolved_input
     from pysubchannel.logging_utils.run_logger import RunLogger
+
+    t_exec0 = time.perf_counter()
+    eff_comm = comm if comm is not None else get_active_communicator()
+    is_root = eff_comm.is_root
 
     src_path: Path | None = None
     if isinstance(source, Path) or (isinstance(source, str) and "\n" not in source and Path(source).is_file()):
@@ -1902,60 +2089,78 @@ def execute_from_yaml(
         run_dir = Path.cwd().resolve()
         eff_workdir = run_dir
 
-    compiled = compile_resolved_input(
-        source,
-        output_dir=run_dir,
-        workdir=eff_workdir,
-        run_name=run_name or (src_path.stem if src_path is not None else None),
-        base_dir=src_path.parent if src_path is not None else eff_workdir,
+    compiled: Any = None
+    if is_root:
+        compiled = compile_resolved_input(
+            source,
+            output_dir=run_dir,
+            workdir=eff_workdir,
+            run_name=run_name or (src_path.stem if src_path is not None else None),
+            base_dir=src_path.parent if src_path is not None else eff_workdir,
+        )
+    resolved_path_str = eff_comm.bcast(
+        str(compiled.resolved_input_path) if (is_root and compiled is not None) else "",
+        root=0,
     )
+    resolved_input_path = Path(resolved_path_str)
 
     # Respect explicit `outputs.directory` when neither output_dir nor workdir was passed
     raw_out_dir = None
-    out_sec = compiled.resolved_dict.get("outputs")
-    if isinstance(out_sec, Mapping):
-        od_val = str(out_sec.get("directory") or "").strip()
-        if od_val and od_val != "results":
-            raw_out_dir = _resolve_path(od_val, src_path.parent if src_path is not None else eff_workdir)
-
-    eff_out_dir = (
-        Path(output_dir).resolve()
-        if output_dir is not None
-        else (
-            raw_out_dir
-            if (workdir is None and raw_out_dir is not None)
-            else resolve_result_dir(
-                src_path if src_path is not None else compiled.paths.run_name,
-                eff_workdir,
+    if is_root and compiled is not None:
+        out_sec = compiled.resolved_dict.get("outputs")
+        if isinstance(out_sec, Mapping):
+            od_val = str(out_sec.get("directory") or "").strip()
+            if od_val and od_val != "results":
+                raw_out_dir = _resolve_path(od_val, src_path.parent if src_path is not None else eff_workdir)
+        eff_out_dir_str = str(
+            Path(output_dir).resolve()
+            if output_dir is not None
+            else (
+                raw_out_dir
+                if (workdir is None and raw_out_dir is not None)
+                else resolve_result_dir(
+                    src_path if src_path is not None else compiled.paths.run_name,
+                    eff_workdir,
+                )
             )
         )
-    )
+    else:
+        eff_out_dir_str = ""
+    eff_out_dir = Path(eff_comm.bcast(eff_out_dir_str, root=0))
 
-    with RunLogger(
-        compiled.log_path,
-        run_name=compiled.paths.run_name,
-        run_number=compiled.paths.run_number_str,
-        mode=str(compiled.resolved_dict.get("geometry", {}).get("type", "unknown")),
-        input_path=src_path,
-        resolved_input_path=compiled.resolved_input_path,
-        output_path=eff_out_dir,
-        working_directory=eff_workdir,
-        presets_used=compiled.presets_merged,
-        echo_to_console=echo_to_console,
-        ui_callback=log_callback,
-    ) as run_logger:
-        for warn_msg in compiled.warnings:
-            run_logger.log_message("warn", warn_msg)
-        run_logger.log_message("info", f"Compiled resolved input: {compiled.resolved_input_path}")
+    logger_cm = (
+        RunLogger(
+            compiled.log_path,
+            command_line=command_line,
+            run_name=compiled.paths.run_name,
+            run_number=compiled.paths.run_number_str,
+            mode=str(compiled.resolved_dict.get("geometry", {}).get("type", "unknown")),
+            input_path=src_path,
+            resolved_input_path=compiled.resolved_input_path,
+            output_path=eff_out_dir,
+            working_directory=eff_workdir,
+            presets_used=compiled.presets_merged,
+            echo_to_console=echo_to_console,
+            start_time=t_exec0,
+            ui_callback=log_callback,
+        )
+        if is_root
+        else nullcontext(None)
+    )
+    with logger_cm as run_logger:
+        if is_root and run_logger is not None:
+            for warn_msg in compiled.warnings:
+                run_logger.log_message("warn", warn_msg)
+            run_logger.log_message("info", f"Compiled resolved input: {compiled.resolved_input_path}")
 
         # STRICT EXECUTION CONTRACT: load exclusively from RUN_NAME_full_input_XXXX.yaml
-        sim_resolved = SimulationInput.from_file(compiled.resolved_input_path)
+        sim_resolved = SimulationInput.from_file(resolved_input_path)
         if src_path is not None and sim_resolved.base_dir != src_path.parent:
             # Allow relative external data paths (e.g. cache_path, materials_db) defined relative to original file
-            if sim_resolved.fluid.cache_path and not (compiled.resolved_input_path.parent / sim_resolved.fluid.cache_path).exists():
+            if sim_resolved.fluid.cache_path and not (resolved_input_path.parent / sim_resolved.fluid.cache_path).exists():
                 sim_resolved = replace(sim_resolved, base_dir=src_path.parent)
             elif sim_resolved.initial_condition and sim_resolved.initial_condition.source and not (
-                compiled.resolved_input_path.parent / sim_resolved.initial_condition.source
+                resolved_input_path.parent / sim_resolved.initial_condition.source
             ).exists():
                 sim_resolved = replace(sim_resolved, base_dir=src_path.parent)
 
@@ -1966,11 +2171,15 @@ def execute_from_yaml(
             save_bundle=save_bundle if save_bundle is not None else True,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
+            comm=eff_comm,
         )
+        if is_root and run_logger is not None and res.timing_summary is not None:
+            run_logger.set_execution_summary(res.timing_summary)
 
     exported = dict(res.exported_files)
-    exported["resolved_input"] = compiled.resolved_input_path
-    exported["run_log"] = compiled.log_path
+    if is_root and compiled is not None:
+        exported["resolved_input"] = compiled.resolved_input_path
+        exported["run_log"] = compiled.log_path
     return replace(res, exported_files=exported)
 
 
@@ -1980,6 +2189,8 @@ def run_input_file(
     output_dir: str | Path | None = None,
     workdir: str | Path | None = None,
     save_bundle: bool | None = None,
+    command_line: str | None = None,
+    comm: ParallelCommunicator | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> SimulationRunResult:
@@ -1990,6 +2201,8 @@ def run_input_file(
         workdir=workdir,
         save_bundle=save_bundle,
         echo_to_console=False,
+        command_line=command_line,
+        comm=comm,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )

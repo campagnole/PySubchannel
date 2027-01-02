@@ -7,11 +7,43 @@ All notable changes in physics, numerical solvers, architecture, and validation 
 
 ## [Unreleased] — Next Version (`0.7.0+`)
 
-> **Version boundary:** Version **`v0.6.0`** is the clean-slate public open-source release introducing the zero-hardcoding pluggable closures registry (`ModelRegistry` + `pkgutil` auto-discovery across 14 categories), AI- and automation-friendly CLI (`list-models`, `list-presets`, `schema --json`, `validate --json`, `run --dry-run/--json` + `RUN_NAME_XXXX_summary.json`), starter YAML templates, legacy/internal artifact purge, and codebase deduplication while preserving bit-tight zero numerical drift against all verification and PSBT baselines.
+> **Version boundary:** Version **`v0.6.1`** adds hybrid local shared-memory (`Numba prange`) and distributed OpenMPI (`mpi4py`) parallelism across the thermal-hydraulic solver, 1D fuel-rod conduction, Dakota optimization campaigns, OpenMC coupling, CLI, and Web GUI, together with command-line auditing and wall-clock / iterative-solver / per-process / parallel-coupling timing summaries in every per-run log.
 > **Mandatory rule:** Any future physical or numerical enhancement must bump the version in `pyproject.toml` and `src/pysubchannel/__init__.py` and run `validation/psbt/run_psbt_validation.bat` (or `.sh`) to record and compare against `validation/psbt/results/v0.4.0/`.
 
 ### Planned Enhancements (`0.7.0+`)
 - **`v0.7.0` (Post-CHF & Flow Reversal):** full post-CHF boiling curve, `FluidTable2D` `format_version = 2` (superheated steam $h > h_g$), and bidirectional axial *upwind* ($\dot{m} < 0$).
+
+---
+
+## [0.6.1] — 2027-01-01 *(Local Shared-Memory & Distributed OpenMPI Parallelism + Execution Timing & Command-Line Logs)*
+
+### Added
+- **Local Shared-Memory Parallelism & Oversubscription Guard (`backends/parallel.py`, `backends/numba_cpu.py`, `backends/numba_cpu_deformed.py`, `core/fuel.py`):**
+  - Added `ParallelConfig` / `MPIParallelConfig` (`mode: auto | serial | local | mpi | hybrid`, `threads`, `threading_layer: default | workqueue | omp | tbb`, `min_channels_parallel`, `min_rods_parallel`, `guard_blas_threads`) and scoped `local_thread_context(...)` bounding Numba, OpenMP, and BLAS threads automatically during hybrid MPI and multi-worker runs.
+  - Achieved full `@njit(cache=True, parallel=True)` (`prange`) parity across 2D axially deformed subchannel kernels (`numba_cpu_deformed.py`) and 1D radial fuel-rod conduction kernels (`core/fuel.py`, bundle and CSR core, steady-state and transient) with `rod_range` slicing for distributed execution.
+- **Distributed OpenMPI 2D Domain Decomposition & Matrix-Free 2-Level PCG (`backends/partition.py`, `backends/mpi_linear_solvers.py`, `backends/mpi_solver.py`, `session.py`, `docs/PHYSICS_SPEC.md` §12.15):**
+  - Added optional `[mpi]` extra (`mpi4py>=3.1`) with strictly lazy imports keeping the MIT core 100% dependency-free when MPI is not installed, plus an in-process multi-rank communicator (`InProcessMultiRankCommunicator`) for deterministic CI/local testing without spawning `mpirun`.
+  - Implemented deterministic 2D lateral CSR subchannel partitioners (`auto`, `coarse_group` assembly-aligned, `graph_bfs`, `contiguous`, optional lazy `pymetis`) with 1-ring halo/ghost exchange (`Isend`/`Irecv` + `Waitall`).
+  - Implemented distributed matrix-free 2-level PCG (`mpi_linear_solvers.py`) combining 100% rank-local axial `Line-TDMA` smoothing (`prange`) with an exact global Galerkin coarse operator $A_c = P^T A P$ (uniquely owned cut gaps, zero double-counting) and distributed uniform lower-plenum coupling.
+  - Implemented unified distributed SIMPLE steady-state and Backward Euler transient execution (`mpi_solver.py`) for 1D and 2D deformed geometries, two-phase boiling, spacer grids, and distributed 1D fuel-rod conduction, preserving exact global mass ($< 10^{-12}$), energy ($< 10^{-11}$), and 2×2 symmetry ($< 10^{-12}$) equivalence with serial runs.
+- **Parallel I/O, OpenMPI/MS-MPI/SLURM/WSL Launcher & HPC Batch Scripts (`io/vtk_export.py`, `io/parallel_launcher.py`, `io/schema.py`, `io/input_file.py`, `io/cli.py`):**
+  - Added Rank-0 centralized I/O by default (standard `.vtu`/`.vtm`, `checkpoint.npz`, CSV, `summary.json`, and run logs identical to serial) plus optional distributed ParaView output (`vtk_distributed: true` → `<stem>.pvtu` + per-rank `<stem>_rank<r>.vtu`).
+  - Added `parallel:` YAML section, CLI flags (`--parallel-mode`, `--threads`, `--threading-layer`, `--mpi`, `--np`, `--mpi-launch`, `--partitioner`, `--hostfile`, `--map-by`, `--bind-to`, `--oversubscribe`, `--vtk-distributed`), and `pysubchannel parallel info [--json]` / `pysubchannel parallel job-script --scheduler slurm|pbs|openmpi` subcommands.
+  - Added automatic native OpenMPI (`mpirun`), Windows MS-MPI (`mpiexec` with compatible flags), SLURM (`srun`), and WSL OpenMPI command construction with Windows↔WSL path translation and safe environment probing.
+- **Distributed Dakota Optimization Pool & Hybrid OpenMC Execution (`optimization/mpi_pool.py`, `optimization/study_runner.py`, `optimization/cli.py`, `coupling/openmc/`):**
+  - Added dynamic master-worker OpenMPI evaluation pool (`optimization/mpi_pool.py`) for Dakota / native multi-objective studies with Rank-0 checkpoint/resume (`eval_history.jsonl`) and Pareto aggregation, plus `--mpi` / `--np` / `--threads-per-worker` flags on `pysubchannel-dakota`.
+  - Added hybrid OpenMC MPI+OpenMP support (`mpi_ranks`, `openmp_threads`, `mpi_launcher`, `mpi_hostfile`, `mpi_oversubscribe`) across bundle and core OpenMC runners and `pysubchannel-openmc`.
+- **Web GUI Parallel Panel (`gui/server.py`, `gui/service.py`, `gui/yaml_bridge.py`, `gui/static/`):**
+  - Added interactive **Parallel** configuration panel (Mode, Threads, Threading Layer, OpenMPI Ranks, Partitioner, Launcher, Hostfile, Distributed `.pvtu`, Environment detection card, and HPC SLURM/PBS/OpenMPI job-script generator/download) wired to `/api/parallel/info` and `/api/parallel/job-script`.
+- **Execution Command-Line Header & Timing / Parallel Coupling Log Footer (`logging_utils/header.py`, `logging_utils/run_logger.py`, `io/runner.py`, `io/cli.py`, `gui/service.py`):**
+  - Every per-run log (`RUN_NAME_XXXX.log`) now records the exact executed **Command Line** in the diagnostic header (including full `mpirun`/`srun`/`wsl` invocations forwarded via `PYSUBCHANNEL_COMMAND_LINE`).
+  - Added standardized **Execution Timing & Parallel Performance Summary** footer (and `"timing"` block in `summary.json`) reporting total wall-clock time, cumulative iterative solver time, optional 1D fuel conduction time, active process/rank and thread counts, per-process execution table (min/mean/max and load imbalance), and total time spent in parallel coupling routines (halo exchanges, `Allreduce`, `Gather`/`Bcast`, barriers, and point-to-point communication).
+- **Acceptance & Regression Tests (`tests/test_parallel_local_and_mpi.py`, `tests/test_architecture.py`):**
+  - Added 24 end-to-end tests covering local `prange`, CSR partitioners, 2/3/4/6-rank MPI steady/transient/2D-deformed/multi-scale core parity, `.pvtu`, Dakota MPI LHS & NSGA-II, OpenMC hybrid commands, launcher/HPC script generation, YAML/CLI/GUI integration, log command-line & timing footer auditing, and Windows missing-MPI-runtime fallback.
+
+### Fixed
+- **2D Deformed & MPI `divfree` Mixing-Vane Inertia Term (`backends/numba_cpu_deformed.py`, `backends/mpi_solver.py`):** Corrected `vane_rhs` axial convection subtraction to use `w_vane_prev` consistently with the 1D reference kernel (`numba_cpu.py`), eliminating numerical divergence on two-phase mixing-vane bundles.
+- **Windows Missing Native MPI DLL Fallback (`backends/parallel.py`, `io/parallel_launcher.py`, `gui/service.py`):** Guarded against `mpi4py` raising `RuntimeError`/`OSError` when `msmpi.dll` or `impi.dll` is absent on Windows; non-MPI runs now cleanly use `SerialCommunicator` without importing `mpi4py.MPI`, and `parallel info` reports native MPI runtime availability with actionable install guidance.
 
 ---
 

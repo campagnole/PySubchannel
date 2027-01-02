@@ -1,4 +1,4 @@
-# PySubchannel — AI & Developer Navigation Map (`v0.6.0`)
+# PySubchannel — AI & Developer Navigation Map (`v0.6.1`)
 
 ## 1. Directory Map (5-Ring DAG: `0A → 0B → 1 → 2 → 3`)
 
@@ -18,11 +18,11 @@ src/pysubchannel/
 │   ├── chf/         # Critical Heat Flux (CHF / DNB) correlations
 │   ├── spacer_grids/# Grid pressure loss (static & Re-dependent), mixing decay, YHL HTC
 │   └── nozzles/     # End-nozzle blockage & RCCA spider proximity closures
-├── backends/        # Ring 1: NumbaCPUBackend (1D numba_cpu.py, 2D numba_cpu_deformed.py, linear_solvers.py)
+├── backends/        # Ring 1: NumbaCPUBackend (1D, 2D deformed, linear solvers, local/MPI parallel & partition)
 ├── session.py       # Ring 2: SubchannelSession implementing CouplableThermalHydraulics + checkpoints
 ├── performance.py   # Ring 2: Assembly/core KPI evaluation
 ├── config/          # Ring 3: Pydantic v2 preset schemas, resolver, feature flags
-├── io/              # Ring 3: YAML parser/schema ("banana"), CLI (cli.py), runner, VTK/CSV export
+├── io/              # Ring 3: YAML parser/schema ("banana"), CLI, runner, MPI/HPC launcher, VTK/PVTU/CSV export
 ├── gui/             # Ring 3: Local Web GUI (server.py, service.py, yaml_bridge.py, static/)
 ├── coupling/        # Ring 3: Pluggable multiphysics subpackages + CouplingRegistry
 │   ├── README.md    # 3-step guide to add a new coupling adapter
@@ -32,7 +32,7 @@ src/pysubchannel/
 │   ├── serpent/     # Serpent 2 IFC (type 2 & 7) adapter
 │   ├── precice/     # preCICE v3 out-of-process adapter (OpenFOAM / OFFBEAT)
 │   └── fmi/         # FMI 2.0 Co-Simulation slave, .fmu exporter, and master
-├── optimization/    # Ring 3: Universal Dakota / SciPy optimization & UQ drivers
+├── optimization/    # Ring 3: Universal Dakota / SciPy optimization, UQ drivers & OpenMPI eval pool
 ├── grid_analyzer/   # Ring 3: Experimental spacer-grid correlation benchmarking
 ├── benchmarks/      # Ring 3: OECD/NEA PSBT benchmark geometries & reference data
 └── data/            # Built-in YAML databases (materials, kinetics, spacer_grids, assemblies, presets)

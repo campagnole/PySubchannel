@@ -11,10 +11,11 @@ Open-source, modular subchannel thermal-hydraulics analysis code for pressurized
 
 ---
 
-## Key Capabilities (`v0.6.0`)
+## Key Capabilities (`v0.6.1`)
 
 - **Zero-Hardcoding Pluggable Physics (`src/pysubchannel/closures/`):** Unified `ModelRegistry` + `@register_model` + `pkgutil` auto-discovery across **14 closure categories** (single-phase friction, single-phase & boiling HTC, void fraction, subcooled boiling, two-phase friction, turbulent mixing, void drift, CHF/DNBR, spacer-grid pressure loss, mixing decay, YHL HTC, and nozzle/spider closures). Drop in a single `@njit(cache=True)` file to make a new model available everywhere — solver, YAML/Pydantic validation, JSON Schema, CLI, and Web GUI — with zero edits elsewhere.
 - **Coupled Steady-State & Pre-CHF Implicit Transient SIMPLE Solver:** Pure-SI (`float64`) Structure-of-Arrays (SoA) Numba CPU kernels (`backends/numba_cpu.py`, plus isolated 2D axially deformed kernels in `backends/numba_cpu_deformed.py`), parallel `prange` + 2-level V-cycle / optional `pyamg` PCG linear solvers, exact mass ($< 10^{-12}$) and energy ($< 10^{-11}$) conservation, 1D radial fuel-rod / PSBT electric heater conduction, 0D point kinetics, and ANSI/ANS-5.1 decay heat.
+- **Local Shared-Memory & Distributed OpenMPI Parallelism:** Hybrid Numba `prange` threading (full parity across 1D, 2D deformed, and 1D fuel-rod kernels with automatic BLAS/OpenMP oversubscription guards) and distributed 2D lateral domain decomposition via optional `mpi4py` (`pysubchannel[mpi]`, matrix-free 2-level PCG with exact Galerkin coarse operator, distributed ParaView `.pvtu`, OpenMPI/MS-MPI/SLURM/WSL launcher, HPC batch script generator, Dakota MPI evaluation pool, and hybrid OpenMC MPI+OpenMP). Per-run logs record the exact executed command line plus wall-clock, iterative solver, per-process, and parallel coupling timing summaries.
 - **Multi-Scale Cores & Heterogeneous Assemblies:** Single subchannels, $N \times N$ fuel bundles, and full/quarter PWR cores (`lumped_1ch`, `lumped_4ch`, 2-way monolithic `zoom_assemblies`, full-core `pin_by_pin`, heterogeneous `assembly_types`, anomalous swelling/bowing/blockages, nozzles, RCCA spider, and parallel bypass).
 - **Count-First Spacer Grids & Integrated Grid Analyzer:** Uniform or per-grid heterogeneous spacer-grid banks (`direct`, `rehme`, `detailed_geometric`, `chun_oh_in`, `idelchik`, `cigarini_donne`, `ctf_paik`, `in_2002_vane`), file-backed YAML presets, and a built-in pure-NumPy Spacer Grid Analyzer (`grid_analyzer/`) benchmarked against 137 experimental/CFD grids.
 - **AI- & Automation-Friendly CLI (`pysubchannel`):** Deterministic, non-interactive CLI with `--json` output across `list-models`, `list-presets`, `schema`, `validate`, and `run --dry-run`, automatic compilation of self-contained `RUN_NAME_full_input_XXXX.yaml`, and compact `RUN_NAME_XXXX_summary.json` outputs.
@@ -38,6 +39,9 @@ Optional extras:
 ```bash
 # Real IAPWS-IF97 properties (CoolProp) + AMG preconditioner (pyamg, MIT)
 pip install -e ".[dev,thermo,fullcore]"
+
+# Distributed OpenMPI parallelism (requires OpenMPI or MS-MPI on the system)
+pip install -e ".[dev,mpi]"
 
 # Multiphysics coupling tools (h5py, fmpy, etc.)
 pip install -e ".[dev,thermo,coupling]"
@@ -109,7 +113,7 @@ PySubchannel enforces a strict 5-ring Acyclic Layer Graph (`0A → 0B → 1 → 
 PySubchannel/
 ├── AGENTS.md                   # Concise AI & developer navigation map + governance rules
 ├── CONTRIBUTING.md             # Contributor workflow & quality gates
-├── CHANGELOG.md                # Release history (v0.6.0 & roadmap)
+├── CHANGELOG.md                # Release history (v0.6.1 & roadmap)
 ├── docs/
 │   ├── PHYSICS_SPEC.md         # Single source of mathematical truth (strict SI)
 │   ├── ARCHITECTURE.md         # 5-ring DAG specification

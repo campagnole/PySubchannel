@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numba import njit, prange
@@ -777,6 +778,7 @@ def _solve_bundle_rods_kernel(
     t_clad_in: np.ndarray,
     t_clad_out: np.ndarray,
     htc_out: np.ndarray,
+    two_phase: bool,
     htc_fn: SinglePhaseHTCKernel,
     boiling_fn: BoilingSuperheatKernel,
 ) -> None:
@@ -824,7 +826,7 @@ def _solve_bundle_rods_kernel(
 
             q_lin = q_rod_flat[n, r]
             q_flux_rod = q_lin / two_pi_rco
-            if q_flux_rod > 0.0:
+            if two_phase and q_flux_rod > 0.0:
                 t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
                 t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
                 t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
@@ -862,6 +864,207 @@ def _solve_bundle_rods_kernel(
             t_clad_out[n, r] = tco
 
 
+@njit(cache=True, parallel=True)
+def _solve_bundle_rods_kernel_parallel(
+    n_z: int,
+    rod_channels: np.ndarray,
+    rod_weights: np.ndarray,
+    is_guide_tube: np.ndarray,
+    q_rod_flat: np.ndarray,
+    area: np.ndarray,
+    dh: np.ndarray,
+    htc_grid_mult: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    temperature: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    r_fuel: float,
+    r_ci: float,
+    r_co: float,
+    h_gap: float,
+    n_fuel: int,
+    n_clad: int,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
+    burnup_flat: np.ndarray,
+    mat_burnup_params: np.ndarray,
+    t_radial: np.ndarray,
+    t_centerline: np.ndarray,
+    t_fuel_surf: np.ndarray,
+    t_fuel_avg: np.ndarray,
+    t_fuel_doppler: np.ndarray,
+    t_clad_in: np.ndarray,
+    t_clad_out: np.ndarray,
+    htc_out: np.ndarray,
+    two_phase: bool,
+    htc_fn: SinglePhaseHTCKernel,
+    boiling_fn: BoilingSuperheatKernel,
+) -> None:
+    """Parallel (prange over N_rods) steady-state 1D radial conduction for a PWR bundle."""
+    n_rods_tot = rod_channels.shape[0]
+    n_adj = rod_channels.shape[1]
+    two_pi_rco = 2.0 * math.pi * r_co
+    n_radial = n_fuel + n_clad
+
+    for r in prange(n_rods_tot):
+        gt_r = is_guide_tube[r] != 0
+        for n in range(n_z):
+            t_bulk = 0.0
+            h_conv = 0.0
+            p_avg_rod = 0.0
+
+            for m in range(n_adj):
+                ch = rod_channels[r, m]
+                w = rod_weights[r, m]
+                p_mid = 0.5 * (pressure[n, ch] + pressure[n + 1, ch])
+                h_mid = 0.5 * (enthalpy[n, ch] + enthalpy[n + 1, ch])
+                m_mid = 0.5 * (mass_flow[n, ch] + mass_flow[n + 1, ch])
+                t_mid = 0.5 * (temperature[n, ch] + temperature[n + 1, ch])
+
+                mu_f = _interp_bilinear(mu_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                k_f = _interp_bilinear(k_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                cp_f = _interp_bilinear(cp_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+
+                h_ch = htc_fn(m_mid, area[ch], dh[ch], mu_f, k_f, cp_f)
+                h_ch *= htc_grid_mult[n, ch]
+                t_bulk += w * t_mid
+                h_conv += w * h_ch
+                p_avg_rod += w * p_mid
+
+            if gt_r:
+                htc_out[n, r] = h_conv
+                for k in range(n_radial):
+                    t_radial[n, r, k] = t_bulk
+                t_centerline[n, r] = t_bulk
+                t_fuel_surf[n, r] = t_bulk
+                t_fuel_avg[n, r] = t_bulk
+                t_fuel_doppler[n, r] = t_bulk
+                t_clad_in[n, r] = t_bulk
+                t_clad_out[n, r] = t_bulk
+                continue
+
+            q_lin = q_rod_flat[n, r]
+            q_flux_rod = q_lin / two_pi_rco
+            if two_phase and q_flux_rod > 0.0:
+                t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
+                t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
+                t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
+                if t_w_1ph > t_w_nb:
+                    h_conv = q_flux_rod / max(t_w_nb - t_bulk, 0.5)
+
+            htc_out[n, r] = h_conv
+            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_burnup_db_kernel(
+                q_lin,
+                t_bulk,
+                h_conv,
+                r_fuel,
+                r_ci,
+                r_co,
+                h_gap,
+                n_fuel,
+                n_clad,
+                0,
+                1,
+                burnup_flat[n, r],
+                mat_law_codes,
+                mat_params,
+                mat_burnup_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
+                t_radial[n, r, :],
+            )
+            t_centerline[n, r] = tc
+            t_fuel_surf[n, r] = tfs
+            t_fuel_avg[n, r] = tfa
+            t_fuel_doppler[n, r] = tfd
+            t_clad_in[n, r] = tci
+            t_clad_out[n, r] = tco
+
+
+def aggregate_bundle_rods_to_state(
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+    n_rods_side: int,
+    t_clad_out: NDArray[np.float64],
+    t_fuel_doppler: NDArray[np.float64],
+    is_guide_tube: NDArray[np.bool_],
+) -> None:
+    """Project full bundle rod surface/Doppler temperatures onto subchannel arrays."""
+    n_side_ch = n_rods_side + 1
+    ch_counts = np.zeros(geom.n_ch, dtype=np.float64)
+    state.t_clad_outer.fill(0.0)
+    state.t_fuel_avg.fill(0.0)
+    for ry in range(n_rods_side):
+        for rx in range(n_rods_side):
+            r_id = ry * n_rods_side + rx
+            if is_guide_tube[r_id]:
+                continue
+            for ch in (
+                ry * n_side_ch + rx,
+                ry * n_side_ch + (rx + 1),
+                (ry + 1) * n_side_ch + rx,
+                (ry + 1) * n_side_ch + (rx + 1),
+            ):
+                state.t_clad_outer[:, ch] += t_clad_out[:, r_id]
+                state.t_fuel_avg[:, ch] += t_fuel_doppler[:, r_id]
+                ch_counts[ch] += 1.0
+    valid = ch_counts > 0.0
+    state.t_clad_outer[:, valid] /= ch_counts[valid]
+    state.t_fuel_avg[:, valid] /= ch_counts[valid]
+    if not np.all(valid):
+        t_mid = 0.5 * (state.temperature[:-1, :] + state.temperature[1:, :])
+        state.t_clad_outer[:, ~valid] = t_mid[:, ~valid]
+        state.t_fuel_avg[:, ~valid] = t_mid[:, ~valid]
+
+
+def aggregate_core_rods_to_state(
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+    rod_ch_ptr: NDArray[np.int32],
+    rod_ch_indices: NDArray[np.int32],
+    rod_ch_weights: NDArray[np.float64],
+    rod_multiplicity: NDArray[np.float64] | None,
+    is_guide_tube: NDArray[np.bool_],
+    t_clad_out: NDArray[np.float64],
+    t_fuel_doppler: NDArray[np.float64],
+) -> None:
+    """Project full core CSR rod temperatures onto subchannel arrays."""
+    n_rods_tot = int(rod_ch_ptr.shape[0] - 1)
+    mult_arr = (
+        np.ascontiguousarray(rod_multiplicity, dtype=np.float64)
+        if rod_multiplicity is not None
+        else np.ones(n_rods_tot, dtype=np.float64)
+    )
+    _aggregate_rods_to_channels_kernel(
+        geom.n_z,
+        geom.n_ch,
+        np.ascontiguousarray(rod_ch_ptr, dtype=np.int32),
+        np.ascontiguousarray(rod_ch_indices, dtype=np.int32),
+        np.ascontiguousarray(rod_ch_weights, dtype=np.float64),
+        mult_arr,
+        np.ascontiguousarray(is_guide_tube.astype(np.int8)),
+        np.ascontiguousarray(t_clad_out, dtype=np.float64),
+        np.ascontiguousarray(t_fuel_doppler, dtype=np.float64),
+        state.temperature,
+        state.t_clad_outer,
+        state.t_fuel_avg,
+    )
+
+
 def solve_bundle_fuel_rods(
     geom: SubchannelGeometry,
     state: SubchannelState,
@@ -871,12 +1074,15 @@ def solve_bundle_fuel_rods(
     n_rods_side: int,
     guide_tube_mask: NDArray[np.bool_] | None = None,
     *,
-    two_phase: bool = False,
+    parallel: bool = True,
+    min_rods_parallel: int = 64,
+    rod_range: tuple[int, int] | None = None,
+    two_phase: bool = True,
     burnup_j_kg: NDArray[np.float64] | None = None,
     heat_transfer_model: str = "dittus_boelter",
     boiling_htc_model: str = "thom",
 ) -> FuelRodState:
-    """Solve 1D radial conduction for all fuel rods in a PWR bundle."""
+    """Solve 1D radial conduction for all fuel rods (or a `[r0, r1)` subset) in a PWR bundle."""
     n_z = geom.n_z
     n_rods_tot = n_rods_side * n_rods_side
     n_side_ch = n_rods_side + 1
@@ -919,6 +1125,9 @@ def solve_bundle_fuel_rods(
             0.0,
             n_rods_side,
             guide_tube_mask=guide_tube_mask,
+            parallel=parallel,
+            min_rods_parallel=min_rods_parallel,
+            rod_range=rod_range,
             two_phase=two_phase,
             burnup_j_kg=burnup_j_kg,
             heat_transfer_model=heat_transfer_model,
@@ -930,128 +1139,137 @@ def solve_bundle_fuel_rods(
     bu_flat, has_bu = _resolve_burnup_flat(spec, n_z, n_rods_tot, burnup_j_kg)
     bu_params = _resolve_burnup_params(mat_bank)
 
-    t_radial = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
-    t_centerline = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_surf = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_avg = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_doppler = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_in = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    htc_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
+    r0, r1 = (0, n_rods_tot) if rod_range is None else (max(0, int(rod_range[0])), min(n_rods_tot, int(rod_range[1])))
+    n_local_rods = max(0, r1 - r0)
+    rod_channels_sub = np.ascontiguousarray(rod_channels[r0:r1], dtype=np.int32)
+    rod_weights_sub = np.ascontiguousarray(rod_weights[r0:r1], dtype=np.float64)
+    is_gt_i8_sub = np.ascontiguousarray(is_gt_i8[r0:r1], dtype=np.int8)
+    is_gt_bool_sub = np.ascontiguousarray(is_gt_bool_flat[r0:r1], dtype=np.bool_)
+    q_sub = np.ascontiguousarray(q_flat[:, r0:r1], dtype=np.float64)
+    bu_sub = np.ascontiguousarray(bu_flat[:, r0:r1], dtype=np.float64)
 
-    if geom.has_axial_deformation:
-        _solve_bundle_rods_2d_geom_kernel(
-            n_z,
-            rod_channels,
-            rod_weights,
-            is_gt_i8,
-            q_flat,
-            geom.effective_area_2d(),
-            geom.effective_dh_2d(),
-            geom.htc_grid_mult,
-            state.pressure,
-            state.enthalpy,
-            state.mass_flow,
-            state.temperature,
-            fluid.mu,
-            fluid.k,
-            fluid.cp,
-            fluid.t_sat,
-            fluid.p_min,
-            fluid.dp,
-            fluid.h_min,
-            fluid.dh,
-            spec.r_fuel,
-            spec.r_clad_inner,
-            spec.r_clad_outer,
-            spec.h_gap,
-            spec.n_fuel_rings,
-            spec.n_clad_rings,
-            mat_bank.law_codes,
-            mat_bank.params,
-            mat_bank.tab_starts,
-            mat_bank.tab_lens,
-            mat_bank.tab_t,
-            mat_bank.tab_k,
-            bu_flat,
-            bu_params,
-            t_radial,
-            t_centerline,
-            t_fuel_surf,
-            t_fuel_avg,
-            t_fuel_doppler,
-            t_clad_in,
-            t_clad_out,
-            htc_out,
-            htc_fn,
-            boiling_fn,
-        )
-    else:
-        _solve_bundle_rods_kernel(
-            n_z,
-            rod_channels,
-            rod_weights,
-            is_gt_i8,
-            q_flat,
-            geom.area,
-            geom.dh,
-            geom.htc_grid_mult,
-            state.pressure,
-            state.enthalpy,
-            state.mass_flow,
-            state.temperature,
-            fluid.mu,
-            fluid.k,
-            fluid.cp,
-            fluid.t_sat,
-            fluid.p_min,
-            fluid.dp,
-            fluid.h_min,
-            fluid.dh,
-            spec.r_fuel,
-            spec.r_clad_inner,
-            spec.r_clad_outer,
-            spec.h_gap,
-            spec.n_fuel_rings,
-            spec.n_clad_rings,
-            mat_bank.law_codes,
-            mat_bank.params,
-            mat_bank.tab_starts,
-            mat_bank.tab_lens,
-            mat_bank.tab_t,
-            mat_bank.tab_k,
-            bu_flat,
-            bu_params,
-            t_radial,
-            t_centerline,
-            t_fuel_surf,
-            t_fuel_avg,
-            t_fuel_doppler,
-            t_clad_in,
-            t_clad_out,
-            htc_out,
-            htc_fn,
-            boiling_fn,
-        )
+    t_radial = np.empty((n_z, n_local_rods, spec.n_radial), dtype=np.float64)
+    t_centerline = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_surf = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_avg = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_doppler = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_in = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+    htc_out = np.empty((n_z, n_local_rods), dtype=np.float64)
 
-    ch_counts = np.zeros(geom.n_ch, dtype=np.float64)
-    state.t_clad_outer.fill(0.0)
-    state.t_fuel_avg.fill(0.0)
-    for r_id in range(n_rods_tot):
-        if is_gt_bool_flat[r_id]:
-            continue
-        for m in range(4):
-            ch = int(rod_channels[r_id, m])
-            state.t_clad_outer[:, ch] += t_clad_out[:, r_id]
-            state.t_fuel_avg[:, ch] += t_fuel_doppler[:, r_id]
-            ch_counts[ch] += 1.0
-    valid = ch_counts > 0.0
-    state.t_clad_outer[:, valid] /= ch_counts[valid]
-    state.t_fuel_avg[:, valid] /= ch_counts[valid]
-    if not np.all(valid):
-        t_mid = 0.5 * (state.temperature[:-1, :] + state.temperature[1:, :])
-        state.t_clad_outer[:, ~valid] = t_mid[:, ~valid]
-        state.t_fuel_avg[:, ~valid] = t_mid[:, ~valid]
+    use_par = bool(parallel and n_local_rods >= max(1, int(min_rods_parallel)))
+    if n_local_rods > 0:
+        if geom.has_axial_deformation:
+            kern_b2d = (
+                _solve_bundle_rods_2d_geom_kernel_parallel
+                if use_par
+                else _solve_bundle_rods_2d_geom_kernel
+            )
+            kern_b2d(
+                n_z,
+                rod_channels_sub,
+                rod_weights_sub,
+                is_gt_i8_sub,
+                q_sub,
+                geom.effective_area_2d(),
+                geom.effective_dh_2d(),
+                geom.htc_grid_mult,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.temperature,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                spec.r_fuel,
+                spec.r_clad_inner,
+                spec.r_clad_outer,
+                spec.h_gap,
+                spec.n_fuel_rings,
+                spec.n_clad_rings,
+                mat_bank.law_codes,
+                mat_bank.params,
+                mat_bank.tab_starts,
+                mat_bank.tab_lens,
+                mat_bank.tab_t,
+                mat_bank.tab_k,
+                bu_sub,
+                bu_params,
+                t_radial,
+                t_centerline,
+                t_fuel_surf,
+                t_fuel_avg,
+                t_fuel_doppler,
+                t_clad_in,
+                t_clad_out,
+                htc_out,
+                bool(two_phase),
+                htc_fn,
+                boiling_fn,
+            )
+        else:
+            kern_b1d = (
+                _solve_bundle_rods_kernel_parallel
+                if use_par
+                else _solve_bundle_rods_kernel
+            )
+            kern_b1d(
+                n_z,
+                rod_channels_sub,
+                rod_weights_sub,
+                is_gt_i8_sub,
+                q_sub,
+                geom.area,
+                geom.dh,
+                geom.htc_grid_mult,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.temperature,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                spec.r_fuel,
+                spec.r_clad_inner,
+                spec.r_clad_outer,
+                spec.h_gap,
+                spec.n_fuel_rings,
+                spec.n_clad_rings,
+                mat_bank.law_codes,
+                mat_bank.params,
+                mat_bank.tab_starts,
+                mat_bank.tab_lens,
+                mat_bank.tab_t,
+                mat_bank.tab_k,
+                bu_sub,
+                bu_params,
+                t_radial,
+                t_centerline,
+                t_fuel_surf,
+                t_fuel_avg,
+                t_fuel_doppler,
+                t_clad_in,
+                t_clad_out,
+                htc_out,
+                bool(two_phase),
+                htc_fn,
+                boiling_fn,
+            )
+
+    if rod_range is None:
+        aggregate_bundle_rods_to_state(
+            geom, state, n_rods_side, t_clad_out, t_fuel_doppler, is_gt_bool_flat
+        )
 
     return FuelRodState(
         t_radial=t_radial,
@@ -1062,10 +1280,10 @@ def solve_bundle_fuel_rods(
         t_clad_inner=t_clad_in,
         t_clad_outer=t_clad_out,
         htc=htc_out,
-        linear_power=q_flat,
-        is_guide_tube=is_gt_bool_flat,
-        wall_linear_power=q_flat.copy(),
-        burnup_j_kg=bu_flat.copy() if (has_bu or burnup_j_kg is not None) else None,
+        linear_power=q_sub,
+        is_guide_tube=is_gt_bool_sub,
+        wall_linear_power=q_sub.copy(),
+        burnup_j_kg=bu_sub.copy() if (has_bu or burnup_j_kg is not None) else None,
     )
 
 
@@ -1116,6 +1334,7 @@ def _solve_core_rods_csr_kernel(
     t_clad_in: np.ndarray,
     t_clad_out: np.ndarray,
     htc_out: np.ndarray,
+    two_phase: bool,
     htc_fn: SinglePhaseHTCKernel,
     boiling_fn: BoilingSuperheatKernel,
 ) -> None:
@@ -1169,7 +1388,7 @@ def _solve_core_rods_csr_kernel(
 
             q_lin = q_rod_flat[n, r]
             q_flux_rod = q_lin / two_pi_rco
-            if q_flux_rod > 0.0:
+            if two_phase and q_flux_rod > 0.0:
                 t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
                 t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
                 t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
@@ -1254,6 +1473,7 @@ def _solve_core_rods_csr_kernel_parallel(
     t_clad_in: np.ndarray,
     t_clad_out: np.ndarray,
     htc_out: np.ndarray,
+    two_phase: bool,
     htc_fn: SinglePhaseHTCKernel,
     boiling_fn: BoilingSuperheatKernel,
 ) -> None:
@@ -1307,7 +1527,7 @@ def _solve_core_rods_csr_kernel_parallel(
 
             q_lin = q_rod_flat[n, r]
             q_flux_rod = q_lin / two_pi_rco
-            if q_flux_rod > 0.0:
+            if two_phase and q_flux_rod > 0.0:
                 t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
                 t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
                 t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
@@ -1414,7 +1634,9 @@ def solve_core_fuel_rods(
     rod_fuel_mat_id: NDArray[np.int32] | None = None,
     rod_clad_mat_id: NDArray[np.int32] | None = None,
     parallel: bool = True,
-    two_phase: bool = False,
+    min_rods_parallel: int = 64,
+    rod_range: tuple[int, int] | None = None,
+    two_phase: bool = True,
     burnup_j_kg: NDArray[np.float64] | None = None,
     heat_transfer_model: str = "dittus_boelter",
     boiling_htc_model: str = "thom",
@@ -1520,6 +1742,8 @@ def solve_core_fuel_rods(
             rod_fuel_mat_id=rod_fuel_mat_id,
             rod_clad_mat_id=rod_clad_mat_id,
             parallel=parallel,
+            min_rods_parallel=min_rods_parallel,
+            rod_range=rod_range,
             two_phase=two_phase,
             burnup_j_kg=burnup_j_kg,
             heat_transfer_model=heat_transfer_model,
@@ -1551,135 +1775,168 @@ def solve_core_fuel_rods(
     idx_c = np.ascontiguousarray(rod_ch_indices, dtype=np.int32)
     w_c = np.ascontiguousarray(rod_ch_weights, dtype=np.float64)
 
-    t_radial = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
-    t_centerline = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_surf = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_avg = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_doppler = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_in = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    htc_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-
-    if geom.has_axial_deformation:
-        _solve_core_rods_csr_2d_geom_kernel(
-            n_z,
-            ptr_c,
-            idx_c,
-            w_c,
-            is_gt_i8,
-            q_arr,
-            geom.effective_area_2d(),
-            geom.effective_dh_2d(),
-            geom.htc_grid_mult,
-            state.pressure,
-            state.enthalpy,
-            state.mass_flow,
-            state.temperature,
-            fluid.mu,
-            fluid.k,
-            fluid.cp,
-            fluid.t_sat,
-            fluid.p_min,
-            fluid.dp,
-            fluid.h_min,
-            fluid.dh,
-            r_fuel_arr,
-            r_ci_arr,
-            r_co_arr,
-            h_gap_arr,
-            fuel_mat_ids,
-            clad_mat_ids,
-            spec.n_fuel_rings,
-            spec.n_clad_rings,
-            mat_bank.law_codes,
-            mat_bank.params,
-            mat_bank.tab_starts,
-            mat_bank.tab_lens,
-            mat_bank.tab_t,
-            mat_bank.tab_k,
-            bu_flat,
-            bu_params,
-            t_radial,
-            t_centerline,
-            t_fuel_surf,
-            t_fuel_avg,
-            t_fuel_doppler,
-            t_clad_in,
-            t_clad_out,
-            htc_out,
-            htc_fn,
-            boiling_fn,
-        )
+    r0, r1 = (0, n_rods_tot) if rod_range is None else (max(0, int(rod_range[0])), min(n_rods_tot, int(rod_range[1])))
+    n_local_rods = max(0, r1 - r0)
+    if rod_range is None:
+        ptr_sub = ptr_c
+        idx_sub = idx_c
+        w_sub = w_c
     else:
-        kernel = (
-            _solve_core_rods_csr_kernel_parallel
-            if (parallel and n_rods_tot >= 64)
-            else _solve_core_rods_csr_kernel
-        )
-        kernel(
+        p0 = int(ptr_c[r0])
+        p1 = int(ptr_c[r1])
+        ptr_sub = np.ascontiguousarray(ptr_c[r0 : r1 + 1] - p0, dtype=np.int32)
+        idx_sub = np.ascontiguousarray(idx_c[p0:p1], dtype=np.int32)
+        w_sub = np.ascontiguousarray(w_c[p0:p1], dtype=np.float64)
+    is_gt_i8_sub = np.ascontiguousarray(is_gt_i8[r0:r1], dtype=np.int8)
+    is_gt_bool_sub = np.ascontiguousarray(is_gt_bool[r0:r1], dtype=np.bool_)
+    q_sub = np.ascontiguousarray(q_arr[:, r0:r1], dtype=np.float64)
+    bu_sub = np.ascontiguousarray(bu_flat[:, r0:r1], dtype=np.float64)
+    r_fuel_sub = np.ascontiguousarray(r_fuel_arr[r0:r1], dtype=np.float64)
+    r_ci_sub = np.ascontiguousarray(r_ci_arr[r0:r1], dtype=np.float64)
+    r_co_sub = np.ascontiguousarray(r_co_arr[r0:r1], dtype=np.float64)
+    h_gap_sub = np.ascontiguousarray(h_gap_arr[r0:r1], dtype=np.float64)
+    fuel_mat_sub = np.ascontiguousarray(fuel_mat_ids[r0:r1], dtype=np.int32)
+    clad_mat_sub = np.ascontiguousarray(clad_mat_ids[r0:r1], dtype=np.int32)
+
+    t_radial = np.empty((n_z, n_local_rods, spec.n_radial), dtype=np.float64)
+    t_centerline = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_surf = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_avg = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_doppler = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_in = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+    htc_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+
+    use_par = bool(parallel and n_local_rods >= max(1, int(min_rods_parallel)))
+    if n_local_rods > 0:
+        if geom.has_axial_deformation:
+            kernel_2d = (
+                _solve_core_rods_csr_2d_geom_kernel_parallel
+                if use_par
+                else _solve_core_rods_csr_2d_geom_kernel
+            )
+            kernel_2d(
+                n_z,
+                ptr_sub,
+                idx_sub,
+                w_sub,
+                is_gt_i8_sub,
+                q_sub,
+                geom.effective_area_2d(),
+                geom.effective_dh_2d(),
+                geom.htc_grid_mult,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.temperature,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                r_fuel_sub,
+                r_ci_sub,
+                r_co_sub,
+                h_gap_sub,
+                fuel_mat_sub,
+                clad_mat_sub,
+                spec.n_fuel_rings,
+                spec.n_clad_rings,
+                mat_bank.law_codes,
+                mat_bank.params,
+                mat_bank.tab_starts,
+                mat_bank.tab_lens,
+                mat_bank.tab_t,
+                mat_bank.tab_k,
+                bu_sub,
+                bu_params,
+                t_radial,
+                t_centerline,
+                t_fuel_surf,
+                t_fuel_avg,
+                t_fuel_doppler,
+                t_clad_in,
+                t_clad_out,
+                htc_out,
+                bool(two_phase),
+                htc_fn,
+                boiling_fn,
+            )
+        else:
+            kernel = (
+                _solve_core_rods_csr_kernel_parallel
+                if use_par
+                else _solve_core_rods_csr_kernel
+            )
+            kernel(
+                n_z,
+                ptr_sub,
+                idx_sub,
+                w_sub,
+                is_gt_i8_sub,
+                q_sub,
+                geom.area,
+                geom.dh,
+                geom.htc_grid_mult,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.temperature,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                r_fuel_sub,
+                r_ci_sub,
+                r_co_sub,
+                h_gap_sub,
+                fuel_mat_sub,
+                clad_mat_sub,
+                spec.n_fuel_rings,
+                spec.n_clad_rings,
+                mat_bank.law_codes,
+                mat_bank.params,
+                mat_bank.tab_starts,
+                mat_bank.tab_lens,
+                mat_bank.tab_t,
+                mat_bank.tab_k,
+                bu_sub,
+                bu_params,
+                t_radial,
+                t_centerline,
+                t_fuel_surf,
+                t_fuel_avg,
+                t_fuel_doppler,
+                t_clad_in,
+                t_clad_out,
+                htc_out,
+                bool(two_phase),
+                htc_fn,
+                boiling_fn,
+            )
+
+    if rod_range is None:
+        _aggregate_rods_to_channels_kernel(
             n_z,
+            geom.n_ch,
             ptr_c,
             idx_c,
             w_c,
+            mult_arr,
             is_gt_i8,
-            q_arr,
-            geom.area,
-            geom.dh,
-            geom.htc_grid_mult,
-            state.pressure,
-            state.enthalpy,
-            state.mass_flow,
-            state.temperature,
-            fluid.mu,
-            fluid.k,
-            fluid.cp,
-            fluid.t_sat,
-            fluid.p_min,
-            fluid.dp,
-            fluid.h_min,
-            fluid.dh,
-            r_fuel_arr,
-            r_ci_arr,
-            r_co_arr,
-            h_gap_arr,
-            fuel_mat_ids,
-            clad_mat_ids,
-            spec.n_fuel_rings,
-            spec.n_clad_rings,
-            mat_bank.law_codes,
-            mat_bank.params,
-            mat_bank.tab_starts,
-            mat_bank.tab_lens,
-            mat_bank.tab_t,
-            mat_bank.tab_k,
-            bu_flat,
-            bu_params,
-            t_radial,
-            t_centerline,
-            t_fuel_surf,
-            t_fuel_avg,
-            t_fuel_doppler,
-            t_clad_in,
             t_clad_out,
-            htc_out,
-            htc_fn,
-            boiling_fn,
+            t_fuel_doppler,
+            state.temperature,
+            state.t_clad_outer,
+            state.t_fuel_avg,
         )
-
-    _aggregate_rods_to_channels_kernel(
-        n_z,
-        geom.n_ch,
-        ptr_c,
-        idx_c,
-        w_c,
-        mult_arr,
-        is_gt_i8,
-        t_clad_out,
-        t_fuel_doppler,
-        state.temperature,
-        state.t_clad_outer,
-        state.t_fuel_avg,
-    )
 
     return FuelRodState(
         t_radial=t_radial,
@@ -1690,10 +1947,10 @@ def solve_core_fuel_rods(
         t_clad_inner=t_clad_in,
         t_clad_outer=t_clad_out,
         htc=htc_out,
-        linear_power=q_arr,
-        is_guide_tube=is_gt_bool,
-        wall_linear_power=q_arr.copy(),
-        burnup_j_kg=bu_flat.copy() if (has_bu or burnup_j_kg is not None) else None,
+        linear_power=q_sub,
+        is_guide_tube=is_gt_bool_sub,
+        wall_linear_power=q_sub.copy(),
+        burnup_j_kg=bu_sub.copy() if (has_bu or burnup_j_kg is not None) else None,
     )
 
 
@@ -2320,6 +2577,155 @@ def _solve_bundle_rods_transient_kernel(
             q_wall_out[n, r] = qw
 
 
+@njit(cache=True, parallel=True)
+def _solve_bundle_rods_transient_kernel_parallel(
+    n_z: int,
+    rod_channels: np.ndarray,
+    rod_weights: np.ndarray,
+    is_guide_tube: np.ndarray,
+    q_rod_flat: np.ndarray,
+    area: np.ndarray,
+    dh: np.ndarray,
+    htc_grid_mult: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    temperature: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    rod_type_code: int,
+    r_inner: float,
+    r_ci_const: float,
+    r_ci_z: np.ndarray,
+    r_co: float,
+    h_gap: float,
+    n_in: int,
+    n_clad: int,
+    inv_dt: float,
+    two_phase: bool,
+    t_old_radial: np.ndarray,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
+    burnup_flat: np.ndarray,
+    mat_burnup_params: np.ndarray,
+    mat_density: np.ndarray,
+    cp_law_codes: np.ndarray,
+    cp_params: np.ndarray,
+    cp_tab_starts: np.ndarray,
+    cp_tab_lens: np.ndarray,
+    cp_tab_t: np.ndarray,
+    cp_tab_v: np.ndarray,
+    t_radial: np.ndarray,
+    t_centerline: np.ndarray,
+    t_fuel_surf: np.ndarray,
+    t_fuel_avg: np.ndarray,
+    t_fuel_doppler: np.ndarray,
+    t_clad_in: np.ndarray,
+    t_clad_out: np.ndarray,
+    htc_out: np.ndarray,
+    q_wall_out: np.ndarray,
+    htc_fn: SinglePhaseHTCKernel,
+    boiling_fn: BoilingSuperheatKernel,
+) -> None:
+    """Parallel (prange over N_rods) transient 1D radial conduction across a bundle."""
+    n_rods_tot = rod_channels.shape[0]
+    n_adj = rod_channels.shape[1]
+    n_radial = n_in + n_clad
+    has_r_ci_z = r_ci_z.shape[0] == n_z
+
+    for r in prange(n_rods_tot):
+        gt_r = is_guide_tube[r] != 0
+        for n in range(n_z):
+            r_ci = r_ci_z[n] if has_r_ci_z else r_ci_const
+            t_bulk = 0.0
+            h_db = 0.0
+            p_avg_rod = 0.0
+            for m in range(n_adj):
+                ch = rod_channels[r, m]
+                w = rod_weights[r, m]
+                p_mid = 0.5 * (pressure[n, ch] + pressure[n + 1, ch])
+                h_mid = 0.5 * (enthalpy[n, ch] + enthalpy[n + 1, ch])
+                m_mid = 0.5 * (mass_flow[n, ch] + mass_flow[n + 1, ch])
+                t_mid = 0.5 * (temperature[n, ch] + temperature[n + 1, ch])
+                mu_f = _interp_bilinear(mu_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                k_f = _interp_bilinear(k_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                cp_f = _interp_bilinear(cp_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                h_ch = htc_fn(m_mid, area[ch], dh[ch], mu_f, k_f, cp_f)
+                h_ch *= htc_grid_mult[n, ch]
+                t_bulk += w * t_mid
+                h_db += w * h_ch
+                p_avg_rod += w * p_mid
+
+            if gt_r:
+                htc_out[n, r] = h_db
+                q_wall_out[n, r] = 0.0
+                for k in range(n_radial):
+                    t_radial[n, r, k] = t_bulk
+                t_centerline[n, r] = t_bulk
+                t_fuel_surf[n, r] = t_bulk
+                t_fuel_avg[n, r] = t_bulk
+                t_fuel_doppler[n, r] = t_bulk
+                t_clad_in[n, r] = t_bulk
+                t_clad_out[n, r] = t_bulk
+                continue
+
+            t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
+            tc, tfs, tfa, tfd, tci, tco, h_eff, qw = _solve_single_rod_slice_coupled_kernel(
+                q_rod_flat[n, r],
+                t_bulk,
+                t_sat_rod,
+                p_avg_rod,
+                h_db,
+                two_phase,
+                boiling_fn,
+                rod_type_code,
+                r_inner,
+                r_ci,
+                r_co,
+                h_gap,
+                n_in,
+                n_clad,
+                inv_dt,
+                t_old_radial[n, r, :],
+                0,
+                1,
+                burnup_flat[n, r],
+                mat_law_codes,
+                mat_params,
+                mat_burnup_params,
+                mat_tab_starts,
+                mat_tab_lens,
+                mat_tab_t,
+                mat_tab_k,
+                mat_density,
+                cp_law_codes,
+                cp_params,
+                cp_tab_starts,
+                cp_tab_lens,
+                cp_tab_t,
+                cp_tab_v,
+                t_radial[n, r, :],
+            )
+            t_centerline[n, r] = tc
+            t_fuel_surf[n, r] = tfs
+            t_fuel_avg[n, r] = tfa
+            t_fuel_doppler[n, r] = tfd
+            t_clad_in[n, r] = tci
+            t_clad_out[n, r] = tco
+            htc_out[n, r] = h_eff
+            q_wall_out[n, r] = qw
+
+
 @njit(cache=True)
 def _solve_core_rods_csr_transient_kernel(
     n_z: int,
@@ -2747,6 +3153,9 @@ def solve_bundle_fuel_rods_transient(
     n_rods_side: int,
     guide_tube_mask: NDArray[np.bool_] | None = None,
     *,
+    parallel: bool = True,
+    min_rods_parallel: int = 64,
+    rod_range: tuple[int, int] | None = None,
     two_phase: bool = True,
     burnup_j_kg: NDArray[np.float64] | None = None,
     heat_transfer_model: str = "dittus_boelter",
@@ -2787,106 +3196,113 @@ def solve_bundle_fuel_rods_transient(
     r_inner = spec.r_inner_insulator if rod_type_code == 1 else spec.r_fuel
     r_ci_z = _resolve_r_ci_z_array(spec, n_z)
 
+    r0, r1 = (0, n_rods_tot) if rod_range is None else (max(0, int(rod_range[0])), min(n_rods_tot, int(rod_range[1])))
+    n_local_rods = max(0, r1 - r0)
+    rod_channels_sub = np.ascontiguousarray(rod_channels[r0:r1], dtype=np.int32)
+    rod_weights_sub = np.ascontiguousarray(rod_weights[r0:r1], dtype=np.float64)
+    is_gt_i8_sub = np.ascontiguousarray(is_gt_i8[r0:r1], dtype=np.int8)
+    is_gt_bool_sub = np.ascontiguousarray(is_gt_bool_flat[r0:r1], dtype=np.bool_)
+    q_sub = np.ascontiguousarray(q_flat[:, r0:r1], dtype=np.float64)
+    bu_sub = np.ascontiguousarray(bu_flat[:, r0:r1], dtype=np.float64)
+
     if fuel_old is not None and inv_dt > 0.0:
-        t_old_rad = np.ascontiguousarray(fuel_old.t_radial, dtype=np.float64)
+        t_old_rad = np.ascontiguousarray(fuel_old.t_radial[:, r0:r1, :], dtype=np.float64)
     else:
-        t_old_rad = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
+        t_old_rad = np.empty((n_z, n_local_rods, spec.n_radial), dtype=np.float64)
 
-    t_radial = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
-    t_centerline = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_surf = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_avg = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_doppler = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_in = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    htc_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    q_wall_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
+    t_radial = np.empty((n_z, n_local_rods, spec.n_radial), dtype=np.float64)
+    t_centerline = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_surf = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_avg = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_doppler = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_in = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+    htc_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+    q_wall_out = np.empty((n_z, n_local_rods), dtype=np.float64)
 
-    trans_bundle_kernel = (
-        _solve_bundle_rods_transient_2d_geom_kernel
-        if geom.has_axial_deformation
-        else _solve_bundle_rods_transient_kernel
-    )
-    area_b_arg = geom.effective_area_2d() if geom.has_axial_deformation else geom.area
-    dh_b_arg = geom.effective_dh_2d() if geom.has_axial_deformation else geom.dh
-    trans_bundle_kernel(
-        n_z,
-        rod_channels,
-        rod_weights,
-        is_gt_i8,
-        q_flat,
-        area_b_arg,
-        dh_b_arg,
-        geom.htc_grid_mult,
-        state.pressure,
-        state.enthalpy,
-        state.mass_flow,
-        state.temperature,
-        fluid.mu,
-        fluid.k,
-        fluid.cp,
-        fluid.t_sat,
-        fluid.p_min,
-        fluid.dp,
-        fluid.h_min,
-        fluid.dh,
-        rod_type_code,
-        r_inner,
-        spec.r_clad_inner,
-        r_ci_z,
-        spec.r_clad_outer,
-        spec.h_gap,
-        spec.n_inner_rings,
-        spec.n_clad_rings,
-        inv_dt,
-        bool(two_phase),
-        t_old_rad,
-        mat_bank.law_codes,
-        mat_bank.params,
-        mat_bank.tab_starts,
-        mat_bank.tab_lens,
-        mat_bank.tab_t,
-        mat_bank.tab_k,
-        bu_flat,
-        bu_params,
-        mat_bank.density,
-        mat_bank.cp_law_codes,
-        mat_bank.cp_params,
-        mat_bank.cp_tab_starts,
-        mat_bank.cp_tab_lens,
-        mat_bank.cp_tab_t,
-        mat_bank.cp_tab_v,
-        t_radial,
-        t_centerline,
-        t_fuel_surf,
-        t_fuel_avg,
-        t_fuel_doppler,
-        t_clad_in,
-        t_clad_out,
-        htc_out,
-        q_wall_out,
-        htc_fn,
-        boiling_fn,
-    )
+    use_par = bool(parallel and n_local_rods >= max(1, int(min_rods_parallel)))
+    if n_local_rods > 0:
+        trans_bundle_kernel: Any
+        if geom.has_axial_deformation:
+            trans_bundle_kernel = (
+                _solve_bundle_rods_transient_2d_geom_kernel_parallel
+                if use_par
+                else _solve_bundle_rods_transient_2d_geom_kernel
+            )
+            area_b_arg = geom.effective_area_2d()
+            dh_b_arg = geom.effective_dh_2d()
+        else:
+            trans_bundle_kernel = (
+                _solve_bundle_rods_transient_kernel_parallel
+                if use_par
+                else _solve_bundle_rods_transient_kernel
+            )
+            area_b_arg = geom.area
+            dh_b_arg = geom.dh
+        trans_bundle_kernel(
+            n_z,
+            rod_channels_sub,
+            rod_weights_sub,
+            is_gt_i8_sub,
+            q_sub,
+            area_b_arg,
+            dh_b_arg,
+            geom.htc_grid_mult,
+            state.pressure,
+            state.enthalpy,
+            state.mass_flow,
+            state.temperature,
+            fluid.mu,
+            fluid.k,
+            fluid.cp,
+            fluid.t_sat,
+            fluid.p_min,
+            fluid.dp,
+            fluid.h_min,
+            fluid.dh,
+            rod_type_code,
+            r_inner,
+            spec.r_clad_inner,
+            r_ci_z,
+            spec.r_clad_outer,
+            spec.h_gap,
+            spec.n_inner_rings,
+            spec.n_clad_rings,
+            inv_dt,
+            bool(two_phase),
+            t_old_rad,
+            mat_bank.law_codes,
+            mat_bank.params,
+            mat_bank.tab_starts,
+            mat_bank.tab_lens,
+            mat_bank.tab_t,
+            mat_bank.tab_k,
+            bu_sub,
+            bu_params,
+            mat_bank.density,
+            mat_bank.cp_law_codes,
+            mat_bank.cp_params,
+            mat_bank.cp_tab_starts,
+            mat_bank.cp_tab_lens,
+            mat_bank.cp_tab_t,
+            mat_bank.cp_tab_v,
+            t_radial,
+            t_centerline,
+            t_fuel_surf,
+            t_fuel_avg,
+            t_fuel_doppler,
+            t_clad_in,
+            t_clad_out,
+            htc_out,
+            q_wall_out,
+            htc_fn,
+            boiling_fn,
+        )
 
-    ch_counts = np.zeros(geom.n_ch, dtype=np.float64)
-    state.t_clad_outer.fill(0.0)
-    state.t_fuel_avg.fill(0.0)
-    for r_id in range(n_rods_tot):
-        if is_gt_bool_flat[r_id]:
-            continue
-        for m in range(4):
-            ch = int(rod_channels[r_id, m])
-            state.t_clad_outer[:, ch] += t_clad_out[:, r_id]
-            state.t_fuel_avg[:, ch] += t_fuel_doppler[:, r_id]
-            ch_counts[ch] += 1.0
-    valid = ch_counts > 0.0
-    state.t_clad_outer[:, valid] /= ch_counts[valid]
-    state.t_fuel_avg[:, valid] /= ch_counts[valid]
-    if not np.all(valid):
-        t_mid = 0.5 * (state.temperature[:-1, :] + state.temperature[1:, :])
-        state.t_clad_outer[:, ~valid] = t_mid[:, ~valid]
-        state.t_fuel_avg[:, ~valid] = t_mid[:, ~valid]
+    if rod_range is None:
+        aggregate_bundle_rods_to_state(
+            geom, state, n_rods_side, t_clad_out, t_fuel_doppler, is_gt_bool_flat
+        )
 
     return FuelRodState(
         t_radial=t_radial,
@@ -2897,10 +3313,10 @@ def solve_bundle_fuel_rods_transient(
         t_clad_inner=t_clad_in,
         t_clad_outer=t_clad_out,
         htc=htc_out,
-        linear_power=q_flat,
-        is_guide_tube=is_gt_bool_flat,
+        linear_power=q_sub,
+        is_guide_tube=is_gt_bool_sub,
         wall_linear_power=q_wall_out,
-        burnup_j_kg=bu_flat.copy() if (has_bu or burnup_j_kg is not None) else None,
+        burnup_j_kg=bu_sub.copy() if (has_bu or burnup_j_kg is not None) else None,
     )
 
 
@@ -2926,6 +3342,8 @@ def solve_core_fuel_rods_transient(
     rod_fuel_mat_id: NDArray[np.int32] | None = None,
     rod_clad_mat_id: NDArray[np.int32] | None = None,
     parallel: bool = True,
+    min_rods_parallel: int = 64,
+    rod_range: tuple[int, int] | None = None,
     two_phase: bool = True,
     burnup_j_kg: NDArray[np.float64] | None = None,
     heat_transfer_model: str = "dittus_boelter",
@@ -3000,167 +3418,199 @@ def solve_core_fuel_rods_transient(
     ptr_c = np.ascontiguousarray(rod_ch_ptr, dtype=np.int32)
     idx_c = np.ascontiguousarray(rod_ch_indices, dtype=np.int32)
     w_c = np.ascontiguousarray(rod_ch_weights, dtype=np.float64)
+
+    r0, r1 = (0, n_rods_tot) if rod_range is None else (max(0, int(rod_range[0])), min(n_rods_tot, int(rod_range[1])))
+    n_local_rods = max(0, r1 - r0)
+    if rod_range is None:
+        ptr_sub = ptr_c
+        idx_sub = idx_c
+        w_sub = w_c
+    else:
+        p0 = int(ptr_c[r0])
+        p1 = int(ptr_c[r1])
+        ptr_sub = np.ascontiguousarray(ptr_c[r0 : r1 + 1] - p0, dtype=np.int32)
+        idx_sub = np.ascontiguousarray(idx_c[p0:p1], dtype=np.int32)
+        w_sub = np.ascontiguousarray(w_c[p0:p1], dtype=np.float64)
+    is_gt_i8_sub = np.ascontiguousarray(is_gt_i8[r0:r1], dtype=np.int8)
+    is_gt_bool_sub = np.ascontiguousarray(is_gt_bool[r0:r1], dtype=np.bool_)
+    q_sub = np.ascontiguousarray(q_arr[:, r0:r1], dtype=np.float64)
+    bu_sub = np.ascontiguousarray(bu_flat[:, r0:r1], dtype=np.float64)
+    r_inner_sub = np.ascontiguousarray(r_inner_arr[r0:r1], dtype=np.float64)
+    r_ci_sub = np.ascontiguousarray(r_ci_arr[r0:r1], dtype=np.float64)
+    r_co_sub = np.ascontiguousarray(r_co_arr[r0:r1], dtype=np.float64)
+    h_gap_sub = np.ascontiguousarray(h_gap_arr[r0:r1], dtype=np.float64)
+    fuel_mat_sub = np.ascontiguousarray(fuel_mat_ids[r0:r1], dtype=np.int32)
+    clad_mat_sub = np.ascontiguousarray(clad_mat_ids[r0:r1], dtype=np.int32)
+
     if fuel_old is not None and inv_dt > 0.0:
-        t_old_rad = np.ascontiguousarray(fuel_old.t_radial, dtype=np.float64)
+        t_old_rad = np.ascontiguousarray(fuel_old.t_radial[:, r0:r1, :], dtype=np.float64)
     else:
-        t_old_rad = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
+        t_old_rad = np.empty((n_z, n_local_rods, spec.n_radial), dtype=np.float64)
 
-    t_radial = np.empty((n_z, n_rods_tot, spec.n_radial), dtype=np.float64)
-    t_centerline = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_surf = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_avg = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_fuel_doppler = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_in = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    t_clad_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    htc_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
-    q_wall_out = np.empty((n_z, n_rods_tot), dtype=np.float64)
+    t_radial = np.empty((n_z, n_local_rods, spec.n_radial), dtype=np.float64)
+    t_centerline = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_surf = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_avg = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_fuel_doppler = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_in = np.empty((n_z, n_local_rods), dtype=np.float64)
+    t_clad_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+    htc_out = np.empty((n_z, n_local_rods), dtype=np.float64)
+    q_wall_out = np.empty((n_z, n_local_rods), dtype=np.float64)
 
-    if geom.has_axial_deformation:
-        _solve_core_rods_csr_transient_2d_geom_kernel(
+    use_par = bool(parallel and n_local_rods >= max(1, int(min_rods_parallel)))
+    if n_local_rods > 0:
+        if geom.has_axial_deformation:
+            kernel_2d = (
+                _solve_core_rods_csr_transient_2d_geom_kernel_parallel
+                if use_par
+                else _solve_core_rods_csr_transient_2d_geom_kernel
+            )
+            kernel_2d(
+                n_z,
+                ptr_sub,
+                idx_sub,
+                w_sub,
+                is_gt_i8_sub,
+                q_sub,
+                geom.effective_area_2d(),
+                geom.effective_dh_2d(),
+                geom.htc_grid_mult,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.temperature,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                rod_type_code,
+                r_inner_sub,
+                r_ci_sub,
+                r_ci_z,
+                r_co_sub,
+                h_gap_sub,
+                fuel_mat_sub,
+                clad_mat_sub,
+                spec.n_inner_rings,
+                spec.n_clad_rings,
+                inv_dt,
+                bool(two_phase),
+                t_old_rad,
+                mat_bank.law_codes,
+                mat_bank.params,
+                mat_bank.tab_starts,
+                mat_bank.tab_lens,
+                mat_bank.tab_t,
+                mat_bank.tab_k,
+                bu_sub,
+                bu_params,
+                mat_bank.density,
+                mat_bank.cp_law_codes,
+                mat_bank.cp_params,
+                mat_bank.cp_tab_starts,
+                mat_bank.cp_tab_lens,
+                mat_bank.cp_tab_t,
+                mat_bank.cp_tab_v,
+                t_radial,
+                t_centerline,
+                t_fuel_surf,
+                t_fuel_avg,
+                t_fuel_doppler,
+                t_clad_in,
+                t_clad_out,
+                htc_out,
+                q_wall_out,
+                htc_fn,
+                boiling_fn,
+            )
+        else:
+            kernel = (
+                _solve_core_rods_csr_transient_kernel_parallel
+                if use_par
+                else _solve_core_rods_csr_transient_kernel
+            )
+            kernel(
+                n_z,
+                ptr_sub,
+                idx_sub,
+                w_sub,
+                is_gt_i8_sub,
+                q_sub,
+                geom.area,
+                geom.dh,
+                geom.htc_grid_mult,
+                state.pressure,
+                state.enthalpy,
+                state.mass_flow,
+                state.temperature,
+                fluid.mu,
+                fluid.k,
+                fluid.cp,
+                fluid.t_sat,
+                fluid.p_min,
+                fluid.dp,
+                fluid.h_min,
+                fluid.dh,
+                rod_type_code,
+                r_inner_sub,
+                r_ci_sub,
+                r_ci_z,
+                r_co_sub,
+                h_gap_sub,
+                fuel_mat_sub,
+                clad_mat_sub,
+                spec.n_inner_rings,
+                spec.n_clad_rings,
+                inv_dt,
+                bool(two_phase),
+                t_old_rad,
+                mat_bank.law_codes,
+                mat_bank.params,
+                mat_bank.tab_starts,
+                mat_bank.tab_lens,
+                mat_bank.tab_t,
+                mat_bank.tab_k,
+                bu_sub,
+                bu_params,
+                mat_bank.density,
+                mat_bank.cp_law_codes,
+                mat_bank.cp_params,
+                mat_bank.cp_tab_starts,
+                mat_bank.cp_tab_lens,
+                mat_bank.cp_tab_t,
+                mat_bank.cp_tab_v,
+                t_radial,
+                t_centerline,
+                t_fuel_surf,
+                t_fuel_avg,
+                t_fuel_doppler,
+                t_clad_in,
+                t_clad_out,
+                htc_out,
+                q_wall_out,
+                htc_fn,
+                boiling_fn,
+            )
+
+    if rod_range is None:
+        _aggregate_rods_to_channels_kernel(
             n_z,
+            geom.n_ch,
             ptr_c,
             idx_c,
             w_c,
+            mult_arr,
             is_gt_i8,
-            q_arr,
-            geom.effective_area_2d(),
-            geom.effective_dh_2d(),
-            geom.htc_grid_mult,
-            state.pressure,
-            state.enthalpy,
-            state.mass_flow,
-            state.temperature,
-            fluid.mu,
-            fluid.k,
-            fluid.cp,
-            fluid.t_sat,
-            fluid.p_min,
-            fluid.dp,
-            fluid.h_min,
-            fluid.dh,
-            rod_type_code,
-            r_inner_arr,
-            r_ci_arr,
-            r_ci_z,
-            r_co_arr,
-            h_gap_arr,
-            fuel_mat_ids,
-            clad_mat_ids,
-            spec.n_inner_rings,
-            spec.n_clad_rings,
-            inv_dt,
-            bool(two_phase),
-            t_old_rad,
-            mat_bank.law_codes,
-            mat_bank.params,
-            mat_bank.tab_starts,
-            mat_bank.tab_lens,
-            mat_bank.tab_t,
-            mat_bank.tab_k,
-            bu_flat,
-            bu_params,
-            mat_bank.density,
-            mat_bank.cp_law_codes,
-            mat_bank.cp_params,
-            mat_bank.cp_tab_starts,
-            mat_bank.cp_tab_lens,
-            mat_bank.cp_tab_t,
-            mat_bank.cp_tab_v,
-            t_radial,
-            t_centerline,
-            t_fuel_surf,
-            t_fuel_avg,
-            t_fuel_doppler,
-            t_clad_in,
             t_clad_out,
-            htc_out,
-            q_wall_out,
-            htc_fn,
-            boiling_fn,
-        )
-    else:
-        kernel = (
-            _solve_core_rods_csr_transient_kernel_parallel
-            if (parallel and n_rods_tot >= 64)
-            else _solve_core_rods_csr_transient_kernel
-        )
-        kernel(
-            n_z,
-            ptr_c,
-            idx_c,
-            w_c,
-            is_gt_i8,
-            q_arr,
-            geom.area,
-            geom.dh,
-            geom.htc_grid_mult,
-            state.pressure,
-            state.enthalpy,
-            state.mass_flow,
-            state.temperature,
-            fluid.mu,
-            fluid.k,
-            fluid.cp,
-            fluid.t_sat,
-            fluid.p_min,
-            fluid.dp,
-            fluid.h_min,
-            fluid.dh,
-            rod_type_code,
-            r_inner_arr,
-            r_ci_arr,
-            r_ci_z,
-            r_co_arr,
-            h_gap_arr,
-            fuel_mat_ids,
-            clad_mat_ids,
-            spec.n_inner_rings,
-            spec.n_clad_rings,
-            inv_dt,
-            bool(two_phase),
-            t_old_rad,
-            mat_bank.law_codes,
-            mat_bank.params,
-            mat_bank.tab_starts,
-            mat_bank.tab_lens,
-            mat_bank.tab_t,
-            mat_bank.tab_k,
-            bu_flat,
-            bu_params,
-            mat_bank.density,
-            mat_bank.cp_law_codes,
-            mat_bank.cp_params,
-            mat_bank.cp_tab_starts,
-            mat_bank.cp_tab_lens,
-            mat_bank.cp_tab_t,
-            mat_bank.cp_tab_v,
-            t_radial,
-            t_centerline,
-            t_fuel_surf,
-            t_fuel_avg,
             t_fuel_doppler,
-            t_clad_in,
-            t_clad_out,
-            htc_out,
-            q_wall_out,
-            htc_fn,
-            boiling_fn,
+            state.temperature,
+            state.t_clad_outer,
+            state.t_fuel_avg,
         )
-
-    _aggregate_rods_to_channels_kernel(
-        n_z,
-        geom.n_ch,
-        ptr_c,
-        idx_c,
-        w_c,
-        mult_arr,
-        is_gt_i8,
-        t_clad_out,
-        t_fuel_doppler,
-        state.temperature,
-        state.t_clad_outer,
-        state.t_fuel_avg,
-    )
 
     return FuelRodState(
         t_radial=t_radial,
@@ -3171,10 +3621,10 @@ def solve_core_fuel_rods_transient(
         t_clad_inner=t_clad_in,
         t_clad_outer=t_clad_out,
         htc=htc_out,
-        linear_power=q_arr,
-        is_guide_tube=is_gt_bool,
+        linear_power=q_sub,
+        is_guide_tube=is_gt_bool_sub,
         wall_linear_power=q_wall_out,
-        burnup_j_kg=bu_flat.copy() if (has_bu or burnup_j_kg is not None) else None,
+        burnup_j_kg=bu_sub.copy() if (has_bu or burnup_j_kg is not None) else None,
     )
 
 
@@ -3313,6 +3763,7 @@ def _solve_bundle_rods_2d_geom_kernel(
     t_clad_in: np.ndarray,
     t_clad_out: np.ndarray,
     htc_out: np.ndarray,
+    two_phase: bool,
     htc_fn: SinglePhaseHTCKernel,
     boiling_fn: BoilingSuperheatKernel,
 ) -> None:
@@ -3354,7 +3805,7 @@ def _solve_bundle_rods_2d_geom_kernel(
                 continue
             q_lin = q_rod_flat[n, r]
             q_flux_rod = q_lin / two_pi_rco
-            if q_flux_rod > 0.0:
+            if two_phase and q_flux_rod > 0.0:
                 t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
                 t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
                 t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
@@ -3422,6 +3873,7 @@ def _solve_core_rods_csr_2d_geom_kernel(
     t_clad_in: np.ndarray,
     t_clad_out: np.ndarray,
     htc_out: np.ndarray,
+    two_phase: bool,
     htc_fn: SinglePhaseHTCKernel,
     boiling_fn: BoilingSuperheatKernel,
 ) -> None:
@@ -3462,7 +3914,7 @@ def _solve_core_rods_csr_2d_geom_kernel(
             r_co = r_co_arr[r]
             q_lin = q_rod_flat[n, r]
             q_flux_rod = q_lin / (2.0 * math.pi * r_co)
-            if q_flux_rod > 0.0:
+            if two_phase and q_flux_rod > 0.0:
                 t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
                 t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
                 t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
@@ -3706,6 +4158,481 @@ def _solve_core_rods_csr_transient_2d_geom_kernel(
                 rod_type_code, r_inner_arr[r], r_ci, r_co_arr[r], h_gap_arr[r],
                 n_in, n_clad, inv_dt, t_old_radial[n, r, :],
                 fuel_mat_ids[r], clad_mat_ids[r],
+                burnup_flat[n, r],
+                mat_law_codes, mat_params, mat_burnup_params, mat_tab_starts, mat_tab_lens, mat_tab_t, mat_tab_k,
+                mat_density, cp_law_codes, cp_params, cp_tab_starts, cp_tab_lens, cp_tab_t, cp_tab_v,
+                t_radial[n, r, :],
+            )
+            t_centerline[n, r] = tc
+            t_fuel_surf[n, r] = tfs
+            t_fuel_avg[n, r] = tfa
+            t_fuel_doppler[n, r] = tfd
+            t_clad_in[n, r] = tci
+            t_clad_out[n, r] = tco
+            htc_out[n, r] = h_eff
+            q_wall_out[n, r] = qw
+
+
+@njit(cache=True, parallel=True)
+def _solve_bundle_rods_2d_geom_kernel_parallel(
+    n_z: int,
+    rod_channels: np.ndarray,
+    rod_weights: np.ndarray,
+    is_guide_tube: np.ndarray,
+    q_rod_flat: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    htc_grid_mult: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    temperature: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    r_fuel: float,
+    r_ci: float,
+    r_co: float,
+    h_gap: float,
+    n_fuel: int,
+    n_clad: int,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
+    burnup_flat: np.ndarray,
+    mat_burnup_params: np.ndarray,
+    t_radial: np.ndarray,
+    t_centerline: np.ndarray,
+    t_fuel_surf: np.ndarray,
+    t_fuel_avg: np.ndarray,
+    t_fuel_doppler: np.ndarray,
+    t_clad_in: np.ndarray,
+    t_clad_out: np.ndarray,
+    htc_out: np.ndarray,
+    two_phase: bool,
+    htc_fn: SinglePhaseHTCKernel,
+    boiling_fn: BoilingSuperheatKernel,
+) -> None:
+    """Parallel (prange over N_rods) bundle rods using 2D axial area(z, ch) and Dh(z, ch)."""
+    n_rods_tot = rod_channels.shape[0]
+    n_adj = rod_channels.shape[1]
+    two_pi_rco = 2.0 * math.pi * r_co
+    n_radial = n_fuel + n_clad
+    for r in prange(n_rods_tot):
+        gt_r = is_guide_tube[r] != 0
+        for n in range(n_z):
+            t_bulk = 0.0
+            h_conv = 0.0
+            p_avg_rod = 0.0
+            for m in range(n_adj):
+                ch = rod_channels[r, m]
+                w = rod_weights[r, m]
+                p_mid = 0.5 * (pressure[n, ch] + pressure[n + 1, ch])
+                h_mid = 0.5 * (enthalpy[n, ch] + enthalpy[n + 1, ch])
+                m_mid = 0.5 * (mass_flow[n, ch] + mass_flow[n + 1, ch])
+                t_mid = 0.5 * (temperature[n, ch] + temperature[n + 1, ch])
+                mu_f = _interp_bilinear(mu_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                k_f = _interp_bilinear(k_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                cp_f = _interp_bilinear(cp_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                h_ch = htc_fn(m_mid, area_2d[n, ch], dh_2d[n, ch], mu_f, k_f, cp_f)
+                h_ch *= htc_grid_mult[n, ch]
+                t_bulk += w * t_mid
+                h_conv += w * h_ch
+                p_avg_rod += w * p_mid
+            if gt_r:
+                htc_out[n, r] = h_conv
+                for k in range(n_radial):
+                    t_radial[n, r, k] = t_bulk
+                t_centerline[n, r] = t_bulk
+                t_fuel_surf[n, r] = t_bulk
+                t_fuel_avg[n, r] = t_bulk
+                t_fuel_doppler[n, r] = t_bulk
+                t_clad_in[n, r] = t_bulk
+                t_clad_out[n, r] = t_bulk
+                continue
+            q_lin = q_rod_flat[n, r]
+            q_flux_rod = q_lin / two_pi_rco
+            if two_phase and q_flux_rod > 0.0:
+                t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
+                t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
+                t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
+                if t_w_1ph > t_w_nb:
+                    h_conv = q_flux_rod / max(t_w_nb - t_bulk, 0.5)
+            htc_out[n, r] = h_conv
+            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_burnup_db_kernel(
+                q_lin, t_bulk, h_conv, r_fuel, r_ci, r_co, h_gap, n_fuel, n_clad, 0, 1,
+                burnup_flat[n, r],
+                mat_law_codes, mat_params, mat_burnup_params, mat_tab_starts, mat_tab_lens, mat_tab_t, mat_tab_k,
+                t_radial[n, r, :],
+            )
+            t_centerline[n, r] = tc
+            t_fuel_surf[n, r] = tfs
+            t_fuel_avg[n, r] = tfa
+            t_fuel_doppler[n, r] = tfd
+            t_clad_in[n, r] = tci
+            t_clad_out[n, r] = tco
+
+
+@njit(cache=True, parallel=True)
+def _solve_core_rods_csr_2d_geom_kernel_parallel(
+    n_z: int,
+    rod_ch_ptr: np.ndarray,
+    rod_ch_indices: np.ndarray,
+    rod_ch_weights: np.ndarray,
+    is_guide_tube: np.ndarray,
+    q_rod_flat: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    htc_grid_mult: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    temperature: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    r_fuel_arr: np.ndarray,
+    r_ci_arr: np.ndarray,
+    r_co_arr: np.ndarray,
+    h_gap_arr: np.ndarray,
+    fuel_mat_ids: np.ndarray,
+    clad_mat_ids: np.ndarray,
+    n_fuel: int,
+    n_clad: int,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
+    burnup_flat: np.ndarray,
+    mat_burnup_params: np.ndarray,
+    t_radial: np.ndarray,
+    t_centerline: np.ndarray,
+    t_fuel_surf: np.ndarray,
+    t_fuel_avg: np.ndarray,
+    t_fuel_doppler: np.ndarray,
+    t_clad_in: np.ndarray,
+    t_clad_out: np.ndarray,
+    htc_out: np.ndarray,
+    two_phase: bool,
+    htc_fn: SinglePhaseHTCKernel,
+    boiling_fn: BoilingSuperheatKernel,
+) -> None:
+    """Parallel (prange over N_rods) core CSR rods using 2D area(z, ch) and Dh(z, ch)."""
+    n_rods_tot = rod_ch_ptr.shape[0] - 1
+    n_radial = n_fuel + n_clad
+    for r in prange(n_rods_tot):
+        gt_r = is_guide_tube[r] != 0
+        p_start = rod_ch_ptr[r]
+        p_end = rod_ch_ptr[r + 1]
+        r_f = r_fuel_arr[r]
+        r_ci = r_ci_arr[r]
+        r_co = r_co_arr[r]
+        h_g = h_gap_arr[r]
+        f_mid = fuel_mat_ids[r]
+        c_mid = clad_mat_ids[r]
+        for n in range(n_z):
+            t_bulk = 0.0
+            h_conv = 0.0
+            p_avg_rod = 0.0
+            for idx in range(p_start, p_end):
+                ch = rod_ch_indices[idx]
+                w = rod_ch_weights[idx]
+                p_mid = 0.5 * (pressure[n, ch] + pressure[n + 1, ch])
+                h_mid = 0.5 * (enthalpy[n, ch] + enthalpy[n + 1, ch])
+                m_mid = 0.5 * (mass_flow[n, ch] + mass_flow[n + 1, ch])
+                t_mid = 0.5 * (temperature[n, ch] + temperature[n + 1, ch])
+                mu_f = _interp_bilinear(mu_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                k_f = _interp_bilinear(k_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                cp_f = _interp_bilinear(cp_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                h_ch = htc_fn(m_mid, area_2d[n, ch], dh_2d[n, ch], mu_f, k_f, cp_f)
+                h_ch *= htc_grid_mult[n, ch]
+                t_bulk += w * t_mid
+                h_conv += w * h_ch
+                p_avg_rod += w * p_mid
+            if gt_r:
+                htc_out[n, r] = h_conv
+                for k in range(n_radial):
+                    t_radial[n, r, k] = t_bulk
+                t_centerline[n, r] = t_bulk
+                t_fuel_surf[n, r] = t_bulk
+                t_fuel_avg[n, r] = t_bulk
+                t_fuel_doppler[n, r] = t_bulk
+                t_clad_in[n, r] = t_bulk
+                t_clad_out[n, r] = t_bulk
+                continue
+            q_lin = q_rod_flat[n, r]
+            q_flux_rod = q_lin / (2.0 * math.pi * r_co)
+            if two_phase and q_flux_rod > 0.0:
+                t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
+                t_w_1ph = t_bulk + q_flux_rod / max(h_conv, 1e-6)
+                t_w_nb = t_sat_rod + boiling_fn(q_flux_rod, p_avg_rod)
+                if t_w_1ph > t_w_nb:
+                    h_conv = q_flux_rod / max(t_w_nb - t_bulk, 0.5)
+            htc_out[n, r] = h_conv
+            tc, tfs, tfa, tfd, tci, tco = _solve_single_rod_slice_burnup_db_kernel(
+                q_lin, t_bulk, h_conv, r_f, r_ci, r_co, h_g,
+                n_fuel, n_clad, f_mid, c_mid,
+                burnup_flat[n, r],
+                mat_law_codes, mat_params, mat_burnup_params, mat_tab_starts, mat_tab_lens, mat_tab_t, mat_tab_k,
+                t_radial[n, r, :],
+            )
+            t_centerline[n, r] = tc
+            t_fuel_surf[n, r] = tfs
+            t_fuel_avg[n, r] = tfa
+            t_fuel_doppler[n, r] = tfd
+            t_clad_in[n, r] = tci
+            t_clad_out[n, r] = tco
+
+
+@njit(cache=True, parallel=True)
+def _solve_bundle_rods_transient_2d_geom_kernel_parallel(
+    n_z: int,
+    rod_channels: np.ndarray,
+    rod_weights: np.ndarray,
+    is_guide_tube: np.ndarray,
+    q_rod_flat: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    htc_grid_mult: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    temperature: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    rod_type_code: int,
+    r_inner: float,
+    r_ci_const: float,
+    r_ci_z: np.ndarray,
+    r_co: float,
+    h_gap: float,
+    n_in: int,
+    n_clad: int,
+    inv_dt: float,
+    two_phase: bool,
+    t_old_radial: np.ndarray,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
+    burnup_flat: np.ndarray,
+    mat_burnup_params: np.ndarray,
+    mat_density: np.ndarray,
+    cp_law_codes: np.ndarray,
+    cp_params: np.ndarray,
+    cp_tab_starts: np.ndarray,
+    cp_tab_lens: np.ndarray,
+    cp_tab_t: np.ndarray,
+    cp_tab_v: np.ndarray,
+    t_radial: np.ndarray,
+    t_centerline: np.ndarray,
+    t_fuel_surf: np.ndarray,
+    t_fuel_avg: np.ndarray,
+    t_fuel_doppler: np.ndarray,
+    t_clad_in: np.ndarray,
+    t_clad_out: np.ndarray,
+    htc_out: np.ndarray,
+    q_wall_out: np.ndarray,
+    htc_fn: SinglePhaseHTCKernel,
+    boiling_fn: BoilingSuperheatKernel,
+) -> None:
+    """Parallel (prange over N_rods) transient bundle rods on 2D deformed geometry."""
+    n_rods_tot = rod_channels.shape[0]
+    n_adj = rod_channels.shape[1]
+    n_radial = n_in + n_clad
+    has_r_ci_z = r_ci_z.shape[0] == n_z
+    for r in prange(n_rods_tot):
+        gt_r = is_guide_tube[r] != 0
+        for n in range(n_z):
+            r_ci = r_ci_z[n] if has_r_ci_z else r_ci_const
+            t_bulk = 0.0
+            h_db = 0.0
+            p_avg_rod = 0.0
+            for m in range(n_adj):
+                ch = rod_channels[r, m]
+                w = rod_weights[r, m]
+                p_mid = 0.5 * (pressure[n, ch] + pressure[n + 1, ch])
+                h_mid = 0.5 * (enthalpy[n, ch] + enthalpy[n + 1, ch])
+                m_mid = 0.5 * (mass_flow[n, ch] + mass_flow[n + 1, ch])
+                t_mid = 0.5 * (temperature[n, ch] + temperature[n + 1, ch])
+                mu_f = _interp_bilinear(mu_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                k_f = _interp_bilinear(k_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                cp_f = _interp_bilinear(cp_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                h_ch = htc_fn(m_mid, area_2d[n, ch], dh_2d[n, ch], mu_f, k_f, cp_f)
+                h_ch *= htc_grid_mult[n, ch]
+                t_bulk += w * t_mid
+                h_db += w * h_ch
+                p_avg_rod += w * p_mid
+            if gt_r:
+                htc_out[n, r] = h_db
+                q_wall_out[n, r] = 0.0
+                for k in range(n_radial):
+                    t_radial[n, r, k] = t_bulk
+                t_centerline[n, r] = t_bulk
+                t_fuel_surf[n, r] = t_bulk
+                t_fuel_avg[n, r] = t_bulk
+                t_fuel_doppler[n, r] = t_bulk
+                t_clad_in[n, r] = t_bulk
+                t_clad_out[n, r] = t_bulk
+                continue
+            t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
+            tc, tfs, tfa, tfd, tci, tco, h_eff, qw = _solve_single_rod_slice_coupled_kernel(
+                q_rod_flat[n, r], t_bulk, t_sat_rod, p_avg_rod, h_db, two_phase, boiling_fn,
+                rod_type_code, r_inner, r_ci, r_co, h_gap, n_in, n_clad, inv_dt,
+                t_old_radial[n, r, :], 0, 1,
+                burnup_flat[n, r],
+                mat_law_codes, mat_params, mat_burnup_params, mat_tab_starts, mat_tab_lens, mat_tab_t, mat_tab_k,
+                mat_density, cp_law_codes, cp_params, cp_tab_starts, cp_tab_lens, cp_tab_t, cp_tab_v,
+                t_radial[n, r, :],
+            )
+            t_centerline[n, r] = tc
+            t_fuel_surf[n, r] = tfs
+            t_fuel_avg[n, r] = tfa
+            t_fuel_doppler[n, r] = tfd
+            t_clad_in[n, r] = tci
+            t_clad_out[n, r] = tco
+            htc_out[n, r] = h_eff
+            q_wall_out[n, r] = qw
+
+
+@njit(cache=True, parallel=True)
+def _solve_core_rods_csr_transient_2d_geom_kernel_parallel(
+    n_z: int,
+    rod_ch_ptr: np.ndarray,
+    rod_ch_indices: np.ndarray,
+    rod_ch_weights: np.ndarray,
+    is_guide_tube: np.ndarray,
+    q_rod_flat: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    htc_grid_mult: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    temperature: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    rod_type_code: int,
+    r_inner_arr: np.ndarray,
+    r_ci_arr: np.ndarray,
+    r_ci_z: np.ndarray,
+    r_co_arr: np.ndarray,
+    h_gap_arr: np.ndarray,
+    fuel_mat_ids: np.ndarray,
+    clad_mat_ids: np.ndarray,
+    n_in: int,
+    n_clad: int,
+    inv_dt: float,
+    two_phase: bool,
+    t_old_radial: np.ndarray,
+    mat_law_codes: np.ndarray,
+    mat_params: np.ndarray,
+    mat_tab_starts: np.ndarray,
+    mat_tab_lens: np.ndarray,
+    mat_tab_t: np.ndarray,
+    mat_tab_k: np.ndarray,
+    burnup_flat: np.ndarray,
+    mat_burnup_params: np.ndarray,
+    mat_density: np.ndarray,
+    cp_law_codes: np.ndarray,
+    cp_params: np.ndarray,
+    cp_tab_starts: np.ndarray,
+    cp_tab_lens: np.ndarray,
+    cp_tab_t: np.ndarray,
+    cp_tab_v: np.ndarray,
+    t_radial: np.ndarray,
+    t_centerline: np.ndarray,
+    t_fuel_surf: np.ndarray,
+    t_fuel_avg: np.ndarray,
+    t_fuel_doppler: np.ndarray,
+    t_clad_in: np.ndarray,
+    t_clad_out: np.ndarray,
+    htc_out: np.ndarray,
+    q_wall_out: np.ndarray,
+    htc_fn: SinglePhaseHTCKernel,
+    boiling_fn: BoilingSuperheatKernel,
+) -> None:
+    """Parallel (prange over N_rods) transient core CSR rods on 2D deformed geometry."""
+    n_rods_tot = rod_ch_ptr.shape[0] - 1
+    n_radial = n_in + n_clad
+    has_r_ci_z = r_ci_z.shape[0] == n_z
+    for r in prange(n_rods_tot):
+        gt_r = is_guide_tube[r] != 0
+        p_start = rod_ch_ptr[r]
+        p_end = rod_ch_ptr[r + 1]
+        r_in = r_inner_arr[r]
+        r_ci_base = r_ci_arr[r]
+        r_co = r_co_arr[r]
+        h_g = h_gap_arr[r]
+        f_mid = fuel_mat_ids[r]
+        c_mid = clad_mat_ids[r]
+        for n in range(n_z):
+            t_bulk = 0.0
+            h_db = 0.0
+            p_avg_rod = 0.0
+            for idx in range(p_start, p_end):
+                ch = rod_ch_indices[idx]
+                w = rod_ch_weights[idx]
+                p_mid = 0.5 * (pressure[n, ch] + pressure[n + 1, ch])
+                h_mid = 0.5 * (enthalpy[n, ch] + enthalpy[n + 1, ch])
+                m_mid = 0.5 * (mass_flow[n, ch] + mass_flow[n + 1, ch])
+                t_mid = 0.5 * (temperature[n, ch] + temperature[n + 1, ch])
+                mu_f = _interp_bilinear(mu_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                k_f = _interp_bilinear(k_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                cp_f = _interp_bilinear(cp_tab, p_mid, h_mid, p_min, dp, h_min, dh_tab)
+                h_ch = htc_fn(m_mid, area_2d[n, ch], dh_2d[n, ch], mu_f, k_f, cp_f)
+                h_ch *= htc_grid_mult[n, ch]
+                t_bulk += w * t_mid
+                h_db += w * h_ch
+                p_avg_rod += w * p_mid
+            if gt_r:
+                htc_out[n, r] = h_db
+                q_wall_out[n, r] = 0.0
+                for k in range(n_radial):
+                    t_radial[n, r, k] = t_bulk
+                t_centerline[n, r] = t_bulk
+                t_fuel_surf[n, r] = t_bulk
+                t_fuel_avg[n, r] = t_bulk
+                t_fuel_doppler[n, r] = t_bulk
+                t_clad_in[n, r] = t_bulk
+                t_clad_out[n, r] = t_bulk
+                continue
+            r_ci = r_ci_z[n] if has_r_ci_z else r_ci_base
+            t_sat_rod = interp_1d(t_sat_tab, p_avg_rod, p_min, dp)
+            tc, tfs, tfa, tfd, tci, tco, h_eff, qw = _solve_single_rod_slice_coupled_kernel(
+                q_rod_flat[n, r], t_bulk, t_sat_rod, p_avg_rod, h_db, two_phase, boiling_fn,
+                rod_type_code, r_in, r_ci, r_co, h_g,
+                n_in, n_clad, inv_dt, t_old_radial[n, r, :],
+                f_mid, c_mid,
                 burnup_flat[n, r],
                 mat_law_codes, mat_params, mat_burnup_params, mat_tab_starts, mat_tab_lens, mat_tab_t, mat_tab_k,
                 mat_density, cp_law_codes, cp_params, cp_tab_starts, cp_tab_lens, cp_tab_t, cp_tab_v,

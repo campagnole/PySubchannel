@@ -101,7 +101,12 @@ from pysubchannel.io.vtk_export import (
     export_multiblock_vtm,
     export_subchannels_vtu,
 )
-from pysubchannel.logging_utils import GUILogger, RunLogger
+from pysubchannel.logging_utils import (
+    ExecutionTimingSummary,
+    GUILogger,
+    ProcessTimingRecord,
+    RunLogger,
+)
 from pysubchannel.optimization.algorithms import get_algorithms_catalog
 from pysubchannel.optimization.case_spec import (
     OptimizationCaseSpec,
@@ -1460,6 +1465,7 @@ class SimulationService:
             },
             "coolprop_available": is_coolprop_available(),
             "pyamg_available": is_pyamg_available(),
+            "parallel_info": self.get_parallel_info(),
             "dakota_available": is_dakota_available(),
             "dakota_wsl_available": is_dakota_wsl_available(),
             "dakota_algorithms": get_algorithms_catalog(),
@@ -1481,6 +1487,76 @@ class SimulationService:
             "results_in_workdir": self.workspace.list_results(),
             "default_heterogeneous_types_yaml": DEFAULT_HETEROGENEOUS_TYPES_YAML,
             "default_heterogeneous_map_spec": DEFAULT_HETEROGENEOUS_MAP_SPEC,
+        }
+
+    def get_parallel_info(self) -> dict[str, Any]:
+        """Return detected local threading, Numba, OpenMPI, and WSL parallel capabilities."""
+        from pysubchannel.io.parallel_launcher import get_parallel_environment_report
+
+        return get_parallel_environment_report()
+
+    def generate_parallel_job_script(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Generate an HPC batch script (SLURM, PBS/Torque, or standalone OpenMPI shell script)."""
+        from pysubchannel.backends.parallel import MPIParallelConfig, ParallelConfig
+        from pysubchannel.io.parallel_launcher import generate_hpc_job_script
+
+        scheduler = str(payload.get("scheduler", "slurm")).strip().lower()
+        ranks = max(1, int(payload.get("ranks", 4)))
+        threads_raw = payload.get("threads_per_rank")
+        threads_per_rank = (
+            max(1, int(threads_raw))
+            if threads_raw not in (None, "")
+            else 1
+        )
+        nodes = max(1, int(payload.get("nodes", 1)))
+        ntasks_per_node = max(1, math.ceil(ranks / nodes))
+        walltime = str(payload.get("walltime") or "02:00:00").strip()
+        job_name = str(payload.get("job_name") or "pysubchannel").strip()
+        partition = str(payload.get("partition") or "").strip() or None
+        input_file = str(
+            payload.get("input_file")
+            or (self.workspace.active_file.name if self.workspace.active_file is not None else "case.yaml")
+        ).strip()
+        output_dir = str(payload.get("output_dir") or "").strip() or None
+        mpi_cfg = MPIParallelConfig(
+            enabled=ranks > 1,
+            ranks=ranks,
+            partitioner=str(payload.get("partitioner") or "auto").strip().lower(),
+            launcher=str(payload.get("launcher") or "auto").strip().lower(),
+            hostfile=str(payload.get("hostfile") or "").strip() or None,
+            map_by=str(payload.get("map_by") or "").strip() or None,
+            bind_to=str(payload.get("bind_to") or "").strip() or None,
+            oversubscribe=bool(payload.get("oversubscribe", False)),
+            wsl_distro=str(payload.get("wsl_distro") or "").strip() or None,
+            vtk_distributed=bool(payload.get("vtk_distributed", False)),
+        )
+        par_cfg = ParallelConfig(
+            mode="hybrid" if threads_per_rank > 1 else "mpi",
+            threads=threads_per_rank,
+            mpi=mpi_cfg,
+        )
+        extra_cli: list[str] = []
+        if output_dir:
+            extra_cli.extend(["--output-dir", output_dir])
+        script = generate_hpc_job_script(
+            input_file,
+            scheduler=scheduler,
+            nodes=nodes,
+            ntasks_per_node=ntasks_per_node,
+            threads_per_task=threads_per_rank,
+            walltime=walltime,
+            partition_name=partition,
+            job_name=job_name,
+            parallel_cfg=par_cfg,
+            extra_cli_args=extra_cli,
+        )
+        ext = ".sbatch" if scheduler == "slurm" else (".pbs" if scheduler == "pbs" else ".sh")
+        filename = f"{sanitize_case_stem(job_name)}_{scheduler}{ext}"
+        return {
+            "ok": True,
+            "scheduler": scheduler,
+            "filename": filename,
+            "script": script,
         }
 
     def list_grid_presets(self) -> dict[str, Any]:
@@ -2492,8 +2568,15 @@ class SimulationService:
             command="gui:run_yaml_text",
         )
 
+        t_run_gui0 = time.perf_counter()
+        gui_cmd_line = (
+            f"pysubchannel-gui run {compiled.resolved_input_path.name} "
+            f"(mode={sim.parallel.mode}, mpi_ranks={sim.parallel.mpi.ranks if sim.parallel.mpi.enabled else 1}, "
+            f"threads={sim.parallel.effective_num_threads(active_mpi_ranks=sim.parallel.mpi.ranks if sim.parallel.mpi.enabled else 1)})"
+        )
         with RunLogger(
             compiled.log_path,
+            command_line=gui_cmd_line,
             run_name=compiled.paths.run_name,
             run_number=compiled.paths.run_number_str,
             mode=sim.mode,
@@ -2503,6 +2586,7 @@ class SimulationService:
             working_directory=self.workspace.workdir,
             presets_used=compiled.presets_merged,
             echo_to_console=False,
+            start_time=t_run_gui0,
             ui_callback=log_callback,
         ) as rl:
             for w_msg in compiled.warnings:
@@ -2512,16 +2596,39 @@ class SimulationService:
             def _wrapped_log(lvl: str, msg: str) -> None:
                 rl.log_message(lvl, msg)
 
-            payload = self._run_simulation_input(
-                sim,
-                yaml_text=yaml_text,
-                case_file=eff_file,
-                save_results=save_results,
-                source_kind="yaml",
-                progress_callback=progress_callback,
-                log_callback=_wrapped_log,
-                cancel_event=cancel_event,
-            )
+            if (
+                sim.parallel.mpi.enabled
+                and sim.parallel.mpi.ranks > 1
+                and sim.parallel.mpi.auto_launch
+            ):
+                payload = self._run_mpi_subprocess_simulation(
+                    sim,
+                    compiled_input_path=compiled.resolved_input_path,
+                    case_file=eff_file,
+                    log_callback=_wrapped_log,
+                    cancel_event=cancel_event,
+                    run_logger=rl,
+                )
+            else:
+                if sim.parallel.mpi.enabled and sim.parallel.mpi.ranks > 1:
+                    rl.log_message(
+                        "warn",
+                        f"MPI is enabled in YAML (ranks={sim.parallel.mpi.ranks}) with auto_launch=false. "
+                        "Running in-process on 1 rank (with local Numba threads). To run across multiple MPI "
+                        "ranks, enable `Auto-launch via mpirun / WSL` (requires Microsoft MPI on Windows or "
+                        "OpenMPI on Linux/WSL) or launch from terminal with `mpirun`/`mpiexec`.",
+                    )
+                payload = self._run_simulation_input(
+                    sim,
+                    yaml_text=yaml_text,
+                    case_file=eff_file,
+                    save_results=save_results,
+                    source_kind="yaml",
+                    progress_callback=progress_callback,
+                    log_callback=_wrapped_log,
+                    cancel_event=cancel_event,
+                    run_logger=rl,
+                )
 
         payload.setdefault("meta", {})
         payload["meta"]["resolved_input_file"] = str(compiled.resolved_input_path)
@@ -2550,6 +2657,181 @@ class SimulationService:
         self._remember_artifacts(payload)
         return payload
 
+    def _run_mpi_subprocess_simulation(
+        self,
+        sim: SimulationInput,
+        *,
+        compiled_input_path: Path,
+        case_file: Path | None,
+        log_callback: Callable[[str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        run_logger: RunLogger | None = None,
+    ) -> dict[str, Any]:
+        """Launch a distributed OpenMPI run via mpirun/mpiexec/srun/WSL and load its results back into GUI."""
+        import subprocess
+        import sys
+
+        from pysubchannel.io.parallel_launcher import (
+            build_mpi_command,
+            detect_mpi_launchers,
+            resolve_mpi_launcher,
+            win_to_wsl_path,
+        )
+
+        def _log(level: str, msg: str) -> None:
+            if log_callback is not None:
+                log_callback(level, msg)
+
+        res_dir = resolve_result_dir(case_file or sim.case.name, self.workspace.workdir)
+        mpi_cfg = sim.parallel.mpi
+        eff_threads = sim.parallel.effective_num_threads(active_mpi_ranks=mpi_cfg.ranks)
+        launcher_kind, launcher_exe = resolve_mpi_launcher(mpi_cfg)
+        launch_diag = detect_mpi_launchers(wsl_distro=mpi_cfg.wsl_distro)
+        if launcher_kind == "wsl_mpirun" and not launch_diag["wsl_openmpi_available"]:
+            raise RuntimeError(
+                "WSL OpenMPI (`mpirun` inside WSL) was not found. "
+                "Install a Linux distro in WSL (e.g., `wsl --install -d Ubuntu`) with OpenMPI "
+                "(`sudo apt install openmpi-bin libopenmpi-dev`) and `pip install -e .[mpi]`, "
+                "or install Microsoft MPI (`msmpisetup.exe`) on Windows and set launcher to `mpiexec`."
+            )
+        if launcher_kind != "wsl_mpirun" and shutil.which(launcher_exe) is None:
+            raise RuntimeError(
+                f"MPI launcher '{launcher_exe}' was not found on PATH. "
+                "On Windows, install Microsoft MPI (`msmpisetup.exe` — provides `msmpi.dll` and `mpiexec.exe`) "
+                "or install OpenMPI inside an Ubuntu WSL distro; on Linux, install OpenMPI (`openmpi-bin`)."
+            )
+        if launcher_kind == "wsl_mpirun":
+            in_arg = win_to_wsl_path(compiled_input_path)
+            out_arg = win_to_wsl_path(res_dir)
+            inner_cmd = [
+                "python3",
+                "-m",
+                "pysubchannel.io.cli",
+                "run",
+                in_arg,
+                "--output-dir",
+                out_arg,
+                "--mpi",
+                "--partitioner",
+                mpi_cfg.partitioner,
+                "--threads",
+                str(eff_threads),
+            ]
+        else:
+            inner_cmd = [
+                sys.executable,
+                "-m",
+                "pysubchannel.io.cli",
+                "run",
+                str(compiled_input_path),
+                "--output-dir",
+                str(res_dir),
+                "--mpi",
+                "--partitioner",
+                mpi_cfg.partitioner,
+                "--threads",
+                str(eff_threads),
+            ]
+        if mpi_cfg.vtk_distributed:
+            inner_cmd.append("--vtk-distributed")
+
+        full_cmd, env = build_mpi_command(
+            inner_cmd,
+            mpi_cfg,
+            ranks=mpi_cfg.ranks,
+            threads_per_rank=eff_threads,
+            env_overrides={"PYSUBCHANNEL_MPI_LAUNCHED": "1"},
+        )
+        if sim.parallel.guard_blas_threads:
+            env["OMP_NUM_THREADS"] = str(eff_threads)
+            env["OPENBLAS_NUM_THREADS"] = "1"
+            env["MKL_NUM_THREADS"] = "1"
+
+        _log(
+            "info",
+            f"Launching distributed OpenMPI run ({mpi_cfg.ranks} ranks × {eff_threads} threads): "
+            f"{' '.join(full_cmd)}",
+        )
+        proc = subprocess.Popen(
+            full_cmd,
+            cwd=str(self.workspace.workdir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        output_lines: list[str] = []
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                txt = line.rstrip()
+                if txt:
+                    output_lines.append(txt)
+                    _log("info", f"[MPI] {txt}")
+                if cancel_event is not None and cancel_event.is_set():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    raise SimulationCancelledError("Distributed OpenMPI simulation cancelled by user.")
+            rc = proc.wait()
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+        if rc != 0:
+            tail = "\n".join(output_lines[-10:])
+            raise RuntimeError(f"OpenMPI simulation exited with code {rc}.\n{tail}")
+
+        _log("ok", f"OpenMPI run completed across {mpi_cfg.ranks} ranks. Loading results from '{res_dir}'.")
+        loaded = self.load_result_dir(str(res_dir))
+        payload = dict(loaded.get("result") or loaded)
+        payload.setdefault("meta", {})
+        payload["meta"]["parallel"] = {
+            "mode": sim.parallel.mode,
+            "mpi_ranks": mpi_cfg.ranks,
+            "threads_per_rank": eff_threads,
+            "partitioner": mpi_cfg.partitioner,
+            "launcher": launcher_kind,
+            "vtk_distributed": mpi_cfg.vtk_distributed,
+        }
+        if run_logger is not None:
+            # Propagate per-process MPI timing summary if emitted in summary JSON
+            timing_data: Mapping[str, Any] | None = None
+            for cand in sorted(res_dir.glob("*_summary.json")):
+                try:
+                    raw_sum = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(raw_sum, Mapping) and isinstance(raw_sum.get("timing"), Mapping):
+                        timing_data = raw_sum["timing"]
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+            if timing_data is not None:
+                per_p = tuple(
+                    ProcessTimingRecord.from_mapping(d)
+                    for d in (timing_data.get("per_process") or ())
+                    if isinstance(d, Mapping)
+                )
+                run_logger.set_execution_summary(
+                    ExecutionTimingSummary(
+                        total_wall_time_s=float(timing_data.get("total_wall_time_s", 0.0)),
+                        iterative_solve_time_s=float(timing_data.get("iterative_solve_time_s", 0.0)),
+                        fuel_solve_time_s=float(timing_data.get("fuel_solve_time_s", 0.0)),
+                        parallel_mode=str(timing_data.get("parallel_mode", sim.parallel.mode)),
+                        mpi_backend=str(timing_data.get("mpi_backend", "mpi4py")),
+                        n_processes=int(timing_data.get("n_processes", mpi_cfg.ranks)),
+                        threads_per_process=int(timing_data.get("threads_per_process", eff_threads)),
+                        parallel_coupling_time_s=float(timing_data.get("parallel_coupling_time_s", 0.0)),
+                        per_process=per_p,
+                        status=str(timing_data.get("status", "COMPLETED")),
+                    )
+                )
+        return payload
+
     def _run_simulation_input(
         self,
         sim: SimulationInput,
@@ -2561,6 +2843,7 @@ class SimulationService:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         log_callback: Callable[[str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        run_logger: RunLogger | None = None,
     ) -> dict[str, Any]:
         def _log(level: str, msg: str) -> None:
             if log_callback is not None:
@@ -2835,6 +3118,42 @@ class SimulationService:
         if ic_info is not None:
             payload.setdefault("meta", {})
             payload["meta"]["initial_condition"] = ic_info
+
+        wall_total_s = time.perf_counter() - t0
+        eff_thr = sim.parallel.effective_num_threads(active_mpi_ranks=1)
+        iter_s = float(built.session.cumulative_iterative_solve_time_s)
+        if iter_s <= 0.0 and "iterative_solve_time_s" in metrics:
+            iter_s = float(metrics["iterative_solve_time_s"])
+        fuel_s = float(built.session.cumulative_fuel_solve_time_s)
+        eff_mode = (
+            "local" if (sim.parallel.mode != "serial" and eff_thr > 1) else sim.parallel.mode
+        )
+        gui_timing = ExecutionTimingSummary(
+            total_wall_time_s=wall_total_s,
+            iterative_solve_time_s=iter_s,
+            fuel_solve_time_s=fuel_s,
+            parallel_mode=eff_mode,
+            mpi_backend=built.session.comm.backend_name,
+            n_processes=built.session.comm.size,
+            threads_per_process=eff_thr,
+            parallel_coupling_time_s=0.0,
+            per_process=(
+                ProcessTimingRecord(
+                    rank=0,
+                    wall_time_s=wall_total_s,
+                    iterative_solve_time_s=iter_s,
+                    fuel_solve_time_s=fuel_s,
+                    parallel_coupling_time_s=0.0,
+                    threads=eff_thr,
+                    pid=os.getpid(),
+                ),
+            ),
+            status="COMPLETED" if converged_ok else "COMPLETED (NOT CONVERGED)",
+        )
+        payload.setdefault("meta", {})
+        payload["meta"]["timing"] = gui_timing.to_dict()
+        if run_logger is not None:
+            run_logger.set_execution_summary(gui_timing)
         return payload
 
     def _build_payload_and_artifacts_from_built(
@@ -4392,6 +4711,16 @@ class SimulationService:
         exe_d = study_dict["execution"]
         exe_d.setdefault("engine", str(payload.get("engine", "native")))
         exe_d.setdefault("n_workers", int(payload.get("n_workers", 1)))
+        if payload.get("threads_per_worker") not in (None, ""):
+            exe_d["threads_per_worker"] = max(1, int(payload["threads_per_worker"]))
+        if payload.get("mpi_enabled") is not None:
+            exe_d["mpi_enabled"] = bool(payload["mpi_enabled"])
+        if payload.get("mpi_ranks") not in (None, ""):
+            exe_d["mpi_ranks"] = max(1, int(payload["mpi_ranks"]))
+        if payload.get("mpi_hostfile"):
+            exe_d["mpi_hostfile"] = str(payload["mpi_hostfile"])
+        if payload.get("mpi_oversubscribe") is not None:
+            exe_d["mpi_oversubscribe"] = bool(payload["mpi_oversubscribe"])
         exe_d.setdefault("warm_start", bool(payload.get("warm_start", True)))
         exe_d.setdefault("artifact_policy", str(payload.get("artifact_policy", "minimal")))
         exe_d.setdefault("resume", bool(payload.get("resume", False)))

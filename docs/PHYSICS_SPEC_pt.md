@@ -640,6 +640,27 @@ Operando no Anel 3 estritamente sobre `SimulationInput` e os runners de acoplame
    $$T_{\text{est}} = T_{\text{startup}} + \left\lceil \frac{N_{\text{eval}}}{N_{\text{workers}}} \right\rceil T_{\text{eval}}, \qquad M_{\text{peak}} = N_{\text{workers}}\,M_{\text{eval}}$$
    com estimativa de disco $D_{\text{est}}$ ajustada à política `artifact_policy` (`minimal`, `pareto_only`, `all`).
 
+### 12.12 Processamento Paralelo Local (Memória Compartilhada) e Distribuído com OpenMPI
+
+O PySubchannel implementa um modelo híbrido em dois níveis combinando **threads em memória compartilhada** (Numba `prange`) e **troca de mensagens em memória distribuída** (OpenMPI via `mpi4py` estritamente opcional/*lazy*, extra `pysubchannel[mpi]`), preservando física estrita em SI (`float64`), conservação global ($\varepsilon_m < 10^{-12}$, $\varepsilon_E < 10^{-11}$) e simetria exata ($\max |w'_g| < 10^{-12}$) para qualquer número de ranks e threads.
+
+1. **Paralelismo Local e Guarda contra *Oversubscription*:**
+   - Controle explícito de `threads`, `threading_layer` (`default | workqueue | omp | tbb`), `min_channels_parallel` (padrão $64$) e `min_rods_parallel` (padrão $64$), com paridade `prange` nos kernels 1D (`numba_cpu.py`), 2D deformados (`numba_cpu_deformed.py`) e condução radial de varetas (`core/fuel.py`, bundle e core, permanente e transiente).
+   - Limitação automática de threads BLAS/OpenMP/Numba em execuções híbridas MPI ($R \times T$) e campanhas Dakota.
+
+2. **Decomposição Lateral 2D e PCG 2-Níveis Distribuído:**
+   - O grafo lateral de subcanais $\mathcal{V}$ é particionado em subdomínios disjuntos $\Omega_r$ com fechamento *halo/ghost* de 1 camada $\bar{\Omega}_r = \Omega_r \cup \mathcal{H}_r$ nos gaps de fronteira (particionador determinístico alinhado a `coarse_group`/assemblies ou BFS balanceado, mais suporte opcional a `pymetis`).
+   - O sistema linear SPD $A P' = b$ (permanente e transiente Backward Euler, 1D e 2D deformado, com ou sem pleno inferior uniforme) é resolvido por PCG distribuído *matrix-free* com suavizador axial `Line-TDMA` 100% local em `prange`, produto matriz-vetor com troca *halo* de 1 camada, produtos internos via `Allreduce(SUM)` e operador grosso de Galerkin global exato $A_c = P^T A P = \sum_r A_c^{(r)}$ sem dupla contagem em gaps cortados.
+   - A equação implícita de energia usa Gauss-Seidel multicolorido local intercalado com troca *halo* até convergência global (`Allreduce(MAX)`), e a condução 1D de varetas é distribuída por subconjunto de varetas de cada rank.
+
+3. **I/O Distribuído, Dakota e OpenMC:**
+   - Padrão seguro centralizado no Rank 0 (*gather* do estado global para VTK/checkpoint/CSV/summary/logs idênticos ao serial) + modo opcional `vtk_distributed: true` gerando `.pvtu` + `.vtu` por rank.
+   - Pool distribuído mestre-trabalhador via OpenMPI para otimização Dakota/nativa e lançamento híbrido `mpirun -np R openmc -s T` para OpenMC (Linux nativo, WSL no Windows, Docker e gerador de scripts SLURM/PBS).
+
+4. **Auditoria de Logs e Perfilamento de Desempenho Paralelo:**
+   - O cabeçalho de cada arquivo de log (`RUN_NAME_XXXX.log`) registra a **linha de comando executada** para o caso (incluindo comandos completos `mpirun`/`srun`/`wsl` propagados via `PYSUBCHANNEL_COMMAND_LINE`).
+   - Ao final da execução, o `RunLogger` grava o bloco **Execution Timing & Parallel Performance Summary** contendo o *total wall clock time*, o tempo acumulado da solução iterativa, o tempo de condução em varetas (quando habilitado) e, no caso paralelo, o número de processos/ranks e threads, a tabela com o tempo gasto em cada processo (*min/mean/max* e desbalanceamento de carga) e o tempo gasto nas funções de acoplamento paralelo (detalhado por trocas *halo*, `Allreduce`, `Gather`/`Bcast`, barreiras e comunicação ponto a ponto).
+
 ---
 
 ## 13. Referências Bibliográficas

@@ -353,10 +353,15 @@ class AlgorithmConfig:
 
 @dataclass(frozen=True)
 class ExecutionConfig:
-    """Execution engine, parallel workers, artifact policy, WSL, and resume settings."""
+    """Execution engine, parallel workers, artifact policy, WSL, MPI, and resume settings."""
 
     engine: str = "native"  # "native" | "dakota_external" | "dakota_wsl"
     n_workers: int = 1
+    threads_per_worker: int | None = None
+    mpi_enabled: bool = False
+    mpi_ranks: int = 1
+    mpi_hostfile: str | None = None
+    mpi_oversubscribe: bool = False
     warm_start: bool = True
     artifact_policy: str = "minimal"  # "minimal" | "pareto_only" | "all"
     resume: bool = False
@@ -382,6 +387,10 @@ class ExecutionConfig:
         object.__setattr__(self, "artifact_policy", pol)
         if self.n_workers < 1:
             raise ValueError("ExecutionConfig.n_workers must be >= 1.")
+        if self.threads_per_worker is not None and self.threads_per_worker < 1:
+            raise ValueError("ExecutionConfig.threads_per_worker must be >= 1.")
+        if self.mpi_ranks < 1:
+            raise ValueError("ExecutionConfig.mpi_ranks must be >= 1.")
 
 
 @dataclass(frozen=True)
@@ -562,9 +571,16 @@ def _parse_execution_config(
     resume = d.get("resume", top_level.get("resume", False))
     out_dir = d.get("output_dir", top_level.get("output_dir", None))
     raw_timeout = d.get("timeout_s")
+    raw_tpw = d.get("threads_per_worker")
+    raw_mpi_ranks = d.get("mpi_ranks", 1)
     return ExecutionConfig(
         engine=str(d.get("engine", "native")).strip().lower(),
         n_workers=int(d.get("n_workers", 1)),
+        threads_per_worker=None if raw_tpw in (None, "") else int(raw_tpw),
+        mpi_enabled=bool(d.get("mpi_enabled", False) or int(raw_mpi_ranks or 1) > 1),
+        mpi_ranks=max(1, int(raw_mpi_ranks or 1)),
+        mpi_hostfile=None if d.get("mpi_hostfile") in (None, "") else str(d["mpi_hostfile"]),
+        mpi_oversubscribe=bool(d.get("mpi_oversubscribe", False)),
         warm_start=bool(warm),
         artifact_policy=str(policy).strip().lower(),
         resume=bool(resume),
@@ -753,6 +769,11 @@ def case_spec_to_dict(spec: OptimizationCaseSpec) -> dict[str, Any]:
     out["execution"] = {
         "engine": exe.engine,
         "n_workers": exe.n_workers,
+        "threads_per_worker": exe.threads_per_worker,
+        "mpi_enabled": exe.mpi_enabled,
+        "mpi_ranks": exe.mpi_ranks,
+        "mpi_hostfile": exe.mpi_hostfile,
+        "mpi_oversubscribe": exe.mpi_oversubscribe,
         "warm_start": exe.warm_start,
         "artifact_policy": exe.artifact_policy,
         "resume": exe.resume,

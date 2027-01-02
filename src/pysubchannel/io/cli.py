@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import shlex
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -73,6 +75,7 @@ _SUBCOMMANDS = frozenset(
         "dakota",
         "grid-analyzer",
         "grids",
+        "parallel",
     }
 )
 
@@ -147,6 +150,57 @@ def _build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Emit compact machine-readable JSON output (implies --quiet).",
+    )
+    # Local & OpenMPI parallel overrides
+    p_run.add_argument(
+        "--parallel-mode",
+        choices=["auto", "serial", "local", "mpi", "hybrid"],
+        default=None,
+        help="Override parallel execution mode (local threads, distributed OpenMPI, or hybrid).",
+    )
+    p_run.add_argument(
+        "--threads",
+        type=int,
+        default=None,
+        help="Override local Numba/OpenMP thread count per process/rank.",
+    )
+    p_run.add_argument(
+        "--mpi",
+        action="store_true",
+        help="Enable distributed OpenMPI execution (`mpi4py`).",
+    )
+    p_run.add_argument(
+        "--np",
+        type=int,
+        default=None,
+        help="Number of OpenMPI processes (for `--mpi-launch` or YAML override).",
+    )
+    p_run.add_argument(
+        "--mpi-launch",
+        action="store_true",
+        help="Automatically relaunch this command under OpenMPI (`mpirun` / `srun` / WSL `mpirun`).",
+    )
+    p_run.add_argument(
+        "--partitioner",
+        choices=["auto", "coarse_group", "graph_bfs", "contiguous", "metis"],
+        default=None,
+        help="Lateral subchannel graph partitioning strategy across MPI ranks.",
+    )
+    p_run.add_argument(
+        "--mpi-launcher",
+        choices=["auto", "mpirun", "mpiexec", "srun", "wsl_mpirun"],
+        default=None,
+        help="OpenMPI / HPC launcher backend.",
+    )
+    p_run.add_argument("--hostfile", type=str, default=None, help="OpenMPI `--hostfile` path.")
+    p_run.add_argument("--map-by", type=str, default=None, help="OpenMPI `--map-by` policy (e.g., socket, numa).")
+    p_run.add_argument("--bind-to", type=str, default=None, help="OpenMPI `--bind-to` affinity (e.g., core, socket).")
+    p_run.add_argument("--oversubscribe", action="store_true", help="Pass `--oversubscribe` to OpenMPI.")
+    p_run.add_argument("--wsl-distro", type=str, default=None, help="WSL distro name on Windows for OpenMPI.")
+    p_run.add_argument(
+        "--vtk-distributed",
+        action="store_true",
+        help="Export parallel `.pvtu` + per-rank `.vtu` files in MPI runs instead of Rank-0 gather.",
     )
 
     # 2. validate
@@ -362,6 +416,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_omc.add_argument("--nuclear-data", type=str, default=None)
     p_omc.add_argument("--docker-image", type=str, default=None)
     p_omc.add_argument("--threads", type=int, default=None)
+    p_omc.add_argument("--mpi", action="store_true", help="Run OpenMC transport with OpenMPI (`mpirun`).")
+    p_omc.add_argument("--np", type=int, default=None, help="Number of MPI ranks for OpenMC transport.")
+    p_omc.add_argument("--hostfile", type=str, default=None, help="OpenMPI `--hostfile` for OpenMC.")
+    p_omc.add_argument("--map-by", type=str, default=None, help="OpenMPI `--map-by` for OpenMC.")
+    p_omc.add_argument("--bind-to", type=str, default=None, help="OpenMPI `--bind-to` for OpenMC.")
+    p_omc.add_argument("--oversubscribe", action="store_true", help="Pass `--oversubscribe` to OpenMPI.")
+    p_omc.add_argument("--wsl-distro", type=str, default=None, help="WSL distro for OpenMPI on Windows.")
     p_omc.add_argument("-q", "--quiet", action="store_true")
 
     # 8. dakota (Universal Dakota Optimization Plugin, v0.5.7)
@@ -398,6 +459,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dk_run.add_argument("--out-pareto", type=str, default=None)
     p_dk_run.add_argument("--wsl-distro", type=str, default=None)
     p_dk_run.add_argument("--dakota-exe", type=str, default=None)
+    p_dk_run.add_argument("--mpi", action="store_true", help="Distribute evaluations via OpenMPI (`mpi4py`).")
+    p_dk_run.add_argument("--np", type=int, default=None, help="Number of OpenMPI ranks for distributed study.")
+    p_dk_run.add_argument("--mpi-launch", action="store_true", help="Auto-launch Dakota/native study under OpenMPI.")
+    p_dk_run.add_argument("--threads-per-worker", type=int, default=None, help="Numba threads per evaluation worker/rank.")
+    p_dk_run.add_argument("--hostfile", type=str, default=None, help="OpenMPI `--hostfile` for distributed campaign.")
+    p_dk_run.add_argument("--oversubscribe", action="store_true", help="Pass `--oversubscribe` to OpenMPI.")
 
     p_dk_deck = dak_sub.add_parser("deck", help="Generate a Dakota `.in` input deck.")
     p_dk_deck.add_argument("case", type=str)
@@ -447,6 +514,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ga_exp.add_argument("--strap-height-mm", type=float, default=40.0, help="Strap height [mm].")
     p_ga_exp.add_argument("--loss-model", type=str, default="chun_oh_in")
     p_ga_exp.add_argument("--mixing-model", type=str, default="angle_dependent")
+
+    # 10. parallel (Local & OpenMPI diagnostics + HPC job-script generator)
+    p_par = sub.add_parser(
+        "parallel",
+        help="Inspect local threading / OpenMPI / WSL capabilities and generate HPC job scripts.",
+    )
+    par_sub = p_par.add_subparsers(dest="parallel_action", metavar="ACTION")
+
+    p_par_info = par_sub.add_parser("info", help="Show CPU, Numba, `mpi4py`, `mpirun`/`srun`, and WSL OpenMPI availability.")
+    p_par_info.add_argument("--wsl-distro", type=str, default=None)
+    p_par_info.add_argument("--json", action="store_true", help="Emit machine-readable JSON diagnostics.")
+
+    p_par_job = par_sub.add_parser("job-script", help="Generate a SLURM, PBS, or OpenMPI batch submission script.")
+    p_par_job.add_argument("input_file", type=str, help="YAML case file to execute in the job script.")
+    p_par_job.add_argument("--scheduler", choices=["slurm", "pbs", "openmpi"], default="slurm")
+    p_par_job.add_argument("--nodes", type=int, default=1)
+    p_par_job.add_argument("--ntasks-per-node", type=int, default=4)
+    p_par_job.add_argument("--threads", type=int, default=1, help="OpenMP/Numba threads per MPI rank.")
+    p_par_job.add_argument("--walltime", type=str, default="01:00:00")
+    p_par_job.add_argument("--partition", type=str, default=None, help="Cluster partition/queue name.")
+    p_par_job.add_argument("--job-name", type=str, default=None)
+    p_par_job.add_argument("--hostfile", type=str, default=None)
+    p_par_job.add_argument("--map-by", type=str, default=None)
+    p_par_job.add_argument("--bind-to", type=str, default=None)
+    p_par_job.add_argument("--oversubscribe", action="store_true")
+    p_par_job.add_argument("--vtk-distributed", action="store_true")
+    p_par_job.add_argument("-o", "--output", type=str, default=None, help="Output script path (default: stdout).")
 
     return parser
 
@@ -1136,6 +1230,8 @@ def _build_run_summary_payload(
             "mass_balance_error": float(r.mass_balance_error),
             "energy_balance_error": float(r.energy_balance_error),
         }
+        if result.timing_summary is not None:
+            payload["timing"] = result.timing_summary.to_dict()
         payload["integral_results"] = {
             "delta_p_core_pa": float(r.delta_p_core_pa),
             "delta_p_friction_pa": float(r.delta_p_friction_pa),
@@ -1144,7 +1240,11 @@ def _build_run_summary_payload(
             "max_t_coolant_out_k": float(r.max_t_coolant_out_k),
             "max_t_clad_outer_k": float(r.max_t_clad_outer_k),
             "max_t_fuel_centerline_k": float(r.max_t_fuel_centerline_k),
-            "min_dnbr": float(r.min_dnbr),
+            "min_dnbr": (
+                float(r.min_dnbr)
+                if (math.isfinite(r.min_dnbr) and r.min_dnbr < 1.0e5)
+                else None
+            ),
             "max_void_fraction": float(r.max_void_fraction),
             "max_velocity_m_s": float(r.max_velocity_m_s),
             "total_power_w": float(r.total_power_w),
@@ -1162,8 +1262,121 @@ def _build_run_summary_payload(
     return payload
 
 
+def _apply_cli_parallel_overrides(sim: SimulationInput, args: argparse.Namespace) -> SimulationInput:
+    """Apply CLI `--parallel-mode`, `--threads`, `--mpi`, `--np`, etc. onto `SimulationInput`."""
+    par = sim.parallel
+    mpi = par.mpi
+
+    mode = getattr(args, "parallel_mode", None) or par.mode
+    threads = getattr(args, "threads", None)
+    eff_threads = par.threads if threads is None else max(int(threads), 1)
+    mpi_flag = bool(getattr(args, "mpi", False))
+    np_arg = getattr(args, "np", None)
+    eff_ranks = mpi.ranks if np_arg is None else max(int(np_arg), 1)
+    mpi_enabled = bool(mpi.enabled or mpi_flag or eff_ranks > 1)
+    if mpi_enabled and mode == "auto":
+        mode = "hybrid" if (eff_threads is not None and eff_threads > 1) else "mpi"
+
+    new_mpi = replace(
+        mpi,
+        enabled=mpi_enabled,
+        ranks=eff_ranks,
+        partitioner=getattr(args, "partitioner", None) or mpi.partitioner,
+        launcher=getattr(args, "mpi_launcher", None) or mpi.launcher,
+        hostfile=getattr(args, "hostfile", None) or mpi.hostfile,
+        map_by=getattr(args, "map_by", None) or mpi.map_by,
+        bind_to=getattr(args, "bind_to", None) or mpi.bind_to,
+        oversubscribe=bool(mpi.oversubscribe or getattr(args, "oversubscribe", False)),
+        wsl_distro=getattr(args, "wsl_distro", None) or mpi.wsl_distro,
+        auto_launch=bool(mpi.auto_launch or getattr(args, "mpi_launch", False)),
+        vtk_distributed=bool(mpi.vtk_distributed or getattr(args, "vtk_distributed", False)),
+    )
+    new_par = replace(par, mode=mode, threads=eff_threads, mpi=new_mpi)
+    eff_solver = replace(
+        sim.solver,
+        parallel=bool(sim.solver.parallel and new_par.wants_local_threads) if mode != "hybrid" else new_par.wants_local_threads,
+        num_threads=new_par.threads,
+        threading_layer=new_par.threading_layer,
+        min_channels_parallel=new_par.min_channels_parallel,
+        min_rods_parallel=new_par.min_rods_parallel,
+        guard_blas_threads=new_par.guard_blas_threads,
+        mpi_partitioner=new_mpi.partitioner,
+    )
+    return replace(sim, parallel=new_par, solver=eff_solver)
+
+
+def _handle_parallel_cli(args: argparse.Namespace) -> int:
+    from pysubchannel.backends.parallel import MPIParallelConfig, ParallelConfig
+    from pysubchannel.io.parallel_launcher import (
+        generate_hpc_job_script,
+        get_parallel_environment_report,
+    )
+
+    act = getattr(args, "parallel_action", None)
+    if act == "info" or act is None:
+        rep = get_parallel_environment_report(wsl_distro=getattr(args, "wsl_distro", None))
+        if getattr(args, "json", False):
+            _emit_json({"status": "ok", "pysubchannel_version": __version__, **rep})
+            return 0
+        rt = rep["runtime"]
+        ln = rep["launchers"]
+        print(f"=== Parallel Execution Environment — PySubchannel v{__version__} ===")
+        print(f"  CPU cores             : {rt['cpu_count']}")
+        print(f"  Numba threads         : {rt['numba_threads_current']} / {rt['numba_threads_max']} (layer: {rt['numba_threading_layer']})")
+        print(f"  mpi4py installed      : {'YES' if rt['mpi4py_available'] else 'NO (install: pip install pysubchannel[mpi])'}")
+        print(f"  pymetis installed     : {'YES' if rt['pymetis_available'] else 'NO (native BFS/coarse_group partitioner active)'}")
+        print(f"  Active MPI job env    : {'YES' if rt['in_mpi_environment'] else 'NO'} (vendor={rt['env_mpi_vendor']}, rank={rt['env_mpi_rank']}/{rt['env_mpi_size']})")
+        print(f"  Native mpirun         : {ln['mpirun'] or 'not found'} (flavor: {ln['native_flavor']})")
+        print(f"  Native mpiexec / srun : {ln['mpiexec'] or 'not found'} | {ln['srun'] or 'not found'}")
+        if ln["wsl_available"]:
+            print(f"  Windows WSL OpenMPI   : {'READY' if ln['wsl_openmpi_available'] else 'not found'} ({ln['wsl_mpirun'] or '—'}, flavor: {ln['wsl_flavor']})")
+        print(f"  Recommended launcher  : {ln['recommended_launcher']}")
+        return 0
+
+    if act == "job-script":
+        total_ranks = max(int(args.nodes), 1) * max(int(args.ntasks_per_node), 1)
+        mpi_cfg = MPIParallelConfig(
+            enabled=True,
+            ranks=total_ranks,
+            hostfile=args.hostfile,
+            map_by=args.map_by,
+            bind_to=args.bind_to,
+            oversubscribe=bool(args.oversubscribe),
+            vtk_distributed=bool(args.vtk_distributed),
+        )
+        par_cfg = ParallelConfig(mode="hybrid" if int(args.threads) > 1 else "mpi", threads=int(args.threads), mpi=mpi_cfg)
+        script = generate_hpc_job_script(
+            args.input_file,
+            scheduler=args.scheduler,
+            nodes=int(args.nodes),
+            ntasks_per_node=int(args.ntasks_per_node),
+            threads_per_task=int(args.threads),
+            walltime=str(args.walltime),
+            partition_name=args.partition,
+            job_name=args.job_name,
+            parallel_cfg=par_cfg,
+        )
+        if args.output:
+            dst = Path(args.output)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(script, encoding="utf-8")
+            print(f"HPC job script ({args.scheduler}) saved to: {dst.resolve()}")
+        else:
+            print(script, end="")
+        return 0
+
+    return 2
+
+
 def _handle_run_cli(args: argparse.Namespace) -> int:
+    import os
+
+    from pysubchannel.backends.parallel import (
+        detect_mpi_environment,
+        get_active_communicator,
+    )
     from pysubchannel.config.resolver import compile_resolved_input
+    from pysubchannel.io.parallel_launcher import launch_mpi_subprocess
     from pysubchannel.logging_utils.run_logger import RunLogger
 
     t0 = time.perf_counter()
@@ -1187,6 +1400,74 @@ def _handle_run_cli(args: argparse.Namespace) -> int:
                 print(str(exc), file=sys.stderr)
             return 2
 
+    # Optional OpenMPI auto-launch when requested outside an active MPI job
+    rt_env = detect_mpi_environment()
+    if (
+        not args.dry_run
+        and not rt_env.in_mpi_environment
+        and os.environ.get("PYSUBCHANNEL_MPI_LAUNCHED") != "1"
+    ):
+        want_auto_launch = bool(getattr(args, "mpi_launch", False))
+        pre_sim: SimulationInput | None = None
+        if not want_auto_launch:
+            try:
+                raw_doc = yaml.safe_load(src_file.read_text(encoding="utf-8"))
+                if isinstance(raw_doc, Mapping):
+                    p_sec = raw_doc.get("parallel")
+                    if isinstance(p_sec, Mapping):
+                        m_sec = p_sec.get("mpi")
+                        if isinstance(m_sec, Mapping) and bool(m_sec.get("auto_launch", False)):
+                            want_auto_launch = True
+            except Exception:
+                pass
+        if want_auto_launch:
+            pre_sim = _apply_cli_parallel_overrides(SimulationInput.from_file(src_file), args)
+            n_ranks = max(int(pre_sim.parallel.mpi.ranks), 1)
+            if n_ranks > 1 or getattr(args, "mpi_launch", False):
+                relaunch_cmd: list[str] = [
+                    "python3" if pre_sim.parallel.mpi.launcher == "wsl_mpirun" else sys.executable,
+                    "-m",
+                    "pysubchannel.io.cli",
+                    "run",
+                    str(src_file),
+                    "--mpi",
+                ]
+                if args.workdir:
+                    relaunch_cmd.extend(["--workdir", str(Path(args.workdir).resolve())])
+                if args.output_dir:
+                    relaunch_cmd.extend(["-o", str(Path(args.output_dir).resolve())])
+                if args.vtk:
+                    relaunch_cmd.append("--vtk")
+                if args.no_vtk:
+                    relaunch_cmd.append("--no-vtk")
+                if args.quiet:
+                    relaunch_cmd.append("--quiet")
+                if args.json:
+                    relaunch_cmd.append("--json")
+                if args.parallel_mode:
+                    relaunch_cmd.extend(["--parallel-mode", str(args.parallel_mode)])
+                if args.threads is not None:
+                    relaunch_cmd.extend(["--threads", str(args.threads)])
+                if args.partitioner:
+                    relaunch_cmd.extend(["--partitioner", str(args.partitioner)])
+                if args.vtk_distributed:
+                    relaunch_cmd.append("--vtk-distributed")
+                t_per_rank = pre_sim.parallel.effective_num_threads(active_mpi_ranks=n_ranks)
+                proc = launch_mpi_subprocess(
+                    relaunch_cmd,
+                    pre_sim.parallel.mpi,
+                    ranks=n_ranks,
+                    threads_per_rank=t_per_rank,
+                    env_overrides={"PYSUBCHANNEL_MPI_LAUNCHED": "1"},
+                )
+                return int(proc.returncode)
+
+    comm = get_active_communicator(require_mpi=bool(getattr(args, "mpi", False) and rt_env.in_mpi_environment))
+    is_root = comm.is_root
+    if not is_root:
+        quiet = True
+        as_json = False
+
     eff_workdir = Path(args.workdir or Path.cwd()).resolve()
     run_dir = (
         Path(args.output_dir).resolve()
@@ -1199,111 +1480,150 @@ def _handle_run_cli(args: argparse.Namespace) -> int:
         else resolve_result_dir(src_file, eff_workdir)
     )
 
-    try:
-        compiled = compile_resolved_input(
-            src_file,
-            output_dir=run_dir,
-            workdir=eff_workdir,
-            run_name=src_file.stem,
-            base_dir=src_file.parent,
-        )
-    except Exception as exc:  # noqa: BLE001
-        if as_json:
-            _emit_json(
-                {
-                    "status": "error",
-                    "input_file": str(src_file),
-                    "error": str(exc),
-                    "errors": _format_structured_errors(exc),
-                }
+    compiled: Any = None
+    compile_err: Exception | None = None
+    if is_root:
+        try:
+            compiled = compile_resolved_input(
+                src_file,
+                output_dir=run_dir,
+                workdir=eff_workdir,
+                run_name=src_file.stem,
+                base_dir=src_file.parent,
             )
-        else:
-            print(str(exc), file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001
+            compile_err = exc
+
+    ok_compile = comm.bcast(compile_err is None, root=0)
+    if not ok_compile:
+        if is_root and compile_err is not None:
+            if as_json:
+                _emit_json(
+                    {
+                        "status": "error",
+                        "input_file": str(src_file),
+                        "error": str(compile_err),
+                        "errors": _format_structured_errors(compile_err),
+                    }
+                )
+            else:
+                print(str(compile_err), file=sys.stderr)
         return 2
+
+    resolved_input_path = Path(
+        comm.bcast(str(compiled.resolved_input_path) if is_root else "", root=0)
+    )
 
     if args.dry_run:
         try:
-            sim = SimulationInput.from_file(compiled.resolved_input_path)
-            built = build_simulation(sim)
+            sim = _apply_cli_parallel_overrides(SimulationInput.from_file(resolved_input_path), args)
+            built = build_simulation(sim, comm=comm)
             geom = built.session.geom
-            dry_payload: dict[str, Any] = {
-                "status": "dry_run_ok",
-                "pysubchannel_version": __version__,
-                "run_name": compiled.paths.run_name,
-                "run_number": compiled.paths.run_number_str,
-                "case_name": sim.case.name,
-                "mode": sim.mode,
-                "is_transient": bool(sim.transient is not None and sim.transient.enabled),
-                "wall_time_s": round(time.perf_counter() - t0, 6),
-                "presets_merged": list(compiled.presets_merged),
-                "warnings": list(compiled.warnings),
-                "paths": {
-                    "source_input": str(src_file),
-                    "resolved_input": str(compiled.resolved_input_path),
-                    "output_dir": str(eff_out_dir),
-                },
-                "mesh": {
-                    "n_z": geom.n_z,
-                    "n_ch": geom.n_ch,
-                    "n_gap": geom.n_gap,
-                    "height_m": float(geom.z_nodes[-1] - geom.z_nodes[0]),
-                    "fluid_source": built.actual_fluid_source,
-                },
-            }
-            if as_json:
-                _emit_json(dry_payload)
-            elif not quiet:
-                print(
-                    f"[DRY-RUN OK] Compiled '{compiled.resolved_input_path}' "
-                    f"(mode={sim.mode}, channels={geom.n_ch}, gaps={geom.n_gap}, "
-                    f"planes={geom.n_z}, fluid={built.actual_fluid_source.upper()})."
-                )
+            if is_root:
+                dry_payload: dict[str, Any] = {
+                    "status": "dry_run_ok",
+                    "pysubchannel_version": __version__,
+                    "run_name": compiled.paths.run_name,
+                    "run_number": compiled.paths.run_number_str,
+                    "case_name": sim.case.name,
+                    "mode": sim.mode,
+                    "is_transient": bool(sim.transient is not None and sim.transient.enabled),
+                    "wall_time_s": round(time.perf_counter() - t0, 6),
+                    "presets_merged": list(compiled.presets_merged),
+                    "warnings": list(compiled.warnings),
+                    "paths": {
+                        "source_input": str(src_file),
+                        "resolved_input": str(compiled.resolved_input_path),
+                        "output_dir": str(eff_out_dir),
+                    },
+                    "mesh": {
+                        "n_z": geom.n_z,
+                        "n_ch": geom.n_ch,
+                        "n_gap": geom.n_gap,
+                        "height_m": float(geom.z_nodes[-1] - geom.z_nodes[0]),
+                        "fluid_source": built.actual_fluid_source,
+                    },
+                    "parallel": {
+                        "mode": sim.parallel.mode,
+                        "threads": sim.parallel.effective_num_threads(active_mpi_ranks=comm.size),
+                        "mpi_ranks": comm.size,
+                        "mpi_backend": comm.backend_name,
+                        "partitioner": sim.parallel.mpi.partitioner,
+                    },
+                }
+                if as_json:
+                    _emit_json(dry_payload)
+                elif not quiet:
+                    print(
+                        f"[DRY-RUN OK] Compiled '{compiled.resolved_input_path}' "
+                        f"(mode={sim.mode}, channels={geom.n_ch}, gaps={geom.n_gap}, "
+                        f"planes={geom.n_z}, fluid={built.actual_fluid_source.upper()}, "
+                        f"mpi_ranks={comm.size})."
+                    )
+            comm.barrier()
             return 0
         except Exception as exc:  # noqa: BLE001
-            fail_payload = _build_run_summary_payload(
-                status="error",
-                run_name=compiled.paths.run_name,
-                run_number=compiled.paths.run_number_str,
-                case_name=str((compiled.resolved_dict.get("case") or {}).get("name") or compiled.paths.run_name),
-                mode=str((compiled.resolved_dict.get("geometry") or {}).get("type") or "unknown"),
-                is_transient=bool((compiled.resolved_dict.get("transient") or {}).get("enabled", False)),
-                wall_time_s=time.perf_counter() - t0,
-                source_input=src_file,
-                resolved_input=compiled.resolved_input_path,
-                log_file=None,
-                summary_json=compiled.summary_path,
-                output_dir=eff_out_dir,
-                presets_merged=compiled.presets_merged,
-                warnings=compiled.warnings,
-                error=str(exc),
-                errors=_format_structured_errors(exc),
-            )
-            _atomic_write_json(compiled.summary_path, fail_payload, indent=2)
-            if as_json:
-                _emit_json(fail_payload)
-            else:
-                print(str(exc), file=sys.stderr)
+            if is_root:
+                fail_payload = _build_run_summary_payload(
+                    status="error",
+                    run_name=compiled.paths.run_name,
+                    run_number=compiled.paths.run_number_str,
+                    case_name=str((compiled.resolved_dict.get("case") or {}).get("name") or compiled.paths.run_name),
+                    mode=str((compiled.resolved_dict.get("geometry") or {}).get("type") or "unknown"),
+                    is_transient=bool((compiled.resolved_dict.get("transient") or {}).get("enabled", False)),
+                    wall_time_s=time.perf_counter() - t0,
+                    source_input=src_file,
+                    resolved_input=compiled.resolved_input_path,
+                    log_file=None,
+                    summary_json=compiled.summary_path,
+                    output_dir=eff_out_dir,
+                    presets_merged=compiled.presets_merged,
+                    warnings=compiled.warnings,
+                    error=str(exc),
+                    errors=_format_structured_errors(exc),
+                )
+                _atomic_write_json(compiled.summary_path, fail_payload, indent=2)
+                if as_json:
+                    _emit_json(fail_payload)
+                else:
+                    print(str(exc), file=sys.stderr)
             return 2
 
     try:
-        with RunLogger(
-            compiled.log_path,
-            run_name=compiled.paths.run_name,
-            run_number=compiled.paths.run_number_str,
-            mode=str(compiled.resolved_dict.get("geometry", {}).get("type", "unknown")),
-            input_path=src_file,
-            resolved_input_path=compiled.resolved_input_path,
-            output_path=eff_out_dir,
-            working_directory=eff_workdir,
-            presets_used=compiled.presets_merged,
-            echo_to_console=not quiet,
-            echo_header=not quiet,
-        ) as run_logger:
-            for w_msg in compiled.warnings:
-                run_logger.log_message("warn", w_msg)
+        from contextlib import nullcontext
+
+        invoked_cmd = (
+            os.environ.get("PYSUBCHANNEL_COMMAND_LINE", "").strip()
+            or str(getattr(args, "_invoked_command_line", "") or "").strip()
+            or None
+        )
+        logger_cm = (
+            RunLogger(
+                compiled.log_path,
+                command_line=invoked_cmd,
+                run_name=compiled.paths.run_name,
+                run_number=compiled.paths.run_number_str,
+                mode=str(compiled.resolved_dict.get("geometry", {}).get("type", "unknown")),
+                input_path=src_file,
+                resolved_input_path=compiled.resolved_input_path,
+                output_path=eff_out_dir,
+                working_directory=eff_workdir,
+                presets_used=compiled.presets_merged,
+                echo_to_console=not quiet,
+                echo_header=not quiet,
+                echo_footer=not quiet,
+                start_time=t0,
+            )
+            if is_root
+            else nullcontext(None)
+        )
+        with logger_cm as run_logger:
+            if is_root and run_logger is not None:
+                for w_msg in compiled.warnings:
+                    run_logger.log_message("warn", w_msg)
 
             # STRICT EXECUTION CONTRACT: execute exclusively from RUN_NAME_full_input_XXXX.yaml
-            sim = SimulationInput.from_file(compiled.resolved_input_path)
+            sim = _apply_cli_parallel_overrides(SimulationInput.from_file(resolved_input_path), args)
             if args.vtk and not args.no_vtk:
                 sim = replace(sim, outputs=replace(sim.outputs, vtk=True))
             elif args.no_vtk:
@@ -1311,7 +1631,7 @@ def _handle_run_cli(args: argparse.Namespace) -> int:
 
             is_trans = bool(sim.transient is not None and sim.transient.enabled)
             progress_cb = None
-            if not quiet:
+            if is_root and not quiet:
                 print(
                     format_openmc_style_banner(
                         mode=sim.mode,
@@ -1336,59 +1656,65 @@ def _handle_run_cli(args: argparse.Namespace) -> int:
                 workdir=None,
                 save_bundle=True,
                 progress_callback=progress_cb,
+                comm=comm,
             )
-            if not quiet and sim.outputs.print_summary:
+            if is_root and run_logger is not None and result.timing_summary is not None:
+                run_logger.set_execution_summary(result.timing_summary)
+            if is_root and not quiet and sim.outputs.print_summary:
                 print(result.format_report(), flush=True)
 
-        summary_payload = _build_run_summary_payload(
-            status="ok",
-            run_name=compiled.paths.run_name,
-            run_number=compiled.paths.run_number_str,
-            case_name=sim.case.name,
-            mode=sim.mode,
-            is_transient=is_trans,
-            wall_time_s=time.perf_counter() - t0,
-            source_input=src_file,
-            resolved_input=compiled.resolved_input_path,
-            log_file=compiled.log_path,
-            summary_json=compiled.summary_path,
-            output_dir=eff_out_dir,
-            presets_merged=compiled.presets_merged,
-            warnings=compiled.warnings,
-            result=result,
-        )
-        _atomic_write_json(compiled.summary_path, summary_payload, indent=2)
-        if as_json:
-            _emit_json(summary_payload)
+        if is_root:
+            summary_payload = _build_run_summary_payload(
+                status="ok",
+                run_name=compiled.paths.run_name,
+                run_number=compiled.paths.run_number_str,
+                case_name=sim.case.name,
+                mode=sim.mode,
+                is_transient=is_trans,
+                wall_time_s=time.perf_counter() - t0,
+                source_input=src_file,
+                resolved_input=compiled.resolved_input_path,
+                log_file=compiled.log_path,
+                summary_json=compiled.summary_path,
+                output_dir=eff_out_dir,
+                presets_merged=compiled.presets_merged,
+                warnings=compiled.warnings,
+                result=result,
+            )
+            _atomic_write_json(compiled.summary_path, summary_payload, indent=2)
+            if as_json:
+                _emit_json(summary_payload)
+        comm.barrier()
         return 0
     except KeyboardInterrupt:
         raise
     except Exception as exc:  # noqa: BLE001
-        fail_payload = _build_run_summary_payload(
-            status="error",
-            run_name=compiled.paths.run_name,
-            run_number=compiled.paths.run_number_str,
-            case_name=str((compiled.resolved_dict.get("case") or {}).get("name") or compiled.paths.run_name),
-            mode=str((compiled.resolved_dict.get("geometry") or {}).get("type") or "unknown"),
-            is_transient=bool((compiled.resolved_dict.get("transient") or {}).get("enabled", False)),
-            wall_time_s=time.perf_counter() - t0,
-            source_input=src_file,
-            resolved_input=compiled.resolved_input_path,
-            log_file=compiled.log_path,
-            summary_json=compiled.summary_path,
-            output_dir=eff_out_dir,
-            presets_merged=compiled.presets_merged,
-            warnings=compiled.warnings,
-            error=str(exc),
-            errors=_format_structured_errors(exc),
-        )
-        _atomic_write_json(compiled.summary_path, fail_payload, indent=2)
-        if as_json:
-            _emit_json(fail_payload)
-        elif isinstance(exc, InputValidationError):
-            print(str(exc), file=sys.stderr)
-        else:
-            print(f"Error during execution: {exc}", file=sys.stderr)
+        if is_root and compiled is not None:
+            fail_payload = _build_run_summary_payload(
+                status="error",
+                run_name=compiled.paths.run_name,
+                run_number=compiled.paths.run_number_str,
+                case_name=str((compiled.resolved_dict.get("case") or {}).get("name") or compiled.paths.run_name),
+                mode=str((compiled.resolved_dict.get("geometry") or {}).get("type") or "unknown"),
+                is_transient=bool((compiled.resolved_dict.get("transient") or {}).get("enabled", False)),
+                wall_time_s=time.perf_counter() - t0,
+                source_input=src_file,
+                resolved_input=compiled.resolved_input_path,
+                log_file=compiled.log_path,
+                summary_json=compiled.summary_path,
+                output_dir=eff_out_dir,
+                presets_merged=compiled.presets_merged,
+                warnings=compiled.warnings,
+                error=str(exc),
+                errors=_format_structured_errors(exc),
+            )
+            _atomic_write_json(compiled.summary_path, fail_payload, indent=2)
+            if as_json:
+                _emit_json(fail_payload)
+            elif isinstance(exc, InputValidationError):
+                print(str(exc), file=sys.stderr)
+            else:
+                print(f"Error during execution: {exc}", file=sys.stderr)
         return 2 if isinstance(exc, (InputValidationError, ValueError, FileNotFoundError)) else 1
 
 
@@ -1408,6 +1734,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     args = parser.parse_args(_normalize_argv(raw_argv))
+    try:
+        args._invoked_command_line = shlex.join(["pysubchannel", *raw_argv])
+    except Exception:  # noqa: BLE001
+        args._invoked_command_line = "pysubchannel " + " ".join(raw_argv)
 
     try:
         if args.command in ("examples", "example"):
@@ -1460,6 +1790,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             from pysubchannel.optimization.cli import run_dakota_subcommand
 
             return run_dakota_subcommand(args)
+
+        if args.command == "parallel":
+            return _handle_parallel_cli(args)
 
         if args.command in ("grid-analyzer", "grids"):
             import yaml as _yaml

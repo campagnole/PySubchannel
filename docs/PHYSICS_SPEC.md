@@ -814,6 +814,44 @@ All selectable physical closure correlations live in **Ring 0B** (`src/pysubchan
 
 At solver initialization (outside iteration loops), `backends/` resolves each selected `@njit(cache=True)` callable once from `ModelRegistry` and passes it directly as a first-class Numba callable into compiled serial and `parallel=True` kernels, ensuring zero string/branch dispatch overhead and exact numerical equivalence with all prior validation baselines.
 
+### 12.15 Local Shared-Memory & Distributed OpenMPI Parallelism
+
+PySubchannel implements a two-level hybrid parallel execution model combining intra-node **shared-memory threading** (Numba `prange`) and inter-node **distributed-memory message passing** (OpenMPI via strictly lazy optional `mpi4py`, extra `pysubchannel[mpi]`), preserving strict SI (`float64`) physics, exact global conservation ($\varepsilon_m < 10^{-12}$, $\varepsilon_E < 10^{-11}$), and exact symmetry ($\max |w'_g| < 10^{-12}$) across arbitrary rank and thread counts.
+
+1. **Local Shared-Memory Execution & Oversubscription Guard:**
+   - Configurable local thread pool `threads` ($T \ge 1$, or automatic CPU count), Numba threading backend (`threading_layer`: `default | workqueue | omp | tbb`), and explicit activation thresholds `min_channels_parallel` (default $64$) and `min_rods_parallel` (default $64$).
+   - All 1D (`numba_cpu.py`), 2D axially deformed (`numba_cpu_deformed.py`), and 1D radial fuel-rod (`core/fuel.py` bundle and CSR core, steady-state and transient) hot loops expose matching `@njit(cache=True, parallel=True)` kernels over independent subchannels/rods (or race-free greedy graph-colored sets for implicit energy).
+   - When executing hybrid MPI ($R$ ranks $\times$ $T$ threads) or multi-worker Dakota studies ($W$ workers), BLAS/OpenMP/Numba thread counts are bounded per process so $R \cdot T \le N_{\text{cores}}$ (unless `--oversubscribe` is requested).
+
+2. **2D Lateral Domain Decomposition of the Subchannel Graph:**
+   Because axial hydraulic/thermal coupling is strong and sequential (axial Line-TDMA and upwind enthalpy transport) whereas lateral coupling across subchannel gaps is sparse and local, the lateral subchannel set $\mathcal{V} = \{0, \dots, N_{\text{ch}}-1\}$ is partitioned into $P$ disjoint owned subdomains:
+   $$\mathcal{V} = \bigsqcup_{r=0}^{P-1} \Omega_r, \qquad \Omega_r \cap \Omega_q = \emptyset \quad (r \ne q)$$
+   - **Deterministic Partitioning (`partitioner`):**
+     - `coarse_group` (default for full-core models where `geom.coarse_group` encodes assemblies): assigns complete coarse groups via greedy load-balancing by subchannel count, keeping intra-assembly gaps completely rank-local and aligning the coarse space with ranks.
+     - `graph_bfs` (default fallback for bundles without `coarse_group`): balanced BFS region growing over the CSR gap graph minimizing inter-rank edge cut.
+     - `contiguous`: equal contiguous index blocks; `metis`: optional lazy `pymetis` multilevel graph partitioning with deterministic fallback.
+   - **1-Ring Halo Closure:** Each rank $r$ constructs its local active subchannel set $\bar{\Omega}_r = \Omega_r \cup \mathcal{H}_r$, where the 1-ring ghost set $\mathcal{H}_r = \{j \notin \Omega_r \mid \exists (i,j) \in \mathcal{G},\, i \in \Omega_r\}$ contains all lateral neighbors incident to cut gaps $\mathcal{G}_{\text{bnd},r}$. Non-blocking point-to-point halo exchanges (`Isend`/`Irecv` + `Waitall`) synchronize nodal/cell fields across $\mathcal{H}_r$ at zero axial communication cost.
+
+3. **Distributed Matrix-Free 2-Level PCG for Pressure Correction ($A P' = b$):**
+   For steady-state and Backward Euler transient systems (both 1D and 2D axially deformed geometries, with or without uniform lower-plenum coupling $P'_{\text{plenum}}$):
+   - **Local Exact Axial Line-TDMA Smoother:** Since all $N_z$ axial cells of each owned subchannel $i \in \Omega_r$ reside on rank $r$, the tridiagonal Thomas factorization and forward/backward sweeps execute 100% locally in parallel via `prange` with zero MPI communication.
+   - **Exact Distributed Matrix-Free Matvec:** Before evaluating $(A p)_{n,i}$ on $i \in \Omega_r$, ranks perform a 1-ring halo exchange of $p$ on $\mathcal{H}_r$. The resulting local matvec entries on $\Omega_r$ match the global operator $A p$ to floating-point roundoff.
+   - **Global Inner Products & Plenum Reduction:** All PCG scalars ($\|b\|_2^2$, $r^T z$, $p^T A p$, $\|r\|_2^2$, and plenum terms $\sum_i d_{\text{in},i}$, $\sum_i \dot{m}_{0,i}$, $\sum_i d_{\text{in},i}(p_{\text{pl}} - p_{0,i})$) are accumulated locally over $\Omega_r$ and reduced globally via `Allreduce(SUM)`.
+   - **Exact Global Galerkin Coarse Operator ($A_c = P^T A P$):** Given global coarse-group mapping $g(i) \in \{0, \dots, N_{\text{grp}}-1\}$, each rank $r$ accumulates local axial/compressibility/inlet contributions over $i \in \Omega_r$ and inter-group gap conductances $d_{\text{lat},n,e}$ over uniquely owned edges (owned by $\min(\text{rank}(i), \text{rank}(j))$ to prevent double counting across cut gaps). A single `Allreduce(SUM)` yields the exact global coarse operator $A_c$ (dimension $N_z N_{\text{grp}} + \mathbb{1}_{\text{plenum}}$), factored via `splu`, preserving unconditional SPD symmetry and algebraic equivalence with serial 2-level PCG.
+
+4. **Distributed SIMPLE Loop, Fuel Rods, and Parallel I/O:**
+   - **Momentum & Energy:** Halo exchanges synchronize $(P, \rho, h, \mu, \alpha, x, \dot{m}, \phi^2)$ before the momentum predictor and $P'$ / $w'_g$ corrections. The implicit enthalpy equation runs local multicolored Gauss-Seidel sweeps over $\Omega_r$ interleaved with halo exchanges of $h$ on $\mathcal{H}_r$ until global `Allreduce(MAX)` residual convergence, guaranteeing $\varepsilon_E < 10^{-11}$.
+   - **Distributed 1D Fuel Rods:** Fuel rods are partitioned across ranks; each rank solves its owned rods via local `prange` kernels and exchanges surface heat flux / cladding temperatures via collective gather/allgather so transient Picard coupling remains exact.
+   - **I/O Policy:** By default (`vtk_distributed=False`), Rank 0 gathers the converged global `SubchannelState` / `FuelRodState` to emit standard `.vtu`/`.vtm`, `checkpoint.npz`, CSV, `summary.json`, and log files identical to serial execution. When `vtk_distributed=True`, each rank writes its local subdomain piece (`<stem>_rank<r>.vtu`) and Rank 0 writes the ParaView master `<stem>.pvtu` descriptor.
+
+5. **Distributed Campaign & Multiphysics Parallelism (Ring 3):**
+   - **Dakota / Native Optimization:** In OpenMPI SPMD mode, Rank 0 coordinates the optimization/sampling state, `eval_history.jsonl` checkpoint/resume, and Pareto analysis while dynamically dispatching evaluations to worker ranks $1 \dots P-1$ (each running with bounded local threads).
+   - **OpenMC Neutronics Coupling:** Supports launching OpenMC via `mpirun`/`mpiexec` (native Linux, WSL on Windows, or Docker MPI) in hybrid mode ($R$ MPI ranks $\times$ $T$ OpenMP threads via `-s T` and `OMP_NUM_THREADS=T`).
+
+6. **Execution Log Auditing & Parallel Performance Profiling:**
+   - Every per-run log (`RUN_NAME_XXXX.log`) records the exact executed **Command Line** in the diagnostic header (including `mpirun`/`srun`/`wsl` invocations forwarded via `PYSUBCHANNEL_COMMAND_LINE`).
+   - Upon completion (or failure), `RunLogger` appends a standardized **Execution Timing & Parallel Performance Summary** reporting total wall-clock time, cumulative iterative solver time, optional 1D fuel conduction time, active process/rank and thread counts, per-process wall/solver/coupling timings (gathered across MPI ranks with min/mean/max and load imbalance), and total time spent in parallel coupling routines (broken down into halo exchanges, `Allreduce`, `Gather`/`Bcast`, barriers, and point-to-point operations).
+
 ---
 
 ## 13. References

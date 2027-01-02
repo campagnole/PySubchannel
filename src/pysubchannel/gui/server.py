@@ -332,6 +332,16 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 )
             return
 
+        if path == "/api/parallel/info":
+            try:
+                self._send_json(HTTPStatus.OK, self.server.service.get_parallel_info())
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Failed to detect parallel environment: {exc}"},
+                )
+            return
+
         if path.startswith("/api/transient/frame/"):
             raw_idx = unquote(path.removeprefix("/api/transient/frame/")).strip()
             try:
@@ -915,6 +925,18 @@ class _PySubchannelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, svc.log_client_event(evt_type, msg, extra))
             except Exception as exc:  # noqa: BLE001
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/parallel/job-script":
+            try:
+                self._send_json(HTTPStatus.OK, svc.generate_parallel_job_script(body_dict))
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Failed to generate HPC job script: {exc}"},
+                )
             return
 
         if path == "/api/app/shutdown":

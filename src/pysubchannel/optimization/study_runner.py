@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,10 @@ from typing import Any
 import numpy as np
 from scipy.optimize import minimize
 
+from pysubchannel.backends.parallel import (
+    ParallelCommunicator,
+    local_thread_context,
+)
 from pysubchannel.core.state import FluidTable2D
 from pysubchannel.io.result_store import resolve_result_dir, sanitize_case_stem
 from pysubchannel.optimization.algorithms import (
@@ -33,6 +38,12 @@ from pysubchannel.optimization.case_spec import (
 )
 from pysubchannel.optimization.dakota_io import generate_dakota_deck
 from pysubchannel.optimization.evaluator import DakotaEvaluator, EvaluationRecord
+from pysubchannel.optimization.mpi_pool import (
+    evaluate_batch_mpi_master,
+    init_mpi_workers,
+    run_mpi_worker_loop,
+    stop_mpi_workers,
+)
 from pysubchannel.optimization.pareto import (
     ParetoAnalysis,
     compute_pareto_analysis,
@@ -206,13 +217,15 @@ def _worker_evaluate_single(
     variables: dict[str, Any],
     eval_id: str,
     eval_dir_str: str | None = None,
+    threads_per_worker: int | None = None,
 ) -> EvaluationRecord:
     """Top-level picklable function for parallel execution with `ProcessPoolExecutor`."""
     spec = case_spec_from_dict(spec_dict)
     spec_worker = replace(spec, log_csv=None, log_jsonl=None, warm_start=False)
-    evaluator = DakotaEvaluator(spec_worker)
     ed = Path(eval_dir_str) if eval_dir_str else None
-    return evaluator.evaluate(variables, eval_id=eval_id, eval_dir=ed)
+    with local_thread_context(threads_per_worker, guard_blas=True):
+        evaluator = DakotaEvaluator(spec_worker)
+        return evaluator.evaluate(variables, eval_id=eval_id, eval_dir=ed)
 
 
 def _generate_lhs_unit(n_samples: int, n_vars: int, rng: np.random.Generator) -> np.ndarray:
@@ -514,6 +527,7 @@ class StudyRunner:
         engine: str | None = None,
         resume: bool | None = None,
         persist_bundle: bool = False,
+        comm: ParallelCommunicator | None = None,
     ) -> StudyResult:
         t0 = time.perf_counter()
         eff_engine = (engine or spec.execution.engine or "native").strip().lower()
@@ -524,6 +538,34 @@ class StudyRunner:
         eff_selection = (pareto_selection or spec.pareto_selection or "utopia").strip().lower()
         eff_resume = bool(spec.execution.resume if resume is None else resume)
         eff_dak_exe = dakota_executable or spec.execution.dakota_executable
+        use_mpi_pool = bool(comm is not None and comm.size > 1 and eff_engine == "native")
+        n_cpu = max(int(os.cpu_count() or 1), 1)
+        eff_tpw = (
+            spec.execution.threads_per_worker
+            if spec.execution.threads_per_worker is not None
+            else (
+                max(1, n_cpu // max(comm.size, 1))
+                if use_mpi_pool and comm is not None
+                else (max(1, n_cpu // max(eff_workers, 1)) if eff_workers > 1 else None)
+            )
+        )
+
+        # Non-root OpenMPI ranks act as persistent evaluation workers until Rank 0 finishes
+        if use_mpi_pool and comm is not None and not comm.is_root:
+            run_mpi_worker_loop(comm, threads_per_worker=eff_tpw)
+            empty_pareto = compute_pareto_analysis(spec, [], selection_method=eff_selection)
+            return StudyResult(
+                method=eff_method,
+                case_name=spec.name,
+                records=[],
+                best_record=None,
+                pareto=empty_pareto,
+                n_total=0,
+                n_ok=0,
+                n_fail=0,
+                n_feasible=0,
+                elapsed_s=time.perf_counter() - t0,
+            )
         eff_dak_method = normalize_method_name(
             dakota_method
             if dakota_method
@@ -620,109 +662,149 @@ class StudyRunner:
             prior_records, resume_cache = _load_resume_records(Path(eff_spec.log_jsonl))
 
         evaluator = DakotaEvaluator(eff_spec, fluid=self._fluid)
+        if use_mpi_pool and comm is not None:
+            init_mpi_workers(comm, case_spec_to_dict(eff_spec))
 
-        if eff_method == "nsga2":
-            res = self._run_nsga2(
-                eff_spec,
-                evaluator=evaluator,
-                max_evals=max(eff_samples, 6),
-                n_workers=eff_workers,
-                seed=eff_seed,
-                on_progress=on_progress,
-                cancel_event=cancel_event,
-                pareto_selection=eff_selection,
-                resume_cache=resume_cache,
-                prior_records=prior_records,
-                out_dir=out_dir_path,
-                t0=t0,
-            )
-        elif eff_method == "scipy_opt":
-            res = self._run_scipy_opt(
-                eff_spec,
-                evaluator=evaluator,
-                max_evals=max(eff_samples, 8),
-                on_progress=on_progress,
-                cancel_event=cancel_event,
-                pareto_selection=eff_selection,
-                resume_cache=resume_cache,
-                out_dir=out_dir_path,
-                t0=t0,
-            )
-        else:
-            if eff_method in ("sweep_1d", "grid_2d"):
-                points = _generate_sweep_points(eff_spec, eff_method, eff_samples)
-            elif eff_method == "full_factorial":
-                points = enumerate_cartesian_points(eff_spec, partitions=eff_spec.algorithm.partitions)
-            elif eff_method == "list_study":
-                points = eff_spec.explicit_points_list() or enumerate_cartesian_points(
-                    eff_spec, partitions=eff_spec.algorithm.partitions
+        try:
+            if eff_method == "nsga2":
+                res = self._run_nsga2(
+                    eff_spec,
+                    evaluator=evaluator,
+                    max_evals=max(eff_samples, 6),
+                    n_workers=eff_workers,
+                    seed=eff_seed,
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
+                    pareto_selection=eff_selection,
+                    resume_cache=resume_cache,
+                    prior_records=prior_records,
+                    out_dir=out_dir_path,
+                    t0=t0,
+                    threads_per_worker=eff_tpw,
+                    comm=comm if use_mpi_pool else None,
                 )
-            elif eff_method == "lhs":
-                points = _generate_lhs_samples(eff_spec, max(eff_samples, 2), seed=eff_seed)
+            elif eff_method == "scipy_opt":
+                res = self._run_scipy_opt(
+                    eff_spec,
+                    evaluator=evaluator,
+                    max_evals=max(eff_samples, 8),
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
+                    pareto_selection=eff_selection,
+                    resume_cache=resume_cache,
+                    out_dir=out_dir_path,
+                    t0=t0,
+                )
             else:
-                raise ValueError(
-                    f"Unknown study method: '{eff_method}'. "
-                    "Use 'sweep_1d', 'grid_2d', 'full_factorial', 'list_study', 'lhs', 'nsga2', 'scipy_opt', or 'dakota_external'."
-                )
-
-            records: list[EvaluationRecord] = []
-            cancelled = False
-            total = len(points)
-
-            def _emit(rec: EvaluationRecord) -> None:
-                if on_progress is None:
-                    return
-                on_progress(_make_progress_payload(eff_spec, records, rec, total, eff_selection))
-
-            # Separate cached resume points vs. pending evaluations
-            pending: list[tuple[int, dict[str, Any]]] = []
-            for i, pt in enumerate(points):
-                fp = _vars_fingerprint(pt)
-                if fp in resume_cache:
-                    cached_rec = resume_cache[fp]
-                    records.append(cached_rec)
-                    _emit(cached_rec)
+                if eff_method in ("sweep_1d", "grid_2d"):
+                    points = _generate_sweep_points(eff_spec, eff_method, eff_samples)
+                elif eff_method == "full_factorial":
+                    points = enumerate_cartesian_points(eff_spec, partitions=eff_spec.algorithm.partitions)
+                elif eff_method == "list_study":
+                    points = eff_spec.explicit_points_list() or enumerate_cartesian_points(
+                        eff_spec, partitions=eff_spec.algorithm.partitions
+                    )
+                elif eff_method == "lhs":
+                    points = _generate_lhs_samples(eff_spec, max(eff_samples, 2), seed=eff_seed)
                 else:
-                    pending.append((i + 1, pt))
+                    raise ValueError(
+                        f"Unknown study method: '{eff_method}'. "
+                        "Use 'sweep_1d', 'grid_2d', 'full_factorial', 'list_study', 'lhs', 'nsga2', 'scipy_opt', or 'dakota_external'."
+                    )
 
-            if eff_workers > 1 and len(pending) > 1:
-                spec_dict = case_spec_to_dict(eff_spec)
-                with ProcessPoolExecutor(max_workers=min(eff_workers, len(pending))) as pool:
-                    futs = {}
-                    for eid_int, pt in pending:
+                records: list[EvaluationRecord] = []
+                cancelled = False
+                total = len(points)
+
+                def _emit(rec: EvaluationRecord) -> None:
+                    if on_progress is None:
+                        return
+                    on_progress(_make_progress_payload(eff_spec, records, rec, total, eff_selection))
+
+                # Separate cached resume points vs. pending evaluations
+                pending: list[tuple[int, dict[str, Any]]] = []
+                for i, pt in enumerate(points):
+                    fp = _vars_fingerprint(pt)
+                    if fp in resume_cache:
+                        cached_rec = resume_cache[fp]
+                        records.append(cached_rec)
+                        _emit(cached_rec)
+                    else:
+                        pending.append((i + 1, pt))
+
+                if use_mpi_pool and comm is not None and len(pending) > 0:
+                    mpi_tasks: list[tuple[int, str, dict[str, Any], str | None]] = []
+                    for pos, (eid_int, pt) in enumerate(pending):
                         ed_str = (
                             str(out_dir_path / "evals" / f"eval_{eid_int}")
                             if (out_dir_path is not None and eff_spec.execution.artifact_policy == "all")
                             else None
                         )
-                        futs[pool.submit(_worker_evaluate_single, spec_dict, pt, str(eid_int), ed_str)] = eid_int
-                    for fut in as_completed(futs):
-                        if cancel_event is not None and cancel_event.is_set():
-                            cancelled = True
-                            pool.shutdown(wait=False, cancel_futures=True)
-                            break
-                        rec = fut.result()
+                        mpi_tasks.append((pos, str(eid_int), pt, ed_str))
+
+                    def _on_mpi_res(_idx: int, rec: EvaluationRecord) -> None:
                         evaluator._append_logs(rec)
                         records.append(rec)
                         _emit(rec)
-                records.sort(key=lambda r: int(r.eval_id) if r.eval_id.isdigit() else 0)
-            else:
-                for eid_int, pt in pending:
-                    if cancel_event is not None and cancel_event.is_set():
-                        cancelled = True
-                        break
-                    ed = (
-                        (out_dir_path / "evals" / f"eval_{eid_int}")
-                        if (out_dir_path is not None and eff_spec.execution.artifact_policy == "all")
-                        else None
-                    )
-                    rec = evaluator.evaluate(pt, eval_id=str(eid_int), eval_dir=ed)
-                    records.append(rec)
-                    _emit(rec)
 
-            res = _finalize_study_result(
-                eff_method, eff_spec, records, time.perf_counter() - t0, cancelled, eff_selection
-            )
+                    _, cancelled = evaluate_batch_mpi_master(
+                        comm,
+                        mpi_tasks,
+                        on_result=_on_mpi_res,
+                        cancel_event=cancel_event,
+                    )
+                    records.sort(key=lambda r: int(r.eval_id) if r.eval_id.isdigit() else 0)
+                elif eff_workers > 1 and len(pending) > 1:
+                    spec_dict = case_spec_to_dict(eff_spec)
+                    with ProcessPoolExecutor(max_workers=min(eff_workers, len(pending))) as pool:
+                        futs = {}
+                        for eid_int, pt in pending:
+                            ed_str = (
+                                str(out_dir_path / "evals" / f"eval_{eid_int}")
+                                if (out_dir_path is not None and eff_spec.execution.artifact_policy == "all")
+                                else None
+                            )
+                            futs[
+                                pool.submit(
+                                    _worker_evaluate_single,
+                                    spec_dict,
+                                    pt,
+                                    str(eid_int),
+                                    ed_str,
+                                    eff_tpw,
+                                )
+                            ] = eid_int
+                        for fut in as_completed(futs):
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled = True
+                                pool.shutdown(wait=False, cancel_futures=True)
+                                break
+                            rec = fut.result()
+                            evaluator._append_logs(rec)
+                            records.append(rec)
+                            _emit(rec)
+                    records.sort(key=lambda r: int(r.eval_id) if r.eval_id.isdigit() else 0)
+                else:
+                    with local_thread_context(eff_tpw, guard_blas=True):
+                        for eid_int, pt in pending:
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled = True
+                                break
+                            ed = (
+                                (out_dir_path / "evals" / f"eval_{eid_int}")
+                                if (out_dir_path is not None and eff_spec.execution.artifact_policy == "all")
+                                else None
+                            )
+                            rec = evaluator.evaluate(pt, eval_id=str(eid_int), eval_dir=ed)
+                            records.append(rec)
+                            _emit(rec)
+
+                res = _finalize_study_result(
+                    eff_method, eff_spec, records, time.perf_counter() - t0, cancelled, eff_selection
+                )
+        finally:
+            if use_mpi_pool and comm is not None:
+                stop_mpi_workers(comm)
 
         if out_dir_path is not None and persist_bundle:
             res.output_dir = str(out_dir_path)
@@ -753,6 +835,8 @@ class StudyRunner:
         prior_records: list[EvaluationRecord],
         out_dir: Path | None,
         t0: float,
+        threads_per_worker: int | None = None,
+        comm: ParallelCommunicator | None = None,
     ) -> StudyResult:
         """Native mixed-variable constrained NSGA-II (Deb, 2002)."""
         if not spec.variables:
@@ -795,7 +879,36 @@ class StudyRunner:
                 else:
                     pending.append((i, start_id + i, vdict))
 
-            if n_workers > 1 and len(pending) > 1 and spec_dict is not None:
+            if comm is not None and comm.size > 1 and len(pending) > 0:
+                mpi_tasks_g: list[tuple[int, str, dict[str, Any], str | None]] = []
+                for i_loc, eid_i, vdict in pending:
+                    ed_s = (
+                        str(out_dir / "evals" / f"eval_{eid_i}")
+                        if (out_dir is not None and spec.execution.artifact_policy == "all")
+                        else None
+                    )
+                    mpi_tasks_g.append((i_loc, str(eid_i), vdict, ed_s))
+
+                def _on_mpi_g(_idx: int, rec: EvaluationRecord) -> None:
+                    evaluator._append_logs(rec)
+                    all_records.append(rec)
+                    if on_progress is not None:
+                        on_progress(
+                            _make_progress_payload(spec, all_records, rec, max_evals, pareto_selection)
+                        )
+
+                ordered_mpi, c_mpi = evaluate_batch_mpi_master(
+                    comm,
+                    mpi_tasks_g,
+                    on_result=_on_mpi_g,
+                    cancel_event=cancel_event,
+                )
+                if c_mpi:
+                    cancelled = True
+                for idx_local, rec in ordered_mpi:
+                    eval_xs.append(u_mat[idx_local].copy())
+                    eval_recs.append(rec)
+            elif n_workers > 1 and len(pending) > 1 and spec_dict is not None:
                 with ProcessPoolExecutor(max_workers=min(n_workers, len(pending))) as pool:
                     fut_map = {}
                     for i_loc, eid_i, vdict in pending:
@@ -804,7 +917,16 @@ class StudyRunner:
                             if (out_dir is not None and spec.execution.artifact_policy == "all")
                             else None
                         )
-                        fut_map[pool.submit(_worker_evaluate_single, spec_dict, vdict, str(eid_i), ed_s)] = i_loc
+                        fut_map[
+                            pool.submit(
+                                _worker_evaluate_single,
+                                spec_dict,
+                                vdict,
+                                str(eid_i),
+                                ed_s,
+                                threads_per_worker,
+                            )
+                        ] = i_loc
                     ordered: list[tuple[int, EvaluationRecord]] = []
                     for fut in as_completed(fut_map):
                         if cancel_event is not None and cancel_event.is_set():

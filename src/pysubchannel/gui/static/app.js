@@ -385,6 +385,9 @@
       appState.dakotaVariablePaths = data.dakota_variable_paths || [];
       appState.coolpropAvailable = Boolean(data.coolprop_available);
       appState.pyamgAvailable = Boolean(data.pyamg_available);
+      appState.parallelInfo = data.parallel_info || null;
+      appState.lastJobScript = null;
+      renderParallelEnvCard(appState.parallelInfo);
       appState.featureFlags = data.feature_flags || {
         enable_extended_coupling: false,
         enable_experimental_coolants: false,
@@ -395,7 +398,7 @@
       appState.guiLogPath = data.gui_log_path || "";
       appState.resultsInWorkdir = data.results_in_workdir || [];
       applyWorkspaceState(data.workspace || {});
-      const verStr = `v${data.version || "0.6.0"}`;
+      const verStr = `v${data.version || "0.6.1"}`;
       document.querySelectorAll(".version-badge").forEach((el) => {
         el.textContent = verStr;
       });
@@ -2593,10 +2596,113 @@
     if ($("relax_axial_flow")) $("relax_axial_flow").value = "0.6";
     if ($("relax_crossflow")) $("relax_crossflow").value = "0.4";
     if ($("relax_pressure")) $("relax_pressure").value = "0.4";
+    if ($("parallel_mode")) $("parallel_mode").value = "auto";
+    if ($("parallel_threads")) $("parallel_threads").value = "";
+    if ($("parallel_threading_layer")) $("parallel_threading_layer").value = "default";
+    if ($("parallel_min_channels")) $("parallel_min_channels").value = "64";
+    if ($("parallel_min_rods")) $("parallel_min_rods").value = "64";
+    if ($("parallel_guard_blas")) $("parallel_guard_blas").checked = true;
+    if ($("mpi_enabled")) $("mpi_enabled").checked = false;
+    if ($("mpi_ranks")) $("mpi_ranks").value = "1";
+    if ($("mpi_partitioner")) $("mpi_partitioner").value = "auto";
+    if ($("mpi_launcher")) $("mpi_launcher").value = "auto";
+    if ($("mpi_hostfile")) $("mpi_hostfile").value = "";
+    if ($("mpi_map_by")) $("mpi_map_by").value = "";
+    if ($("mpi_bind_to")) $("mpi_bind_to").value = "";
+    if ($("mpi_wsl_distro")) $("mpi_wsl_distro").value = "";
+    if ($("mpi_oversubscribe")) $("mpi_oversubscribe").checked = false;
+    if ($("mpi_vtk_distributed")) $("mpi_vtk_distributed").checked = false;
+    if ($("mpi_auto_launch")) $("mpi_auto_launch").checked = false;
 
     renderMaterialAuditCard();
     renderGridAuditCard();
     updateAdvancedOverrideBadge();
+  }
+
+  function renderParallelEnvCard(info) {
+    const card = $("parallel-env-card");
+    if (!card) return;
+    if (!info) {
+      card.textContent = "Parallel environment info unavailable.";
+      return;
+    }
+    const rt = info.runtime || info;
+    const launchers = info.launchers || {};
+    const cpus = rt.cpu_count ?? "?";
+    const nbThreads = rt.numba_threads_current ?? rt.numba_threads_max ?? "?";
+    const nbLayer = rt.numba_threading_layer || "default";
+    const mpi4py = rt.mpi4py_available
+      ? (rt.mpi_runtime_library_available === false ? "installed (missing MPI DLL!)" : "installed")
+      : "not installed";
+    const pymetis = rt.pymetis_available ? "installed" : "native BFS/coarse";
+    const availLaunchers = ["mpirun", "mpiexec", "srun"].filter((k) => Boolean(launchers[k]));
+    const wslStatus = launchers.wsl_openmpi_available
+      ? `ready (${launchers.wsl_flavor || "openmpi"})`
+      : (launchers.wsl_available ? "WSL found (no mpirun)" : "unavailable");
+    const hintHtml = info.install_hint
+      ? `<br/><span style="color:var(--warn-fg, #b45309);">${info.install_hint}</span>`
+      : "";
+    card.innerHTML =
+      `<strong>CPU:</strong> ${cpus} cores · <strong>Numba:</strong> ${nbThreads} threads (${nbLayer})<br/>` +
+      `<strong>mpi4py:</strong> ${mpi4py} · <strong>Partitioner:</strong> ${pymetis}<br/>` +
+      `<strong>Launchers:</strong> ${availLaunchers.length ? availLaunchers.join(", ") : "none"} · <strong>WSL OpenMPI:</strong> ${wslStatus}` +
+      hintHtml;
+  }
+
+  async function refreshParallelEnvInfo() {
+    try {
+      const resp = await fetch("/api/parallel/info");
+      const data = await resp.json();
+      if (resp.ok) {
+        appState.parallelInfo = data;
+        renderParallelEnvCard(data);
+      }
+    } catch (err) {
+      const card = $("parallel-env-card");
+      if (card) card.textContent = `Error refreshing parallel info: ${err.message}`;
+    }
+  }
+
+  async function generateParallelJobScript() {
+    const prev = $("parallel-jobscript-preview");
+    const copyBtn = $("parallel-copy-jobscript-btn");
+    const dlBtn = $("parallel-download-jobscript-btn");
+    try {
+      const ranksVal = Math.max(1, parseInt(($("mpi_ranks") && $("mpi_ranks").value) || "4", 10) || 4);
+      const thrRaw = $("parallel_threads") ? $("parallel_threads").value.trim() : "";
+      const body = {
+        scheduler: ($("hpc_scheduler") && $("hpc_scheduler").value) || "slurm",
+        ranks: ranksVal,
+        threads_per_rank: thrRaw ? parseInt(thrRaw, 10) : 1,
+        nodes: Math.max(1, parseInt(($("hpc_nodes") && $("hpc_nodes").value) || "1", 10) || 1),
+        job_name: ($("case_name") && $("case_name").value.trim()) || "pysubchannel",
+        input_file: appState.activeFilename || "case.yaml",
+        partitioner: ($("mpi_partitioner") && $("mpi_partitioner").value) || "auto",
+        launcher: ($("mpi_launcher") && $("mpi_launcher").value) || "auto",
+        hostfile: ($("mpi_hostfile") && $("mpi_hostfile").value.trim()) || "",
+        map_by: ($("mpi_map_by") && $("mpi_map_by").value.trim()) || "",
+        bind_to: ($("mpi_bind_to") && $("mpi_bind_to").value.trim()) || "",
+        oversubscribe: Boolean($("mpi_oversubscribe") && $("mpi_oversubscribe").checked),
+        wsl_distro: ($("mpi_wsl_distro") && $("mpi_wsl_distro").value.trim()) || "",
+        vtk_distributed: Boolean($("mpi_vtk_distributed") && $("mpi_vtk_distributed").checked),
+      };
+      const resp = await fetch("/api/parallel/job-script", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Failed to generate job script.");
+      appState.lastJobScript = data;
+      if (prev) {
+        prev.textContent = data.script || "";
+        prev.classList.remove("hidden");
+      }
+      if (copyBtn) copyBtn.classList.remove("hidden");
+      if (dlBtn) dlBtn.classList.remove("hidden");
+    } catch (err) {
+      showError(`Job script generation failed: ${err.message}`);
+    }
   }
 
   function updateAdvancedOverrideBadge() {
@@ -2629,6 +2735,10 @@
     if ($("two_phase_mixing_model") && $("two_phase_mixing_model").value !== "beus") count += 1;
     if ($("void_drift_model") && $("void_drift_model").value !== "none") count += 1;
     if ($("chf_model") && $("chf_model").value !== "epri") count += 1;
+    if ($("parallel_mode") && $("parallel_mode").value !== "auto") count += 1;
+    if ($("parallel_threads") && $("parallel_threads").value.trim() !== "") count += 1;
+    if ($("mpi_enabled") && $("mpi_enabled").checked) count += 1;
+    if ($("mpi_ranks") && parseInt($("mpi_ranks").value, 10) > 1) count += 1;
 
     if (count > 0) {
       badge.textContent = `${count} active`;
@@ -2842,6 +2952,48 @@
       $("adv-open-yaml-tpl-btn").addEventListener("click", () =>
         openTemplateInYamlStudio("grids_and_materials/grade_anexo_a_materiais_atf")
       );
+    }
+    if ($("parallel-refresh-env-btn")) {
+      $("parallel-refresh-env-btn").addEventListener("click", refreshParallelEnvInfo);
+    }
+    if ($("parallel-gen-jobscript-btn")) {
+      $("parallel-gen-jobscript-btn").addEventListener("click", generateParallelJobScript);
+    }
+    if ($("parallel-copy-jobscript-btn")) {
+      $("parallel-copy-jobscript-btn").addEventListener("click", async () => {
+        if (!appState.lastJobScript || !appState.lastJobScript.script) return;
+        try {
+          await navigator.clipboard.writeText(appState.lastJobScript.script);
+          statusLine.textContent = `Copied ${appState.lastJobScript.filename} to clipboard.`;
+        } catch {
+          statusLine.textContent = "Clipboard copy unavailable in this browser context.";
+        }
+      });
+    }
+    if ($("parallel-download-jobscript-btn")) {
+      $("parallel-download-jobscript-btn").addEventListener("click", () => {
+        if (!appState.lastJobScript || !appState.lastJobScript.script) return;
+        const blob = new Blob([appState.lastJobScript.script], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = appState.lastJobScript.filename || "pysubchannel_job.sh";
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+    }
+    if ($("parallel_mode")) {
+      $("parallel_mode").addEventListener("change", () => {
+        const pm = $("parallel_mode").value;
+        if (pm === "mpi" || pm === "hybrid") {
+          if ($("mpi_enabled")) $("mpi_enabled").checked = true;
+          if ($("mpi_ranks") && (parseInt($("mpi_ranks").value, 10) || 1) <= 1) {
+            $("mpi_ranks").value = "2";
+          }
+        } else if (pm === "serial" || pm === "local") {
+          if ($("mpi_enabled")) $("mpi_enabled").checked = false;
+        }
+      });
     }
 
     // YAML File Studio & Banana Validator controls
@@ -3182,6 +3334,23 @@
       relax_axial_flow: parseFloat($("relax_axial_flow").value),
       relax_crossflow: parseFloat($("relax_crossflow").value),
       relax_pressure: parseFloat($("relax_pressure").value),
+      parallel_mode: _optStr("parallel_mode") || "auto",
+      parallel_threads: _optFloat("parallel_threads") != null ? parseInt($("parallel_threads").value, 10) : null,
+      parallel_threading_layer: _optStr("parallel_threading_layer") || "default",
+      parallel_min_channels: $("parallel_min_channels") ? (parseInt($("parallel_min_channels").value, 10) || 64) : 64,
+      parallel_min_rods: $("parallel_min_rods") ? (parseInt($("parallel_min_rods").value, 10) || 64) : 64,
+      parallel_guard_blas: $("parallel_guard_blas") ? $("parallel_guard_blas").checked : true,
+      mpi_enabled: Boolean($("mpi_enabled") && $("mpi_enabled").checked),
+      mpi_ranks: $("mpi_ranks") ? (parseInt($("mpi_ranks").value, 10) || 1) : 1,
+      mpi_partitioner: _optStr("mpi_partitioner") || "auto",
+      mpi_launcher: _optStr("mpi_launcher") || "auto",
+      mpi_hostfile: _optStr("mpi_hostfile"),
+      mpi_map_by: _optStr("mpi_map_by"),
+      mpi_bind_to: _optStr("mpi_bind_to"),
+      mpi_wsl_distro: _optStr("mpi_wsl_distro"),
+      mpi_oversubscribe: Boolean($("mpi_oversubscribe") && $("mpi_oversubscribe").checked),
+      mpi_vtk_distributed: Boolean($("mpi_vtk_distributed") && $("mpi_vtk_distributed").checked),
+      mpi_auto_launch: Boolean($("mpi_auto_launch") && $("mpi_auto_launch").checked),
       h_gap: parseFloat($("h_gap").value),
       n_fuel_rings: parseInt($("n_fuel_rings").value, 10),
       n_clad_rings: parseInt($("n_clad_rings").value, 10),
@@ -6229,6 +6398,10 @@
       pareto_selection: optParetoSel ? optParetoSel.value : "utopia",
       n_samples: parseInt(optSamplesInp.value, 10) || 16,
       n_workers: parseInt(optWorkersInp.value, 10) || 1,
+      threads_per_worker:
+        $("opt-threads-per-worker") && $("opt-threads-per-worker").value.trim() !== ""
+          ? Math.max(1, parseInt($("opt-threads-per-worker").value, 10))
+          : null,
       objectives,
       limits: {
         dnbr_min: parseFloat($("opt-lim-dnbr").value) || 1.3,
@@ -8798,6 +8971,7 @@
         "materials_db_path", "grids_db_path",
         "bundle_lower_nozzle_geometry_type", "bundle_upper_nozzle_geometry_type",
         "core_flow_imported_text",
+        "mpi_hostfile", "mpi_map_by", "mpi_bind_to", "mpi_wsl_distro",
       ];
       for (const id of textIds) {
         const el = $(id);
@@ -8815,6 +8989,7 @@
         "bundle_lower_nozzle_k", "bundle_lower_nozzle_length_mm", "bundle_lower_nozzle_blockage",
         "bundle_upper_nozzle_k", "bundle_upper_nozzle_length_mm", "bundle_upper_nozzle_blockage",
         "core_u_ext", "core_t_amb_c", "core_q_flux", "core_loss_fraction", "core_flow_dev_pct",
+        "parallel_min_channels", "parallel_min_rods", "mpi_ranks",
       ];
       for (const id of numIds) {
         const el = $(id);
@@ -8852,6 +9027,7 @@
         "void_model", "subcooled_boiling_model", "two_phase_friction_model", "two_phase_mixing_model",
         "void_drift_model", "chf_model", "fuel_material", "clad_material", "guide_tube_arrangement",
         "core_thermal_bc_mode", "core_heat_loss_model", "core_inlet_flow_mode", "core_flow_dev_shape",
+        "parallel_mode", "parallel_threading_layer", "mpi_partitioner", "mpi_launcher",
       ];
       for (const id of selectIds) {
         const el = $(id);
@@ -8889,6 +9065,12 @@
       if ($("two_phase")) $("two_phase").value = d.two_phase ? "true" : "false";
       if ($("subcooled_boiling")) $("subcooled_boiling").checked = Boolean(d.subcooled_boiling);
       if ($("solve_fuel")) $("solve_fuel").checked = Boolean(d.solve_fuel);
+      if ($("parallel_threads")) $("parallel_threads").value = d.parallel_threads != null ? String(d.parallel_threads) : "";
+      if ($("parallel_guard_blas")) $("parallel_guard_blas").checked = d.parallel_guard_blas !== false;
+      if ($("mpi_enabled")) $("mpi_enabled").checked = Boolean(d.mpi_enabled);
+      if ($("mpi_oversubscribe")) $("mpi_oversubscribe").checked = Boolean(d.mpi_oversubscribe);
+      if ($("mpi_vtk_distributed")) $("mpi_vtk_distributed").checked = Boolean(d.mpi_vtk_distributed);
+      if ($("mpi_auto_launch")) $("mpi_auto_launch").checked = Boolean(d.mpi_auto_launch);
       if ($("core_bypass_enabled")) $("core_bypass_enabled").checked = Boolean(d.core_bypass_enabled);
       if (coreHeteroEnabledChk) coreHeteroEnabledChk.checked = Boolean(d.core_heterogeneous_enabled);
       if (coreHeteroTypesArea) coreHeteroTypesArea.value = d.core_assembly_types_yaml || "";

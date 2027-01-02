@@ -29,6 +29,7 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from pysubchannel.backends.parallel import MPIParallelConfig
 from pysubchannel.core.database import BURNUP_J_PER_MWD_KG
 from pysubchannel.coupling.base import CouplingDependencyError
 from pysubchannel.coupling.common.mesh_mapper import MeshMapper
@@ -209,6 +210,7 @@ class _SubprocessCoreDriverBase:
         spec: OpenMCCoreModelSpec,
         *,
         threads: int | None = None,
+        mpi_config: MPIParallelConfig | None = None,
         keep_statepoints: bool = False,
         runner_fn: Callable[[list[str], Path], int] | None = None,
         cancel_event: threading.Event | None = None,
@@ -216,6 +218,7 @@ class _SubprocessCoreDriverBase:
         self.openmc_dir = openmc_dir.resolve()
         self.spec = spec
         self.threads = threads if threads is not None else spec.threads
+        self.mpi_config = mpi_config
         self.keep_statepoints = keep_statepoints
         self._runner_fn = runner_fn
         self._cancel_event = cancel_event
@@ -291,14 +294,18 @@ class NativeOpenMCCoreDriver(_SubprocessCoreDriverBase):
     """Runs locally installed `openmc` executable + core `extract_statepoint.py`."""
 
     def run_transport(self, iteration: int) -> CoreTransportStepResult:
+        from pysubchannel.coupling.openmc.runner import build_openmc_native_command
+
         self._cleanup(iteration)
         env = dict(os.environ)
         if self.spec.cross_sections:
             env["OPENMC_CROSS_SECTIONS"] = self.spec.cross_sections
-        cmd = ["openmc"]
-        if self.threads is not None:
-            cmd.extend(["-s", str(int(self.threads))])
-        rc = self._exec(cmd, env=env)
+        cmd, run_env = build_openmc_native_command(
+            threads=self.threads,
+            mpi_config=self.mpi_config,
+            env=env,
+        )
+        rc = self._exec(cmd, env=run_env)
         if rc != 0:
             raise RuntimeError(f"Native OpenMC core run failed with exit code {rc}.")
         rc2 = self._exec([sys.executable, "extract_statepoint.py"], env=env)
@@ -341,6 +348,7 @@ class DockerOpenMCCoreDriver(_SubprocessCoreDriverBase):
         *,
         docker_image: str = "openmc/openmc:latest",
         threads: int | None = None,
+        mpi_config: MPIParallelConfig | None = None,
         keep_statepoints: bool = False,
         runner_fn: Callable[[list[str], Path], int] | None = None,
         cancel_event: threading.Event | None = None,
@@ -349,6 +357,7 @@ class DockerOpenMCCoreDriver(_SubprocessCoreDriverBase):
             openmc_dir,
             spec,
             threads=threads,
+            mpi_config=mpi_config,
             keep_statepoints=keep_statepoints,
             runner_fn=runner_fn,
             cancel_event=cancel_event,
@@ -369,10 +378,15 @@ class DockerOpenMCCoreDriver(_SubprocessCoreDriverBase):
         return cmd
 
     def run_transport(self, iteration: int) -> CoreTransportStepResult:
+        from pysubchannel.coupling.openmc.runner import build_openmc_docker_command
+
         self._cleanup(iteration)
-        omc_cmd = [*self._base_docker_cmd(), self.docker_image, "openmc"]
-        if self.threads is not None:
-            omc_cmd.extend(["-s", str(int(self.threads))])
+        omc_cmd = build_openmc_docker_command(
+            self._base_docker_cmd(),
+            self.docker_image,
+            threads=self.threads,
+            mpi_config=self.mpi_config,
+        )
         rc = self._exec(omc_cmd)
         if rc != 0:
             raise RuntimeError(f"Docker OpenMC core run failed with exit code {rc}.")
@@ -946,10 +960,12 @@ def _create_core_driver(
     docker_image: str,
     cancel_event: threading.Event | None,
     driver_override: CoreOpenMCDriver | None,
+    mpi_config: MPIParallelConfig | None = None,
 ) -> CoreOpenMCDriver:
     if driver_override is not None:
         return driver_override
     cp = sim.coupling
+    eff_mpi = mpi_config if mpi_config is not None else sim.parallel.mpi
     bk = prepared.backend_resolved
     if bk == "surrogate":
         return SurrogateCoreDriver(
@@ -963,6 +979,7 @@ def _create_core_driver(
             prepared.spec,
             docker_image=docker_image,
             threads=threads,
+            mpi_config=eff_mpi,
             keep_statepoints=(cp.openmc_keep_statepoints if cp is not None else False),
             cancel_event=cancel_event,
         )
@@ -971,6 +988,7 @@ def _create_core_driver(
             prepared.openmc_dir,
             prepared.spec,
             threads=threads,
+            mpi_config=eff_mpi,
             keep_statepoints=(cp.openmc_keep_statepoints if cp is not None else False),
             cancel_event=cancel_event,
         )
@@ -1230,6 +1248,7 @@ def run_openmc_core_workflow(
     progress_callback: Callable[[dict[str, Any]], None] | None,
     cancel_event: threading.Event | None,
     driver_override: CoreOpenMCDriver | None,
+    mpi_config: MPIParallelConfig | None = None,
 ) -> Any:
     """Execute the core-mode single-file OpenMC workflow (called by ``run_openmc_workflow``)."""
     from pysubchannel.coupling.openmc.runner import OpenMCWorkflowResult
@@ -1250,6 +1269,7 @@ def run_openmc_core_workflow(
         docker_image=eff_docker_img,
         cancel_event=cancel_event,
         driver_override=driver_override,
+        mpi_config=mpi_config,
     )
 
     all_coupling_hist: list[dict[str, Any]] = []

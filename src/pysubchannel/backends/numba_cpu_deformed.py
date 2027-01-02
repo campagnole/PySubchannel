@@ -22,7 +22,7 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 from pysubchannel.backends.base import (
     SimulationCancelledError,
@@ -32,12 +32,14 @@ from pysubchannel.backends.base import (
 )
 from pysubchannel.backends.linear_solvers import (
     build_coarse_topology,
+    build_graph_coloring_kernel,
     solve_pressure_correction_2level,
     solve_pressure_correction_direct,
     solve_pressure_correction_pcg_ssor_kernel,
     solve_pressure_correction_pcg_ssor_transient_kernel,
     solve_pressure_correction_pyamg,
 )
+from pysubchannel.backends.parallel import local_thread_context
 from pysubchannel.closures.chf._base import CHFKernel
 from pysubchannel.closures.chf.w3 import w3_spacer_factor_tong
 from pysubchannel.closures.friction._base import FrictionKernel
@@ -94,6 +96,46 @@ def _accumulate_dynamic_grid_k_2d_kernel(
             )
 
 
+@njit(cache=True, parallel=True)
+def _accumulate_dynamic_grid_k_2d_kernel_parallel(
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    mass_flow: np.ndarray,
+    viscosity: np.ndarray,
+    friction_fn: FrictionKernel,
+    grid_params: np.ndarray,
+    grid_kernel: SpacerGridLossKernel,
+    k_grid_eff: np.ndarray,
+) -> None:
+    """Parallel (prange over N_ch) Re-dependent spacer-grid excess loss for 2D deformed meshes."""
+    n_z, n_ch = k_grid_eff.shape
+    for i in prange(n_ch):
+        for n in range(n_z):
+            cell_frac = grid_params[n, i, 0]
+            if cell_frac <= 0.0:
+                continue
+            m_mid = 0.5 * (mass_flow[n, i] + mass_flow[n + 1, i])
+            mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
+            dhi = dh_2d[n, i]
+            re = abs(m_mid) * dhi / max(area_2d[n, i] * mu_mid, 1e-12)
+            f_darcy = friction_fn(re)
+            k_grid_eff[n, i] += grid_kernel(
+                re,
+                f_darcy,
+                dhi,
+                cell_frac,
+                grid_params[n, i, 1],
+                grid_params[n, i, 2],
+                grid_params[n, i, 3],
+                grid_params[n, i, 4],
+                grid_params[n, i, 5],
+                grid_params[n, i, 6],
+                grid_params[n, i, 7],
+                grid_params[n, i, 8],
+                grid_params[n, i, 9],
+            )
+
+
 @njit(cache=True)
 def _update_properties_2d_kernel(
     pressure: np.ndarray,
@@ -112,6 +154,31 @@ def _update_properties_2d_kernel(
     n_planes, n_ch = pressure.shape
     for n in range(n_planes):
         for i in range(n_ch):
+            p = pressure[n, i]
+            h = enthalpy[n, i]
+            density[n, i] = _interp_bilinear(rho_tab, p, h, p_min, dp, h_min, dh)
+            temperature[n, i] = _interp_bilinear(t_tab, p, h, p_min, dp, h_min, dh)
+            viscosity[n, i] = _interp_bilinear(mu_tab, p, h, p_min, dp, h_min, dh)
+
+
+@njit(cache=True, parallel=True)
+def _update_properties_2d_kernel_parallel(
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    density: np.ndarray,
+    temperature: np.ndarray,
+    viscosity: np.ndarray,
+    rho_tab: np.ndarray,
+    t_tab: np.ndarray,
+    mu_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh: float,
+) -> None:
+    n_planes, n_ch = pressure.shape
+    for i in prange(n_ch):
+        for n in range(n_planes):
             p = pressure[n, i]
             h = enthalpy[n, i]
             density[n, i] = _interp_bilinear(rho_tab, p, h, p_min, dp, h_min, dh)
@@ -226,6 +293,130 @@ def _update_two_phase_properties_2d_kernel(
 
     for n in range(n_z):
         for i in range(n_ch):
+            x_mid = 0.5 * (quality_flow[n, i] + quality_flow[n + 1, i])
+            if x_mid > 0.0:
+                p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
+                g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area_2d[n, i]
+                rho_f = interp_1d(rho_f_tab, p_mid, p_min, dp)
+                rho_g = interp_1d(rho_g_tab, p_mid, p_min, dp)
+                mu_f = interp_1d(mu_f_tab, p_mid, p_min, dp)
+                mu_g = interp_1d(mu_g_tab, p_mid, p_min, dp)
+
+                phi2_wall[n, i] = phi2_fn(
+                    x_mid, g_mid, dh_2d[n, i], rho_f, rho_g, mu_f, mu_g
+                )
+                phi2_grid[n, i] = 1.0 + x_mid * (rho_f / rho_g - 1.0)
+            else:
+                phi2_wall[n, i] = 1.0
+                phi2_grid[n, i] = 1.0
+
+
+@njit(cache=True, parallel=True)
+def _update_two_phase_properties_2d_kernel_parallel(
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    heated_perim_2d: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    linear_power: np.ndarray,
+    density: np.ndarray,
+    temperature: np.ndarray,
+    viscosity: np.ndarray,
+    quality_eq: np.ndarray,
+    quality_flow: np.ndarray,
+    void_fraction: np.ndarray,
+    phi2_wall: np.ndarray,
+    phi2_grid: np.ndarray,
+    phi2_out: np.ndarray,
+    rho_tab: np.ndarray,
+    t_tab: np.ndarray,
+    mu_tab: np.ndarray,
+    k_tab: np.ndarray,
+    cp_tab: np.ndarray,
+    t_sat_tab: np.ndarray,
+    h_f_tab: np.ndarray,
+    h_g_tab: np.ndarray,
+    rho_f_tab: np.ndarray,
+    rho_g_tab: np.ndarray,
+    mu_f_tab: np.ndarray,
+    mu_g_tab: np.ndarray,
+    sigma_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh_tab: float,
+    gravity: float,
+    void_fn: VoidFractionKernel,
+    subcool_fn: SubcooledBoilingKernel,
+    phi2_fn: TwoPhaseFrictionKernel,
+) -> None:
+    """Parallel (prange over N_ch) two-phase property update for 2D deformed meshes."""
+    n_planes, n_ch = pressure.shape
+    n_z = n_planes - 1
+
+    for i in prange(n_ch):
+        for n in range(n_planes):
+            cell_idx = n - 1 if n > 0 else 0
+            p = pressure[n, i]
+            h = enthalpy[n, i]
+
+            rho_l = _interp_bilinear(rho_tab, p, h, p_min, dp, h_min, dh_tab)
+            t_l = _interp_bilinear(t_tab, p, h, p_min, dp, h_min, dh_tab)
+            mu_l = _interp_bilinear(mu_tab, p, h, p_min, dp, h_min, dh_tab)
+            k_l = _interp_bilinear(k_tab, p, h, p_min, dp, h_min, dh_tab)
+            cp_l = _interp_bilinear(cp_tab, p, h, p_min, dp, h_min, dh_tab)
+
+            t_sat = interp_1d(t_sat_tab, p, p_min, dp)
+            h_f = interp_1d(h_f_tab, p, p_min, dp)
+            h_g = interp_1d(h_g_tab, p, p_min, dp)
+            rho_f = interp_1d(rho_f_tab, p, p_min, dp)
+            rho_g = interp_1d(rho_g_tab, p, p_min, dp)
+            mu_f = interp_1d(mu_f_tab, p, p_min, dp)
+            mu_g = interp_1d(mu_g_tab, p, p_min, dp)
+            sigma = interp_1d(sigma_tab, p, p_min, dp)
+
+            h_fg = max(h_g - h_f, 1.0)
+            x_eq = (h - h_f) / h_fg
+            quality_eq[n, i] = x_eq
+
+            ph_i = heated_perim_2d[cell_idx, i]
+            q_flux = linear_power[cell_idx, i] / ph_i if ph_i > 1e-12 else 0.0
+            a_i = area_2d[cell_idx, i]
+            dh_i = dh_2d[cell_idx, i]
+            g_flux = abs(mass_flow[n, i]) / a_i
+
+            x_true = subcool_fn(
+                x_eq, q_flux, g_flux, p, dh_i, rho_f, cp_l, mu_f, k_l, h_fg
+            )
+            quality_flow[n, i] = x_true
+
+            if x_true > 0.0:
+                alpha = void_fn(
+                    x_true, g_flux, p, dh_i, rho_f, rho_g, mu_f, mu_g, sigma, gravity
+                )
+
+                rho_liq_eff = rho_f if x_eq >= 0.0 else rho_l
+                density[n, i] = (1.0 - alpha) * rho_liq_eff + alpha * rho_g
+                temperature[n, i] = t_sat if x_eq >= 0.0 else t_l
+                viscosity[n, i] = mu_f if x_eq >= 0.0 else mu_l
+                void_fraction[n, i] = alpha
+            else:
+                density[n, i] = rho_l
+                temperature[n, i] = t_l
+                viscosity[n, i] = mu_l
+                void_fraction[n, i] = 0.0
+
+        x_exit = quality_flow[n_z, i]
+        if x_exit > 0.0:
+            p_exit = pressure[n_z, i]
+            rho_f = interp_1d(rho_f_tab, p_exit, p_min, dp)
+            rho_g = interp_1d(rho_g_tab, p_exit, p_min, dp)
+            phi2_out[i] = 1.0 + x_exit * (rho_f / rho_g - 1.0)
+        else:
+            phi2_out[i] = 1.0
+
+        for n in range(n_z):
             x_mid = 0.5 * (quality_flow[n, i] + quality_flow[n + 1, i])
             if x_mid > 0.0:
                 p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
@@ -428,6 +619,85 @@ def _compute_dnbr_2d_kernel(
             dnbr_out[n, i] = q_chf / q_flux if q_flux > 1.0 else 1.0e9
 
 
+@njit(cache=True, parallel=True)
+def _compute_dnbr_2d_kernel_parallel(
+    dz: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    wetted_perim_2d: np.ndarray,
+    heated_perim_2d: np.ndarray,
+    k_grid: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    mass_flow: np.ndarray,
+    quality_eq: np.ndarray,
+    linear_power: np.ndarray,
+    grid_tdc_eff: np.ndarray,
+    f_chf_grid_override: np.ndarray,
+    h_f_tab: np.ndarray,
+    h_g_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    chf_fn: CHFKernel,
+    epri_cold_wall: bool,
+    epri_grid_factor: bool,
+    chf_out: np.ndarray,
+    dnbr_out: np.ndarray,
+    f_chf_grid_out: np.ndarray,
+) -> None:
+    n_z = dz.shape[0]
+    n_ch = area_2d.shape[1]
+    for i in prange(n_ch):
+        h_in = enthalpy[0, i]
+        cum_q = 0.0
+        z_heated = 0.0
+        k_upstream = 1.0
+        for n in range(n_z):
+            dzn = dz[n]
+            ph_i = heated_perim_2d[n, i]
+            pw_i = wetted_perim_2d[n, i]
+            is_cw = epri_cold_wall and (pw_i > ph_i + 1e-9)
+            q_flux = linear_power[n, i] / ph_i if ph_i > 1e-12 else 0.0
+            p_mid = 0.5 * (pressure[n, i] + pressure[n + 1, i])
+            g_mid = 0.5 * (abs(mass_flow[n, i]) + abs(mass_flow[n + 1, i])) / area_2d[n, i]
+            x_mid = 0.5 * (quality_eq[n, i] + quality_eq[n + 1, i])
+            h_f = interp_1d(h_f_tab, p_mid, p_min, dp)
+            h_g = interp_1d(h_g_tab, p_mid, p_min, dp)
+            x_in = (h_in - h_f) / max(h_g - h_f, 1.0)
+
+            if k_grid[n, i] > 0.0:
+                k_upstream = k_grid[n, i]
+
+            if q_flux > 1e-6:
+                z_mid_h = z_heated + 0.5 * dzn
+                q_int_mid = cum_q + 0.5 * q_flux * dzn
+                y_axial = (q_int_mid / max(z_mid_h, 1e-12)) / q_flux
+                cum_q += q_flux * dzn
+                z_heated += dzn
+            else:
+                y_axial = 1.0
+
+            q_chf, f_s = chf_fn(
+                p_mid,
+                g_mid,
+                x_mid,
+                x_in,
+                dh_2d[n, i],
+                h_f,
+                h_in,
+                q_flux,
+                is_cw,
+                y_axial,
+                k_upstream,
+                epri_grid_factor,
+                grid_tdc_eff[n, i],
+                f_chf_grid_override[n, i],
+            )
+            f_chf_grid_out[n, i] = f_s
+            chf_out[n, i] = q_chf
+            dnbr_out[n, i] = q_chf / q_flux if q_flux > 1.0 else 1.0e9
+
+
 @njit(cache=True)
 def _compute_f_chf_grid_2d_kernel(
     area_2d: np.ndarray,
@@ -477,6 +747,88 @@ def _compute_hydraulic_diagnostics_2d_kernel(
     n_ch = area_2d.shape[1]
 
     for i in range(n_ch):
+        ai0 = area_2d[0, i]
+        k_in = inlet_k_loss[i] if inlet_blocked[i] == 0 else 0.0
+        g0 = mass_flow[0, i] / ai0
+        dp_in = k_in * 0.5 * g0 * abs(g0) / max(density[0, i], 1e-12)
+        p_plenum_in = pressure[0, i] + dp_in
+
+        for n in range(n_z + 1):
+            c_idx = n - 1 if n > 0 else 0
+            axial_velocity_out[n, i] = mass_flow[n, i] / max(density[n, i] * area_2d[c_idx, i], 1e-12)
+            dp_total_out[n, i] = p_plenum_in - pressure[n, i]
+
+        dp_friction_out[0, i] = dp_in
+        loss_coeff_cum_out[0, i] = k_in
+        cum_dp_irr = dp_in
+        cum_k = k_in
+
+        for n in range(n_z):
+            dzn = dz[n]
+            ai = area_2d[n, i]
+            dhi = dh_2d[n, i]
+            m_mid = 0.5 * (mass_flow[n, i] + mass_flow[n + 1, i])
+            rho_mid = 0.5 * (density[n, i] + density[n + 1, i])
+            mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
+            re = abs(m_mid) * dhi / max(ai * mu_mid, 1e-12)
+            f_darcy = friction_fn(re)
+            k_eff = k_grid_eff_in[n, i]
+
+            k_wall_loc = phi2_wall[n, i] * f_darcy * dzn / dhi
+            k_grid_loc = phi2_grid[n, i] * k_eff
+            k_loc = k_wall_loc + k_grid_loc
+
+            g_mid = m_mid / ai
+            q_dyn = 0.5 * g_mid * abs(g_mid) / max(rho_mid, 1e-12)
+            dp_irr_loc = k_loc * q_dyn
+
+            if n == n_z - 1 and outlet_blocked[i] == 0 and outlet_k_loss[i] > 0.0:
+                g_out = mass_flow[n_z, i] / ai
+                q_dyn_out = 0.5 * g_out * abs(g_out) / max(density[n_z, i], 1e-12)
+                k_out_loc = phi2_out[i] * outlet_k_loss[i]
+                k_loc += k_out_loc
+                dp_irr_loc += k_out_loc * q_dyn_out
+
+            k_grid_eff_out[n, i] = k_eff
+            loss_coeff_local_out[n, i] = k_loc
+            dp_local_out[n, i] = pressure[n, i] - pressure[n + 1, i]
+
+            cum_k += k_loc
+            cum_dp_irr += dp_irr_loc
+            loss_coeff_cum_out[n + 1, i] = cum_k
+            dp_friction_out[n + 1, i] = cum_dp_irr
+
+
+@njit(cache=True, parallel=True)
+def _compute_hydraulic_diagnostics_2d_kernel_parallel(
+    dz: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    k_grid_eff_in: np.ndarray,
+    inlet_k_loss: np.ndarray,
+    inlet_blocked: np.ndarray,
+    outlet_k_loss: np.ndarray,
+    outlet_blocked: np.ndarray,
+    pressure: np.ndarray,
+    mass_flow: np.ndarray,
+    density: np.ndarray,
+    viscosity: np.ndarray,
+    phi2_wall: np.ndarray,
+    phi2_grid: np.ndarray,
+    phi2_out: np.ndarray,
+    friction_fn: FrictionKernel,
+    axial_velocity_out: np.ndarray,
+    dp_total_out: np.ndarray,
+    dp_local_out: np.ndarray,
+    dp_friction_out: np.ndarray,
+    loss_coeff_local_out: np.ndarray,
+    loss_coeff_cum_out: np.ndarray,
+    k_grid_eff_out: np.ndarray,
+) -> None:
+    n_z = dz.shape[0]
+    n_ch = area_2d.shape[1]
+
+    for i in prange(n_ch):
         ai0 = area_2d[0, i]
         k_in = inlet_k_loss[i] if inlet_blocked[i] == 0 else 0.0
         g0 = mass_flow[0, i] / ai0
@@ -777,11 +1129,12 @@ def _momentum_predictor_2d_kernel(
             vane_rhs = 0.0
             if use_vane_momentum and has_divfree_swirl:
                 w_vane_target = vane_swirl_divfree[n, g] * g_bulk_ref
+                w_vane_prev = vane_swirl_divfree[n - 1, g] * g_bulk_ref if n > 0 else 0.0
                 if abs(w_vane_target) > w_fric_scale:
                     w_fric_scale = abs(w_vane_target)
                 a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
                 a_w = max(a_inert + a_fric + a_time, 1e-6)
-                vane_rhs = (a_inert + a_fric) * w_vane_target - (u_prev * w_prev) / dzn
+                vane_rhs = (a_inert + a_fric) * w_vane_target - (u_prev * w_vane_prev) / dzn
             else:
                 if use_vane_momentum:
                     cv = vane_force_coeff[n, g]
@@ -909,6 +1262,236 @@ def _momentum_predictor_2d_kernel(
     return d_ax, d_lat, max_mom_res
 
 
+@njit(cache=True, parallel=True)
+def _momentum_predictor_2d_kernel_parallel(
+    dz: np.ndarray,
+    area_2d: np.ndarray,
+    dh_2d: np.ndarray,
+    k_grid_eff: np.ndarray,
+    beta_grid_add: np.ndarray,
+    vane_force_coeff: np.ndarray,
+    vane_swirl_divfree: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    gap_width_2d: np.ndarray,
+    gap_length: np.ndarray,
+    gap_k_mult: np.ndarray,
+    gap_beta_mult: np.ndarray,
+    outlet_k_loss: np.ndarray,
+    outlet_blocked: np.ndarray,
+    ch_gap_ptr: np.ndarray,
+    ch_gap_indices: np.ndarray,
+    ch_gap_sign: np.ndarray,
+    pressure: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    density: np.ndarray,
+    viscosity: np.ndarray,
+    phi2_wall: np.ndarray,
+    phi2_grid: np.ndarray,
+    phi2_out: np.ndarray,
+    theta_mix_gap: np.ndarray,
+    friction_fn: FrictionKernel,
+    beta_mixing: float,
+    k_lateral: float,
+    f_turb_mom: float,
+    gravity: float,
+    relax_m: float,
+    relax_w: float,
+    use_vane_momentum: bool,
+    has_divfree_swirl: bool,
+    g_bulk_ref: float,
+    inv_dt: float,
+    mass_flow_old: np.ndarray,
+    cross_flow_old: np.ndarray,
+    is_transient: bool,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Parallel (prange) momentum predictor for 2D axially deformed meshes."""
+    n_z = dz.shape[0]
+    n_ch = area_2d.shape[1]
+    n_gap = gap_from.shape[0]
+
+    d_ax = np.empty((n_z, n_ch), dtype=np.float64)
+    d_lat = np.empty((n_z, n_gap), dtype=np.float64)
+    m_star = mass_flow.copy()
+    w_star = cross_flow.copy()
+    res_ch = np.zeros(n_ch, dtype=np.float64)
+
+    u_ax = np.empty((n_z + 1, n_ch), dtype=np.float64)
+    for i in prange(n_ch):
+        for n in range(n_z + 1):
+            c_idx = n - 1 if n > 0 else 0
+            u_ax[n, i] = mass_flow[n, i] / max(density[n, i] * area_2d[c_idx, i], 1e-12)
+
+    for g in prange(n_gap):
+        i = gap_from[g]
+        j = gap_to[g]
+        lg = gap_length[g]
+        k_lat_g = k_lateral * gap_k_mult[g]
+        a_time = inv_dt if is_transient else 0.0
+        for n in range(n_z):
+            dzn = dz[n]
+            sg = gap_width_2d[n, g]
+            w_old = cross_flow[n + 1, g]
+            w_prev = cross_flow[n, g]
+
+            if w_old >= 0.0:
+                u_donor = u_ax[n + 1, i]
+                rho_donor = density[n + 1, i]
+            else:
+                u_donor = u_ax[n + 1, j]
+                rho_donor = density[n + 1, j]
+            u_prev = u_ax[n, i] if w_prev >= 0.0 else u_ax[n, j]
+
+            a_inert = abs(u_donor) / dzn
+            w_fric_scale = abs(w_old)
+            vane_rhs = 0.0
+            if use_vane_momentum and has_divfree_swirl:
+                w_vane_target = vane_swirl_divfree[n, g] * g_bulk_ref
+                w_vane_prev = vane_swirl_divfree[n - 1, g] * g_bulk_ref if n > 0 else 0.0
+                if abs(w_vane_target) > w_fric_scale:
+                    w_fric_scale = abs(w_vane_target)
+                a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+                a_w = max(a_inert + a_fric + a_time, 1e-6)
+                vane_rhs = (a_inert + a_fric) * w_vane_target - (u_prev * w_vane_prev) / dzn
+            else:
+                if use_vane_momentum:
+                    cv = vane_force_coeff[n, g]
+                    if cv != 0.0:
+                        g_bar_lat = 0.5 * (
+                            abs(mass_flow[n + 1, i]) / area_2d[n, i]
+                            + abs(mass_flow[n + 1, j]) / area_2d[n, j]
+                        )
+                        rho_bar_lat = 0.5 * (density[n + 1, i] + density[n + 1, j])
+                        w_vane_abs = abs(cv) * g_bar_lat * sg
+                        if w_vane_abs > w_fric_scale:
+                            w_fric_scale = w_vane_abs
+                        vane_rhs = (
+                            k_lat_g
+                            * abs(cv)
+                            * cv
+                            * (g_bar_lat * g_bar_lat / max(2.0 * rho_bar_lat, 1e-12))
+                            * (sg / lg)
+                        )
+                a_fric = (k_lat_g * w_fric_scale) / max(2.0 * rho_donor * sg * lg, 1e-12)
+                a_w = max(a_inert + a_fric + a_time, 1e-6)
+
+            t_rhs = inv_dt * cross_flow_old[n + 1, g] if is_transient else 0.0
+            rhs = (
+                (sg / lg) * (pressure[n, i] - pressure[n, j])
+                + (u_prev * w_prev) / dzn
+                + vane_rhs
+                + t_rhs
+            )
+            w_new = rhs / a_w
+            w_star[n + 1, g] = (1.0 - relax_w) * w_old + relax_w * w_new
+            d_lat[n, g] = relax_w * (sg / lg) / a_w
+
+    for i in prange(n_ch):
+        p_start = ch_gap_ptr[i]
+        p_end = ch_gap_ptr[i + 1]
+        out_blk = outlet_blocked[i]
+        out_k = outlet_k_loss[i]
+        local_max = 0.0
+        for n in range(n_z):
+            dzn = dz[n]
+            is_top = n == n_z - 1
+            if is_top and out_blk != 0:
+                m_star[n + 1, i] = 0.0
+                d_ax[n, i] = 0.0
+                continue
+
+            ai = area_2d[n, i]
+            ai_in = area_2d[n - 1, i] if n > 0 else ai
+            a_bar = 0.5 * (ai_in + ai)
+            dhi = dh_2d[n, i]
+
+            m_in = mass_flow[n, i]
+            m_old = mass_flow[n + 1, i]
+            rho_in = density[n, i]
+            rho_out = density[n + 1, i]
+            rho_mid = 0.5 * (rho_in + rho_out)
+            mu_mid = 0.5 * (viscosity[n, i] + viscosity[n + 1, i])
+
+            a_lat = 0.0
+            rhs_lat = 0.0
+            inv_rho_a = 1.0 / max(rho_out * ai, 1e-12)
+            for idx in range(p_start, p_end):
+                g = ch_gap_indices[idx]
+                s = ch_gap_sign[idx]
+                ii = gap_from[g]
+                jj = gap_to[g]
+                nb = jj if i == ii else ii
+                wg = w_star[n + 1, g]
+                w_out = s * wg
+                g_bar = 0.5 * (
+                    abs(mass_flow[n + 1, ii]) / area_2d[n, ii]
+                    + abs(mass_flow[n + 1, jj]) / area_2d[n, jj]
+                )
+                beta_eff = (
+                    beta_mixing * gap_beta_mult[g] + beta_grid_add[n, g]
+                ) * theta_mix_gap[n, g]
+                w_turb = beta_eff * g_bar * gap_width_2d[n, g]
+
+                c_turb = dzn * f_turb_mom * w_turb
+                a_lat += c_turb * inv_rho_a
+                rhs_lat += c_turb * u_ax[n + 1, nb]
+
+                if w_out >= 0.0:
+                    a_lat += dzn * w_out * inv_rho_a
+                else:
+                    rhs_lat += dzn * (-w_out) * u_ax[n + 1, nb]
+
+            m_mid = 0.5 * (m_in + m_old)
+            re = abs(m_mid) * dhi / max(ai * mu_mid, 1e-12)
+            f_darcy = friction_fn(re)
+            k_eff = k_grid_eff[n, i]
+
+            k_fric = (
+                0.5 * phi2_wall[n, i] * f_darcy * dzn / dhi
+                + 0.5 * phi2_grid[n, i] * k_eff
+            ) / (rho_mid * ai)
+
+            a_acc = abs(m_old) * inv_rho_a
+            a_f = 0.5 * k_fric * abs(m_mid)
+            a_time_m = dzn * inv_dt if is_transient else 0.0
+            a_out = 0.0
+            if is_top and out_k > 0.0:
+                m_out_scale = max(abs(m_old), 1e-6 * rho_out * ai)
+                a_out = 0.5 * phi2_out[i] * out_k * m_out_scale * inv_rho_a
+
+            a_m = max(a_acc + a_f + a_lat + a_out + a_time_m, 1e-6)
+
+            dp_force = a_bar * (pressure[n, i] - pressure[n + 1, i])
+            grav_force = rho_mid * gravity * ai * dzn
+            inlet_mom = (m_in * abs(m_in)) / max(rho_in * ai_in, 1e-12)
+            fric_in_term = 0.5 * k_fric * abs(m_mid) * m_in
+            time_rhs_m = dzn * inv_dt * mass_flow_old[n + 1, i] if is_transient else 0.0
+
+            rhs = dp_force - grav_force + inlet_mom + rhs_lat - fric_in_term + time_rhs_m
+            m_new = rhs / a_m
+            res = abs(m_new - m_old) / max(abs(m_old), 1e-9)
+            if res > local_max:
+                local_max = res
+
+            m_star[n + 1, i] = (1.0 - relax_m) * m_old + relax_m * m_new
+            d_ax[n, i] = relax_m * a_bar / a_m
+        res_ch[i] = local_max
+
+    for i in prange(n_ch):
+        for n in range(1, n_z + 1):
+            mass_flow[n, i] = m_star[n, i]
+    for g in prange(n_gap):
+        for n in range(1, n_z + 1):
+            cross_flow[n, g] = w_star[n, g]
+
+    max_mom_res = 0.0
+    for i in range(n_ch):
+        if res_ch[i] > max_mom_res:
+            max_mom_res = res_ch[i]
+    return d_ax, d_lat, max_mom_res
+
+
 @njit(cache=True)
 def _solve_energy_implicit_2d_kernel(
     dz: np.ndarray,
@@ -1030,6 +1613,144 @@ def _solve_energy_implicit_2d_kernel(
     return max_dh_rel
 
 
+@njit(cache=True, parallel=True)
+def _solve_energy_implicit_2d_kernel_colored_parallel(
+    dz: np.ndarray,
+    area_2d: np.ndarray,
+    gap_from: np.ndarray,
+    gap_to: np.ndarray,
+    gap_width_2d: np.ndarray,
+    gap_beta_mult: np.ndarray,
+    ch_gap_ptr: np.ndarray,
+    ch_gap_indices: np.ndarray,
+    ch_gap_sign: np.ndarray,
+    color_ptr: np.ndarray,
+    color_nodes: np.ndarray,
+    beta_grid_add: np.ndarray,
+    vane_force_coeff: np.ndarray,
+    vane_swirl_divfree: np.ndarray,
+    mass_flow: np.ndarray,
+    cross_flow: np.ndarray,
+    linear_power: np.ndarray,
+    enthalpy: np.ndarray,
+    density_old: np.ndarray,
+    enthalpy_old: np.ndarray,
+    pressure: np.ndarray,
+    pressure_old: np.ndarray,
+    theta_mix_gap: np.ndarray,
+    dh_eq_vd_gap: np.ndarray,
+    beta_mixing: float,
+    use_vane_thermal: bool,
+    inv_dt: float,
+    is_transient: bool,
+    max_gs_iter: int,
+    tol_gs: float,
+) -> float:
+    """Race-free multicolored Gauss-Seidel energy solver in parallel (prange) for 2D deformed meshes."""
+    n_z = dz.shape[0]
+    n_ch = area_2d.shape[1]
+    n_colors = color_ptr.shape[0] - 1
+    max_dh_rel = 0.0
+    diff_ch = np.empty(n_ch, dtype=np.float64)
+    h_old_plane = np.empty(n_ch, dtype=np.float64)
+
+    for n in range(n_z):
+        dzn = dz[n]
+        total_area_n = 0.0
+        m_plane_abs = 0.0
+        for i in range(n_ch):
+            h_old_plane[i] = enthalpy[n + 1, i]
+            total_area_n += area_2d[n, i]
+            m_plane_abs += abs(mass_flow[n + 1, i])
+            if enthalpy[n + 1, i] <= 0.0:
+                enthalpy[n + 1, i] = enthalpy[n, i]
+        g_plane = m_plane_abs / max(total_area_n, 1e-12)
+
+        for _ in range(max_gs_iter):
+            for c in range(n_colors):
+                c_start = color_ptr[c]
+                c_end = color_ptr[c + 1]
+                for k in prange(c_start, c_end):
+                    i = color_nodes[k]
+                    if is_transient:
+                        vol = area_2d[n, i] * dzn
+                        m_in_pos = mass_flow[n, i] if mass_flow[n, i] > 0.0 else 0.0
+                        diag = m_in_pos + vol * density_old[n + 1, i] * inv_dt
+                        rhs = (
+                            m_in_pos * enthalpy[n, i]
+                            + linear_power[n, i] * dzn
+                            + vol * density_old[n + 1, i] * enthalpy_old[n + 1, i] * inv_dt
+                            + vol * (pressure[n, i] - pressure_old[n, i]) * inv_dt
+                        )
+                    else:
+                        diag = mass_flow[n + 1, i]
+                        rhs = mass_flow[n, i] * enthalpy[n, i] + linear_power[n, i] * dzn
+
+                    for idx in range(ch_gap_ptr[i], ch_gap_ptr[i + 1]):
+                        g = ch_gap_indices[idx]
+                        s = ch_gap_sign[idx]
+                        ii = gap_from[g]
+                        jj = gap_to[g]
+                        nb = jj if i == ii else ii
+                        w = cross_flow[n + 1, g]
+                        g_bar = 0.5 * (
+                            abs(mass_flow[n + 1, ii]) / area_2d[n, ii]
+                            + abs(mass_flow[n + 1, jj]) / area_2d[n, jj]
+                        )
+                        beta_eff = (
+                            beta_mixing * gap_beta_mult[g] + beta_grid_add[n, g]
+                        ) * theta_mix_gap[n, g]
+                        w_turb = beta_eff * g_bar * gap_width_2d[n, g]
+                        if use_vane_thermal:
+                            c_swirl_s = vane_swirl_divfree[n, g]
+                            w += c_swirl_s * g_plane
+                            c_disp_s = abs(vane_force_coeff[n, g] * gap_width_2d[n, g] - c_swirl_s)
+                            w_turb += 0.5 * c_disp_s * g_bar
+                        w_out = s * w
+                        diag += dzn * w_turb
+                        rhs += dzn * w_turb * enthalpy[n + 1, nb]
+                        dh_vd = dh_eq_vd_gap[n, g]
+                        if dh_vd != 0.0:
+                            rhs += dzn * s * w_turb * dh_vd
+                        if is_transient:
+                            if w_out < 0.0:
+                                w_in = -w_out
+                                diag += dzn * w_in
+                                rhs += dzn * w_in * enthalpy[n + 1, nb]
+                        else:
+                            if w_out >= 0.0:
+                                diag += dzn * w_out
+                            else:
+                                rhs += dzn * (-w_out) * enthalpy[n + 1, nb]
+
+                    h_new = rhs / max(diag, 1e-12)
+                    if not math.isfinite(h_new):
+                        diff_ch[i] = math.nan
+                        enthalpy[n + 1, i] = math.nan
+                    else:
+                        diff_ch[i] = abs(h_new - enthalpy[n + 1, i]) / max(abs(h_new), 1.0)
+                        enthalpy[n + 1, i] = h_new
+
+            max_step = 0.0
+            for i in range(n_ch):
+                d = diff_ch[i]
+                if not math.isfinite(d):
+                    return math.nan
+                if d > max_step:
+                    max_step = d
+            if max_step < tol_gs:
+                break
+
+        for i in range(n_ch):
+            if not math.isfinite(enthalpy[n + 1, i]):
+                return math.nan
+            rel = abs(enthalpy[n + 1, i] - h_old_plane[i]) / max(abs(enthalpy[n + 1, i]), 1.0)
+            if rel > max_dh_rel:
+                max_dh_rel = rel
+
+    return max_dh_rel
+
+
 @njit(cache=True)
 def _compute_transient_mass_source_2d_kernel(
     dz: np.ndarray,
@@ -1061,6 +1782,76 @@ def _compute_transient_mass_source_2d_kernel(
     for n in range(n_z):
         dzn = dz[n]
         for i in range(n_ch):
+            vol = area_2d[n, i] * dzn
+            mass_accum[n, i] = vol * (density[n + 1, i] - density_old[n + 1, i]) * inv_dt
+            if use_comp:
+                p_cur = pressure[n, i]
+                p_lo = max(p_min, p_cur - dp_fd)
+                p_hi = min(p_max, p_cur + dp_fd)
+                dp_span = p_hi - p_lo
+                if dp_span > 1.0:
+                    h_cur = enthalpy[n + 1, i]
+                    r_lo_l = _interp_bilinear(rho_tab, p_lo, h_cur, p_min, dp, h_min, dh)
+                    r_hi_l = _interp_bilinear(rho_tab, p_hi, h_cur, p_min, dp, h_min, dh)
+                    drho_dp = (r_hi_l - r_lo_l) / dp_span
+                    al = void_fraction[n + 1, i] if two_phase else 0.0
+                    if two_phase and al > 1.0e-6:
+                        hf_lo = interp_1d(h_f_tab, p_lo, p_min, dp)
+                        hg_lo = interp_1d(h_g_tab, p_lo, p_min, dp)
+                        rf_lo = interp_1d(rho_f_tab, p_lo, p_min, dp)
+                        rg_lo = interp_1d(rho_g_tab, p_lo, p_min, dp)
+                        hf_hi = interp_1d(h_f_tab, p_hi, p_min, dp)
+                        hg_hi = interp_1d(h_g_tab, p_hi, p_min, dp)
+                        rf_hi = interp_1d(rho_f_tab, p_hi, p_min, dp)
+                        rg_hi = interp_1d(rho_g_tab, p_hi, p_min, dp)
+                        x_lo = min(1.0, max(0.0, (h_cur - hf_lo) / max(hg_lo - hf_lo, 1.0)))
+                        x_hi = min(1.0, max(0.0, (h_cur - hf_hi) / max(hg_hi - hf_hi, 1.0)))
+                        if x_lo > 0.0 or x_hi > 0.0:
+                            r_lo = 1.0 / (x_lo / max(rg_lo, 1e-6) + (1.0 - x_lo) / max(rf_lo, 1e-6))
+                            r_hi = 1.0 / (x_hi / max(rg_hi, 1e-6) + (1.0 - x_hi) / max(rf_hi, 1e-6))
+                            drho_2p = (r_hi - r_lo) / dp_span
+                            if drho_2p > drho_dp:
+                                drho_dp = drho_2p
+                    if drho_dp < 0.0:
+                        drho_dp = 0.0
+                    d_comp[n, i] = vol * drho_dp * inv_dt
+                else:
+                    d_comp[n, i] = 0.0
+            else:
+                d_comp[n, i] = 0.0
+
+
+@njit(cache=True, parallel=True)
+def _compute_transient_mass_source_2d_kernel_parallel(
+    dz: np.ndarray,
+    area_2d: np.ndarray,
+    density: np.ndarray,
+    density_old: np.ndarray,
+    pressure: np.ndarray,
+    enthalpy: np.ndarray,
+    void_fraction: np.ndarray,
+    rho_tab: np.ndarray,
+    h_f_tab: np.ndarray,
+    h_g_tab: np.ndarray,
+    rho_f_tab: np.ndarray,
+    rho_g_tab: np.ndarray,
+    p_min: float,
+    dp: float,
+    h_min: float,
+    dh: float,
+    inv_dt: float,
+    two_phase: bool,
+    use_comp: bool,
+    mass_accum: np.ndarray,
+    d_comp: np.ndarray,
+) -> None:
+    n_z = dz.shape[0]
+    n_ch = area_2d.shape[1]
+    dp_fd = max(100.0, 0.25 * dp)
+    p_max = p_min + dp * float(rho_f_tab.shape[0] - 1)
+    for i in prange(n_ch):
+        for n in range(n_z):
+            dzn = dz[n]
             vol = area_2d[n, i] * dzn
             mass_accum[n, i] = vol * (density[n + 1, i] - density_old[n + 1, i]) * inv_dt
             if use_comp:
@@ -1184,12 +1975,18 @@ def _compute_k_grid_eff_2d(
     friction_fn: FrictionKernel,
     dyn_grids: tuple[tuple[Callable[..., float], Any], ...],
     k_grid_buf: np.ndarray,
+    use_parallel: bool = False,
 ) -> np.ndarray:
     if not dyn_grids:
         return geom_k_grid
     k_grid_buf[:, :] = geom_k_grid
+    kern = (
+        _accumulate_dynamic_grid_k_2d_kernel_parallel
+        if use_parallel
+        else _accumulate_dynamic_grid_k_2d_kernel
+    )
     for grid_kernel, grid_params in dyn_grids:
-        _accumulate_dynamic_grid_k_2d_kernel(
+        kern(
             area_2d, dh_2d, mass_flow, viscosity, friction_fn, grid_params, grid_kernel, k_grid_buf
         )
     return k_grid_buf
@@ -1220,6 +2017,31 @@ def solve_steady_state_deformed(
     cancel_event: threading.Event | None = None,
 ) -> dict[str, float]:
     """Solve steady-state SIMPLE for 2D axially deformed geometry."""
+    with local_thread_context(
+        config.num_threads,
+        threading_layer=config.threading_layer,
+        guard_blas=config.guard_blas_threads,
+    ):
+        return _solve_steady_state_deformed_impl(
+            geom,
+            state,
+            fluid,
+            config,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+
+
+def _solve_steady_state_deformed_impl(
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+    fluid: FluidTable2D,
+    config: SolverConfig,
+    *,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, float]:
+    """Inner steady-state SIMPLE solver for 2D axially deformed geometry."""
     t_solve_start = time.perf_counter()
     n_z = geom.n_z
     n_ch = geom.n_ch
@@ -1287,6 +2109,7 @@ def solve_steady_state_deformed(
     use_void_drift = closures.use_void_drift
     use_vane_momentum = closures.use_vane_momentum
     use_vane_thermal = closures.use_vane_thermal
+    use_parallel = bool(config.parallel and n_ch >= max(1, int(config.min_channels_parallel)))
     eff_solver = _choose_linear_solver(geom, area_2d, config)
     coarse_topo = (
         build_coarse_topology(
@@ -1295,6 +2118,12 @@ def solve_steady_state_deformed(
         if eff_solver == "pcg_2level"
         else None
     )
+    color_ptr: np.ndarray | None = None
+    color_nodes: np.ndarray | None = None
+    if use_parallel:
+        color_ptr, color_nodes = build_graph_coloring_kernel(
+            n_ch, geom.gap_from, geom.gap_to, geom.ch_gap_ptr, geom.ch_gap_indices
+        )
     amg_cache: dict[str, Any] = {}
 
     viscosity = np.empty((n_z + 1, n_ch), dtype=np.float64)
@@ -1325,6 +2154,7 @@ def solve_steady_state_deformed(
         np.sum(np.abs(state.mass_flow[0, :])) / max(float(np.sum(area_2d[0, :])), 1.0e-12)
     )
 
+    t_iter_start = time.perf_counter()
     for it in range(1, config.max_outer_iter + 1):
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError(
@@ -1333,7 +2163,12 @@ def solve_steady_state_deformed(
         n_iter = it
 
         if config.two_phase:
-            _update_two_phase_properties_2d_kernel(
+            tp_kernel_2d = (
+                _update_two_phase_properties_2d_kernel_parallel
+                if use_parallel
+                else _update_two_phase_properties_2d_kernel
+            )
+            tp_kernel_2d(
                 area_2d, dh_2d, heated_2d,
                 state.pressure, state.enthalpy, state.mass_flow, state.linear_power,
                 state.density, state.temperature, viscosity,
@@ -1362,16 +2197,26 @@ def solve_steady_state_deformed(
                     closures.vd_fn, dh_eq_vd_gap,
                 )
         else:
-            _update_properties_2d_kernel(
+            sp_kernel_2d = (
+                _update_properties_2d_kernel_parallel
+                if use_parallel
+                else _update_properties_2d_kernel
+            )
+            sp_kernel_2d(
                 state.pressure, state.enthalpy, state.density, state.temperature, viscosity,
                 fluid.rho, fluid.temp, fluid.mu, fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
             )
 
         k_grid_eff = _compute_k_grid_eff_2d(
             area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
-            closures.friction_fn, dyn_grids, k_grid_eff_buf,
+            closures.friction_fn, dyn_grids, k_grid_eff_buf, use_parallel=use_parallel,
         )
-        d_ax, d_lat, res_m = _momentum_predictor_2d_kernel(
+        mom_kernel_2d = (
+            _momentum_predictor_2d_kernel_parallel
+            if use_parallel
+            else _momentum_predictor_2d_kernel
+        )
+        d_ax, d_lat, res_m = mom_kernel_2d(
             geom.dz, area_2d, dh_2d, k_grid_eff,
             geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
             geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_length,
@@ -1487,15 +2332,27 @@ def solve_steady_state_deformed(
         )
         res_p = max_dp / p_scale
 
-        res_h = _solve_energy_implicit_2d_kernel(
-            geom.dz, area_2d, geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_beta_mult,
-            geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
-            geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
-            state.mass_flow, state.cross_flow, state.linear_power, state.enthalpy,
-            empty_2d, empty_2d, state.pressure, empty_2d,
-            theta_mix_gap, dh_eq_vd_gap, config.beta_mixing, use_vane_thermal,
-            0.0, False, 250, 1.0e-13,
-        )
+        if use_parallel and color_ptr is not None and color_nodes is not None:
+            res_h = _solve_energy_implicit_2d_kernel_colored_parallel(
+                geom.dz, area_2d, geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_beta_mult,
+                geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
+                color_ptr, color_nodes,
+                geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
+                state.mass_flow, state.cross_flow, state.linear_power, state.enthalpy,
+                empty_2d, empty_2d, state.pressure, empty_2d,
+                theta_mix_gap, dh_eq_vd_gap, config.beta_mixing, use_vane_thermal,
+                0.0, False, 250, 1.0e-13,
+            )
+        else:
+            res_h = _solve_energy_implicit_2d_kernel(
+                geom.dz, area_2d, geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_beta_mult,
+                geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
+                geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
+                state.mass_flow, state.cross_flow, state.linear_power, state.enthalpy,
+                empty_2d, empty_2d, state.pressure, empty_2d,
+                theta_mix_gap, dh_eq_vd_gap, config.beta_mixing, use_vane_thermal,
+                0.0, False, 250, 1.0e-13,
+            )
 
         plenum_converged = (not use_plenum_mode) or (it >= 4 and res_plenum < config.tol_pressure)
         iter_converged = bool(
@@ -1524,8 +2381,15 @@ def solve_steady_state_deformed(
             converged = True
             break
 
+    iter_elapsed_s = time.perf_counter() - t_iter_start
+
     if config.two_phase:
-        _update_two_phase_properties_2d_kernel(
+        tp_post = (
+            _update_two_phase_properties_2d_kernel_parallel
+            if use_parallel
+            else _update_two_phase_properties_2d_kernel
+        )
+        tp_post(
             area_2d, dh_2d, heated_2d,
             state.pressure, state.enthalpy, state.mass_flow, state.linear_power,
             state.density, state.temperature, viscosity,
@@ -1537,7 +2401,8 @@ def solve_steady_state_deformed(
             fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
             config.gravity, closures.void_fn, closures.subcool_fn, closures.phi2_fn,
         )
-        _compute_dnbr_2d_kernel(
+        dnbr_post = _compute_dnbr_2d_kernel_parallel if use_parallel else _compute_dnbr_2d_kernel
+        dnbr_post(
             geom.dz, area_2d, dh_2d, wetted_2d, heated_2d, geom.k_grid,
             state.pressure, state.enthalpy, state.mass_flow, state.quality_eq, state.linear_power,
             geom.grid_tdc_eff, geom.f_chf_grid_override,
@@ -1546,7 +2411,8 @@ def solve_steady_state_deformed(
             state.chf, state.dnbr, state.f_chf_grid,
         )
     else:
-        _update_properties_2d_kernel(
+        sp_post = _update_properties_2d_kernel_parallel if use_parallel else _update_properties_2d_kernel
+        sp_post(
             state.pressure, state.enthalpy, state.density, state.temperature, viscosity,
             fluid.rho, fluid.temp, fluid.mu, fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
         )
@@ -1556,9 +2422,14 @@ def solve_steady_state_deformed(
 
     k_grid_eff = _compute_k_grid_eff_2d(
         area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
-        closures.friction_fn, dyn_grids, k_grid_eff_buf,
+        closures.friction_fn, dyn_grids, k_grid_eff_buf, use_parallel=use_parallel,
     )
-    _compute_hydraulic_diagnostics_2d_kernel(
+    diag_post = (
+        _compute_hydraulic_diagnostics_2d_kernel_parallel
+        if use_parallel
+        else _compute_hydraulic_diagnostics_2d_kernel
+    )
+    diag_post(
         geom.dz, area_2d, dh_2d, k_grid_eff,
         geom.inlet_k_loss, geom.inlet_blocked, geom.outlet_k_loss, geom.outlet_blocked,
         state.pressure, state.mass_flow, state.density, viscosity,
@@ -1588,6 +2459,8 @@ def solve_steady_state_deformed(
         "max_velocity": float(np.max(state.axial_velocity)),
         "delta_p_core": float(np.mean(state.pressure_drop_total[-1, :])),
         "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
+        "iterative_solve_time_s": float(iter_elapsed_s),
+        "solve_time_s": float(time.perf_counter() - t_solve_start),
     }
     if config.two_phase:
         metrics["max_void"] = float(np.max(state.void_fraction))
@@ -1607,6 +2480,35 @@ def solve_transient_step_deformed(
     cancel_event: threading.Event | None = None,
 ) -> dict[str, float]:
     """Solve one Backward Euler transient step for 2D axially deformed geometry."""
+    with local_thread_context(
+        config.num_threads,
+        threading_layer=config.threading_layer,
+        guard_blas=config.guard_blas_threads,
+    ):
+        return _solve_transient_step_deformed_impl(
+            geom,
+            state,
+            state_old,
+            fluid,
+            config,
+            dt,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+
+
+def _solve_transient_step_deformed_impl(
+    geom: SubchannelGeometry,
+    state: SubchannelState,
+    state_old: SubchannelState,
+    fluid: FluidTable2D,
+    config: SolverConfig,
+    dt: float,
+    *,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, float]:
+    """Inner Backward Euler transient step for 2D axially deformed geometry."""
     if dt <= 0.0 or not np.isfinite(dt):
         raise ValueError(f"dt must be finite and > 0 s, got {dt}.")
     t_solve_start = time.perf_counter()
@@ -1655,6 +2557,7 @@ def solve_transient_step_deformed(
     use_void_drift = closures.use_void_drift
     use_vane_momentum = closures.use_vane_momentum
     use_vane_thermal = closures.use_vane_thermal
+    use_parallel = bool(config.parallel and n_ch >= max(1, int(config.min_channels_parallel)))
     eff_solver = _choose_linear_solver(geom, area_2d, config)
     coarse_topo = (
         build_coarse_topology(
@@ -1663,6 +2566,12 @@ def solve_transient_step_deformed(
         if eff_solver == "pcg_2level"
         else None
     )
+    color_ptr: np.ndarray | None = None
+    color_nodes: np.ndarray | None = None
+    if use_parallel:
+        color_ptr, color_nodes = build_graph_coloring_kernel(
+            n_ch, geom.gap_from, geom.gap_to, geom.ch_gap_ptr, geom.ch_gap_indices
+        )
     amg_cache: dict[str, Any] = {}
 
     viscosity = np.empty((n_z + 1, n_ch), dtype=np.float64)
@@ -1712,6 +2621,7 @@ def solve_transient_step_deformed(
     n_iter = 0
     rho_relax = float(np.clip(config.transient_relax_rho, 0.1, 1.0))
 
+    t_iter_start = time.perf_counter()
     for it in range(1, max_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
             raise SimulationCancelledError(
@@ -1721,7 +2631,12 @@ def solve_transient_step_deformed(
         rho_prev[:, :] = state.density
 
         if config.two_phase:
-            _update_two_phase_properties_2d_kernel(
+            tp_kernel_2d = (
+                _update_two_phase_properties_2d_kernel_parallel
+                if use_parallel
+                else _update_two_phase_properties_2d_kernel
+            )
+            tp_kernel_2d(
                 area_2d, dh_2d, heated_2d,
                 state.pressure, state.enthalpy, state.mass_flow, state.linear_power,
                 state.density, state.temperature, viscosity,
@@ -1752,7 +2667,12 @@ def solve_transient_step_deformed(
                     closures.vd_fn, dh_eq_vd_gap,
                 )
         else:
-            _update_properties_2d_kernel(
+            sp_kernel_2d = (
+                _update_properties_2d_kernel_parallel
+                if use_parallel
+                else _update_properties_2d_kernel
+            )
+            sp_kernel_2d(
                 state.pressure, state.enthalpy, state.density, state.temperature, viscosity,
                 fluid.rho, fluid.temp, fluid.mu, fluid.p_min, fluid.dp, fluid.h_min, fluid.dh,
             )
@@ -1782,9 +2702,14 @@ def solve_transient_step_deformed(
 
         k_grid_eff = _compute_k_grid_eff_2d(
             area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
-            closures.friction_fn, dyn_grids, k_grid_eff_buf,
+            closures.friction_fn, dyn_grids, k_grid_eff_buf, use_parallel=use_parallel,
         )
-        d_ax, d_lat, res_m = _momentum_predictor_2d_kernel(
+        mom_kernel_2d = (
+            _momentum_predictor_2d_kernel_parallel
+            if use_parallel
+            else _momentum_predictor_2d_kernel
+        )
+        d_ax, d_lat, res_m = mom_kernel_2d(
             geom.dz, area_2d, dh_2d, k_grid_eff,
             geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
             geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_length,
@@ -1811,7 +2736,12 @@ def solve_transient_step_deformed(
             d_in.fill(0.0)
             res_plenum = 0.0
 
-        _compute_transient_mass_source_2d_kernel(
+        mass_src_2d = (
+            _compute_transient_mass_source_2d_kernel_parallel
+            if use_parallel
+            else _compute_transient_mass_source_2d_kernel
+        )
+        mass_src_2d(
             geom.dz, area_2d, state.density, state_old.density,
             state.pressure, state.enthalpy, state.void_fraction,
             fluid.rho, fluid.h_f, fluid.h_g, fluid.rho_f, fluid.rho_g,
@@ -1928,15 +2858,27 @@ def solve_transient_step_deformed(
         )
         res_p = max_dp / p_scale
 
-        res_h = _solve_energy_implicit_2d_kernel(
-            geom.dz, area_2d, geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_beta_mult,
-            geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
-            geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
-            state.mass_flow, state.cross_flow, state.linear_power, state.enthalpy,
-            state_old.density, state_old.enthalpy, state.pressure, state_old.pressure,
-            theta_mix_gap, dh_eq_vd_gap, config.beta_mixing, use_vane_thermal,
-            inv_dt, True, 250, 1.0e-13,
-        )
+        if use_parallel and color_ptr is not None and color_nodes is not None:
+            res_h = _solve_energy_implicit_2d_kernel_colored_parallel(
+                geom.dz, area_2d, geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_beta_mult,
+                geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
+                color_ptr, color_nodes,
+                geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
+                state.mass_flow, state.cross_flow, state.linear_power, state.enthalpy,
+                state_old.density, state_old.enthalpy, state.pressure, state_old.pressure,
+                theta_mix_gap, dh_eq_vd_gap, config.beta_mixing, use_vane_thermal,
+                inv_dt, True, 250, 1.0e-13,
+            )
+        else:
+            res_h = _solve_energy_implicit_2d_kernel(
+                geom.dz, area_2d, geom.gap_from, geom.gap_to, gap_w_2d, geom.gap_beta_mult,
+                geom.ch_gap_ptr, geom.ch_gap_indices, geom.ch_gap_sign,
+                geom.beta_grid_add, geom.vane_force_coeff, geom.vane_swirl_divfree,
+                state.mass_flow, state.cross_flow, state.linear_power, state.enthalpy,
+                state_old.density, state_old.enthalpy, state.pressure, state_old.pressure,
+                theta_mix_gap, dh_eq_vd_gap, config.beta_mixing, use_vane_thermal,
+                inv_dt, True, 250, 1.0e-13,
+            )
 
         if not (
             math.isfinite(res_p)
@@ -2004,6 +2946,8 @@ def solve_transient_step_deformed(
             converged = True
             break
 
+    iter_elapsed_s = time.perf_counter() - t_iter_start
+
     all_main_finite = bool(
         np.all(np.isfinite(state.pressure))
         and np.all(np.isfinite(state.enthalpy))
@@ -2033,6 +2977,8 @@ def solve_transient_step_deformed(
             "k_loss_total_mean": float("nan"),
             "has_flow_reversal": 0.0,
             "has_superheat": 0.0,
+            "iterative_solve_time_s": float(iter_elapsed_s),
+            "solve_time_s": float(time.perf_counter() - t_solve_start),
         }
 
     has_rev, min_m, has_sup, max_dh_sup = _check_transient_envelope_2d_kernel(
@@ -2048,7 +2994,8 @@ def solve_transient_step_deformed(
         )
 
     if config.two_phase:
-        _compute_dnbr_2d_kernel(
+        dnbr_tr = _compute_dnbr_2d_kernel_parallel if use_parallel else _compute_dnbr_2d_kernel
+        dnbr_tr(
             geom.dz, area_2d, dh_2d, wetted_2d, heated_2d, geom.k_grid,
             state.pressure, state.enthalpy, state.mass_flow, state.quality_eq, state.linear_power,
             geom.grid_tdc_eff, geom.f_chf_grid_override,
@@ -2063,9 +3010,14 @@ def solve_transient_step_deformed(
 
     k_grid_eff = _compute_k_grid_eff_2d(
         area_2d, dh_2d, geom.k_grid, state.mass_flow, viscosity,
-        closures.friction_fn, dyn_grids, k_grid_eff_buf,
+        closures.friction_fn, dyn_grids, k_grid_eff_buf, use_parallel=use_parallel,
     )
-    _compute_hydraulic_diagnostics_2d_kernel(
+    diag_tr = (
+        _compute_hydraulic_diagnostics_2d_kernel_parallel
+        if use_parallel
+        else _compute_hydraulic_diagnostics_2d_kernel
+    )
+    diag_tr(
         geom.dz, area_2d, dh_2d, k_grid_eff,
         geom.inlet_k_loss, geom.inlet_blocked, geom.outlet_k_loss, geom.outlet_blocked,
         state.pressure, state.mass_flow, state.density, viscosity,
@@ -2101,6 +3053,8 @@ def solve_transient_step_deformed(
         "k_loss_total_mean": float(np.mean(state.loss_coeff_cum[-1, :])),
         "has_flow_reversal": 1.0 if has_rev else 0.0,
         "has_superheat": 1.0 if has_sup else 0.0,
+        "iterative_solve_time_s": float(iter_elapsed_s),
+        "solve_time_s": float(time.perf_counter() - t_solve_start),
     }
     if config.two_phase:
         out_metrics["max_void"] = float(np.max(state.void_fraction))

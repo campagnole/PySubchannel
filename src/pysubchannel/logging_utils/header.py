@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.metadata
 import os
 import platform
+import shlex
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -35,7 +36,24 @@ _CORE_PACKAGES: tuple[tuple[str, str], ...] = (
     ("pyprecice", "pyprecice"),
     ("fmpy", "fmpy"),
     ("pythonfmu", "pythonfmu"),
+    ("mpi4py", "mpi4py"),
 )
+
+
+def format_command_line(argv: Sequence[str] | None = None) -> str:
+    """Format an argv sequence (or `PYSUBCHANNEL_COMMAND_LINE` / `sys.argv`) safely."""
+    if argv is None:
+        env_cmd = os.environ.get("PYSUBCHANNEL_COMMAND_LINE", "").strip()
+        if env_cmd:
+            return env_cmd
+        argv = sys.argv
+    tokens = [str(tok) for tok in argv if str(tok) != ""]
+    if not tokens:
+        return "pysubchannel"
+    try:
+        return shlex.join(tokens)
+    except Exception:  # noqa: BLE001
+        return " ".join(tokens)
 
 
 @dataclass(frozen=True)
@@ -66,6 +84,7 @@ class DiagnosticHeaderInfo:
     gui_framework: str = "PySubchannel Web GUI (Python stdlib http.server + HTML/JS)"
     package_versions: Mapping[str, str] = field(default_factory=dict)
     context: str = "simulation"
+    command_line: str = ""
     run_name: str | None = None
     run_number: str | None = None
     mode: str | None = None
@@ -131,6 +150,7 @@ def _detect_package_versions() -> dict[str, str]:
 def collect_diagnostic_info(
     *,
     context: str = "simulation",
+    command_line: str | None = None,
     run_name: str | None = None,
     run_number: str | None = None,
     mode: str | None = None,
@@ -169,6 +189,11 @@ def collect_diagnostic_info(
         python_executable=sys.executable,
         package_versions=_detect_package_versions(),
         context=context,
+        command_line=(
+            command_line.strip()
+            if (command_line is not None and command_line.strip())
+            else format_command_line()
+        ),
         run_name=run_name,
         run_number=run_number,
         mode=mode,
@@ -186,6 +211,7 @@ def format_diagnostic_header(
     *,
     width: int = 86,
     context: str = "simulation",
+    command_line: str | None = None,
     run_name: str | None = None,
     run_number: str | None = None,
     mode: str | None = None,
@@ -201,6 +227,7 @@ def format_diagnostic_header(
     if info is None:
         info = collect_diagnostic_info(
             context=context,
+            command_line=command_line,
             run_name=run_name,
             run_number=run_number,
             mode=mode,
@@ -235,6 +262,8 @@ def format_diagnostic_header(
         lines.append(f"  {'Run Identifier':<20}: {run_lbl}")
     if info.mode:
         lines.append(f"  {'Execution Mode':<20}: {info.mode}")
+    if info.command_line:
+        lines.append(f"  {'Command Line':<20}: {info.command_line}")
 
     lines.extend(
         [

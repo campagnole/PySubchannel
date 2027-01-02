@@ -332,7 +332,7 @@ def test_ai_cli_discovery_validation_dry_run_and_summary_json(
     assert cli_main(["list-models", "--json"]) == 0
     lm = json.loads(capsys.readouterr().out)
     assert lm["status"] == "ok"
-    assert lm["pysubchannel_version"] == "0.6.0"
+    assert lm["pysubchannel_version"] == "0.6.1"
     assert len(lm["categories"]) == 14
     assert "chexal_lellouche" in {m["name"] for m in lm["models"]["void_fraction"]}
 
@@ -496,8 +496,8 @@ def test_public_oss_hygiene_v060() -> None:
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     m_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', pyproject_text)
     assert m_ver is not None, "Could not find project version in pyproject.toml"
-    assert m_ver.group(1) == "0.6.0"
-    assert pysubchannel.__version__ == "0.6.0"
+    assert m_ver.group(1) == "0.6.1"
+    assert pysubchannel.__version__ == "0.6.1"
 
     # Purged legacy & publication artifacts must not exist
     for removed_rel in (

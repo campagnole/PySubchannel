@@ -503,6 +503,24 @@ def _sim_to_form_state(sim: SimulationInput, raw: Mapping[str, Any]) -> dict[str
         "relax_axial_flow": float(s.relax_axial_flow),
         "relax_crossflow": float(s.relax_crossflow),
         "relax_pressure": float(s.relax_pressure),
+        # Parallel (local shared-memory + OpenMPI distributed)
+        "parallel_mode": sim.parallel.mode,
+        "parallel_threads": sim.parallel.threads,
+        "parallel_threading_layer": sim.parallel.threading_layer,
+        "parallel_min_channels": int(sim.parallel.min_channels_parallel),
+        "parallel_min_rods": int(sim.parallel.min_rods_parallel),
+        "parallel_guard_blas": bool(sim.parallel.guard_blas_threads),
+        "mpi_enabled": bool(sim.parallel.mpi.enabled),
+        "mpi_ranks": int(sim.parallel.mpi.ranks),
+        "mpi_partitioner": sim.parallel.mpi.partitioner,
+        "mpi_launcher": sim.parallel.mpi.launcher,
+        "mpi_hostfile": sim.parallel.mpi.hostfile or "",
+        "mpi_map_by": sim.parallel.mpi.map_by or "",
+        "mpi_bind_to": sim.parallel.mpi.bind_to or "",
+        "mpi_oversubscribe": bool(sim.parallel.mpi.oversubscribe),
+        "mpi_wsl_distro": sim.parallel.mpi.wsl_distro or "",
+        "mpi_vtk_distributed": bool(sim.parallel.mpi.vtk_distributed),
+        "mpi_auto_launch": bool(sim.parallel.mpi.auto_launch),
         # Core
         "core_symmetry": "quarter",
         "core_fidelity": "lumped_1ch",
@@ -1645,6 +1663,104 @@ def patch_yaml_from_form(
         sv.pop("inlet_bc_mode", None)
         sv.pop("linear_solver", None)
     doc["solver"] = sv
+
+    # 8b. parallel (local threading & OpenMPI distributed execution)
+    _par_keys = (
+        "parallel_mode",
+        "parallel_threads",
+        "parallel_threading_layer",
+        "parallel_min_channels",
+        "parallel_min_rods",
+        "parallel_guard_blas",
+        "mpi_enabled",
+        "mpi_ranks",
+        "mpi_partitioner",
+        "mpi_launcher",
+        "mpi_hostfile",
+        "mpi_map_by",
+        "mpi_bind_to",
+        "mpi_oversubscribe",
+        "mpi_wsl_distro",
+        "mpi_vtk_distributed",
+        "mpi_auto_launch",
+    )
+    if any(k in form_state for k in _par_keys):
+        par_d = (
+            copy.deepcopy(dict(doc.get("parallel") or {}))
+            if isinstance(doc.get("parallel"), Mapping)
+            else {}
+        )
+        mpi_d = (
+            dict(par_d.get("mpi") or {})
+            if isinstance(par_d.get("mpi"), Mapping)
+            else {}
+        )
+        if "parallel_mode" in form_state and _opt_str(form_state["parallel_mode"]):
+            par_d["mode"] = _opt_str(form_state["parallel_mode"]).lower()
+        if "parallel_threads" in form_state:
+            pt = _opt_float(form_state["parallel_threads"])
+            if pt is not None and int(pt) >= 1:
+                par_d["threads"] = int(pt)
+            else:
+                par_d.pop("threads", None)
+        if "parallel_threading_layer" in form_state and _opt_str(form_state["parallel_threading_layer"]):
+            par_d["threading_layer"] = _opt_str(form_state["parallel_threading_layer"]).lower()
+        if "parallel_min_channels" in form_state and form_state["parallel_min_channels"] not in (None, ""):
+            par_d["min_channels_parallel"] = max(1, int(form_state["parallel_min_channels"]))
+        if "parallel_min_rods" in form_state and form_state["parallel_min_rods"] not in (None, ""):
+            par_d["min_rods_parallel"] = max(1, int(form_state["parallel_min_rods"]))
+        if "parallel_guard_blas" in form_state:
+            par_d["guard_blas_threads"] = bool(form_state["parallel_guard_blas"])
+
+        if "mpi_enabled" in form_state:
+            mpi_d["enabled"] = bool(form_state["mpi_enabled"])
+        if "mpi_ranks" in form_state and form_state["mpi_ranks"] not in (None, ""):
+            mpi_d["ranks"] = max(1, int(form_state["mpi_ranks"]))
+        if "mpi_partitioner" in form_state and _opt_str(form_state["mpi_partitioner"]):
+            mpi_d["partitioner"] = _opt_str(form_state["mpi_partitioner"]).lower()
+        if "mpi_launcher" in form_state and _opt_str(form_state["mpi_launcher"]):
+            mpi_d["launcher"] = _opt_str(form_state["mpi_launcher"]).lower()
+        for fk, yk in (
+            ("mpi_hostfile", "hostfile"),
+            ("mpi_map_by", "map_by"),
+            ("mpi_bind_to", "bind_to"),
+            ("mpi_wsl_distro", "wsl_distro"),
+        ):
+            if fk in form_state:
+                sv_s = _opt_str(form_state[fk])
+                if sv_s:
+                    mpi_d[yk] = sv_s
+                else:
+                    mpi_d.pop(yk, None)
+        for fk, yk in (
+            ("mpi_oversubscribe", "oversubscribe"),
+            ("mpi_vtk_distributed", "vtk_distributed"),
+            ("mpi_auto_launch", "auto_launch"),
+        ):
+            if fk in form_state:
+                mpi_d[yk] = bool(form_state[fk])
+
+        if mpi_d.get("enabled") or int(mpi_d.get("ranks", 1)) > 1 or any(
+            mpi_d.get(k) for k in ("hostfile", "map_by", "bind_to", "wsl_distro", "oversubscribe", "vtk_distributed", "auto_launch")
+        ) or mpi_d.get("partitioner", "auto") != "auto" or mpi_d.get("launcher", "auto") != "auto":
+            par_d["mpi"] = mpi_d
+        else:
+            par_d.pop("mpi", None)
+
+        # Keep YAML tidy when everything is purely at defaults
+        is_default_par = (
+            par_d.get("mode", "auto") == "auto"
+            and "threads" not in par_d
+            and par_d.get("threading_layer", "default") == "default"
+            and int(par_d.get("min_channels_parallel", 64)) == 64
+            and int(par_d.get("min_rods_parallel", 64)) == 64
+            and bool(par_d.get("guard_blas_threads", True)) is True
+            and "mpi" not in par_d
+        )
+        if is_default_par and "parallel" not in raw_loaded:
+            doc.pop("parallel", None)
+        elif par_d:
+            doc["parallel"] = par_d
 
     # 9. transient
     if "transient_enabled" in form_state:

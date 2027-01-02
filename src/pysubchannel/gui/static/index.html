@@ -13,7 +13,7 @@
       <div class="pb-brand">
         <span class="brand-dot" aria-hidden="true"></span>
         <strong>PySubchannel</strong>
-        <span id="app-version" class="version-badge">v0.6.0</span>
+        <span id="app-version" class="version-badge">v0.6.1</span>
       </div>
       <button type="button" id="workdir-btn" class="pb-workdir-btn" title="Choose working directory (where NAME_RES folders are saved)">
         <span class="pb-workdir-ico">📁</span>
@@ -173,6 +173,10 @@
               <div class="field">
                 <label for="opt-workers">Workers</label>
                 <input id="opt-workers" type="number" min="1" max="16" step="1" value="1" />
+              </div>
+              <div class="field">
+                <label for="opt-threads-per-worker">Threads / worker</label>
+                <input id="opt-threads-per-worker" type="number" min="1" max="64" step="1" placeholder="auto" />
               </div>
               <div class="field">
                 <label for="opt-lim-dnbr">Min. DNBR limit</label>
@@ -1453,6 +1457,7 @@
             <button type="button" class="adv-tab" data-adv-tab="grid" role="tab" aria-selected="false">Grid</button>
             <button type="button" class="adv-tab" data-adv-tab="physics" role="tab" aria-selected="false">Physics</button>
             <button type="button" class="adv-tab" data-adv-tab="solver" role="tab" aria-selected="false">Solver</button>
+            <button type="button" class="adv-tab" data-adv-tab="parallel" role="tab" aria-selected="false">Parallel</button>
           </div>
 
           <!-- Sub-panel 1: Modular Materials (materials.yaml) & 1D Rod -->
@@ -1729,6 +1734,147 @@
             </div>
           </div>
 
+          <!-- Sub-panel 5: Parallel Computing (Local Threads & Distributed OpenMPI) -->
+          <div class="adv-pane hidden" id="adv-pane-parallel" data-adv-pane="parallel">
+            <div id="parallel-env-card" class="adv-audit-card">
+              Detecting CPU cores, Numba threads, and OpenMPI environment...
+            </div>
+            <div class="adv-inline-row" style="margin-bottom:6px;">
+              <button type="button" id="parallel-refresh-env-btn" class="btn-mini">
+                Refresh Environment
+              </button>
+            </div>
+
+            <div class="field-grid advanced-grid">
+              <div class="field field-full adv-subhead">Local Shared-Memory (Numba prange)</div>
+              <div class="field">
+                <label for="parallel_mode">Execution mode</label>
+                <select id="parallel_mode" name="parallel_mode">
+                  <option value="auto" selected>Auto</option>
+                  <option value="serial">Serial (1 thread)</option>
+                  <option value="local">Local (Numba threads)</option>
+                  <option value="mpi">Distributed (OpenMPI)</option>
+                  <option value="hybrid">Hybrid (OpenMPI × Threads)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="parallel_threads">Threads / rank</label>
+                <input id="parallel_threads" name="parallel_threads" type="number" min="1" max="256" step="1" placeholder="auto" />
+              </div>
+              <div class="field">
+                <label for="parallel_threading_layer">Numba layer</label>
+                <select id="parallel_threading_layer" name="parallel_threading_layer">
+                  <option value="default" selected>default</option>
+                  <option value="workqueue">workqueue</option>
+                  <option value="omp">omp</option>
+                  <option value="tbb">tbb</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="parallel_min_channels">Min. ch. prange</label>
+                <input id="parallel_min_channels" name="parallel_min_channels" type="number" min="1" max="10000" step="1" value="64" />
+              </div>
+              <div class="field">
+                <label for="parallel_min_rods">Min. rods prange</label>
+                <input id="parallel_min_rods" name="parallel_min_rods" type="number" min="1" max="10000" step="1" value="64" />
+              </div>
+              <div class="field" style="display:flex;align-items:flex-end;">
+                <label class="ctrl-check">
+                  <input id="parallel_guard_blas" name="parallel_guard_blas" type="checkbox" checked />
+                  <span>Guard BLAS/OMP threads</span>
+                </label>
+              </div>
+
+              <div class="field field-full adv-subhead">Distributed OpenMPI (2D Domain Decomposition)</div>
+              <div class="field" style="display:flex;align-items:flex-end;">
+                <label class="ctrl-check">
+                  <input id="mpi_enabled" name="mpi_enabled" type="checkbox" />
+                  <span>Enable OpenMPI</span>
+                </label>
+              </div>
+              <div class="field">
+                <label for="mpi_ranks">MPI ranks (-np)</label>
+                <input id="mpi_ranks" name="mpi_ranks" type="number" min="1" max="4096" step="1" value="1" />
+              </div>
+              <div class="field">
+                <label for="mpi_partitioner">Partitioner</label>
+                <select id="mpi_partitioner" name="mpi_partitioner">
+                  <option value="auto" selected>auto (assembly / BFS)</option>
+                  <option value="coarse_group">coarse_group (assemblies)</option>
+                  <option value="graph_bfs">graph_bfs (wavefront)</option>
+                  <option value="contiguous">contiguous (1D blocks)</option>
+                  <option value="metis">metis (optional pymetis)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="mpi_launcher">MPI launcher</label>
+                <select id="mpi_launcher" name="mpi_launcher">
+                  <option value="auto" selected>auto</option>
+                  <option value="mpirun">mpirun</option>
+                  <option value="mpiexec">mpiexec</option>
+                  <option value="srun">srun (SLURM)</option>
+                  <option value="wsl_mpirun">wsl_mpirun (Windows WSL)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="mpi_hostfile">Hostfile (optional)</label>
+                <input id="mpi_hostfile" name="mpi_hostfile" type="text" placeholder="e.g., hosts.txt" />
+              </div>
+              <div class="field">
+                <label for="mpi_wsl_distro">WSL distro (optional)</label>
+                <input id="mpi_wsl_distro" name="mpi_wsl_distro" type="text" placeholder="default distro" />
+              </div>
+              <div class="field">
+                <label for="mpi_map_by">OpenMPI --map-by</label>
+                <input id="mpi_map_by" name="mpi_map_by" type="text" placeholder="e.g., ppr:2:socket" />
+              </div>
+              <div class="field">
+                <label for="mpi_bind_to">OpenMPI --bind-to</label>
+                <input id="mpi_bind_to" name="mpi_bind_to" type="text" placeholder="e.g., core" />
+              </div>
+              <div class="field field-full">
+                <label class="ctrl-check">
+                  <input id="mpi_oversubscribe" name="mpi_oversubscribe" type="checkbox" />
+                  <span>OpenMPI <code>--oversubscribe</code></span>
+                </label>
+                <label class="ctrl-check">
+                  <input id="mpi_vtk_distributed" name="mpi_vtk_distributed" type="checkbox" />
+                  <span>Distributed ParaView VTK (<code>.pvtu</code> + per-rank <code>.vtu</code>)</span>
+                </label>
+                <label class="ctrl-check">
+                  <input id="mpi_auto_launch" name="mpi_auto_launch" type="checkbox" />
+                  <span>Auto-launch via <code>mpirun</code> / WSL on Run</span>
+                </label>
+              </div>
+
+              <div class="field field-full adv-subhead">HPC Batch Job Script Generator</div>
+              <div class="field">
+                <label for="hpc_scheduler">Scheduler</label>
+                <select id="hpc_scheduler">
+                  <option value="slurm" selected>SLURM (.sbatch)</option>
+                  <option value="pbs">PBS / Torque (.pbs)</option>
+                  <option value="openmpi">OpenMPI Shell (.sh)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="hpc_nodes">Nodes</label>
+                <input id="hpc_nodes" type="number" min="1" max="512" step="1" value="1" />
+              </div>
+              <div class="field field-full adv-inline-row">
+                <button type="button" id="parallel-gen-jobscript-btn" class="btn-mini">
+                  Generate Job Script
+                </button>
+                <button type="button" id="parallel-copy-jobscript-btn" class="btn-mini hidden">
+                  Copy
+                </button>
+                <button type="button" id="parallel-download-jobscript-btn" class="btn-mini hidden">
+                  Download
+                </button>
+              </div>
+            </div>
+            <pre id="parallel-jobscript-preview" class="dak-deck-preview hidden" style="margin-top:6px;max-height:200px;"></pre>
+          </div>
+
           <div class="adv-footer-bar">
             <button type="button" id="adv-reset-btn" class="btn-mini">Restore defaults</button>
             <button type="button" id="adv-open-yaml-tpl-btn" class="btn-mini">
@@ -1916,7 +2062,7 @@
         <div id="empty-state" class="empty-state">
           <div class="welcome-card">
             <div class="welcome-hero">
-              <h3>Welcome to PySubchannel <span id="welcome-version" class="version-badge">v0.6.0</span></h3>
+              <h3>Welcome to PySubchannel <span id="welcome-version" class="version-badge">v0.6.1</span></h3>
               <p>Open a <code>.yaml</code> file, browse examples organized by topic, or create a new case. Results are saved automatically in <code>&lt;workdir&gt;/NAME_RES/</code>.</p>
               <div class="welcome-actions">
                 <button type="button" id="welcome-open-btn" class="btn-primary">Open .yaml File...</button>

@@ -503,3 +503,20 @@ def test_coupling_optional_imports_are_lazy() -> None:
             if func_name is None and root_pkg in optional_pkgs:
                 violations.append(f"{py_file.relative_to(coupling_dir)}: forbidden top-level import '{target}'")
     assert not violations, "Non-lazy optional imports in coupling/:\n" + "\n".join(violations)
+
+
+def test_mpi_optional_imports_are_lazy() -> None:
+    """Ensure optional MPI/partitioner dependencies (`mpi4py`, `pymetis`) are strictly lazy."""
+    optional_mpi_pkgs = frozenset({"mpi4py", "pymetis"})
+    violations: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        mod_name = _module_name_from_path(py_file)
+        for target, func_name, in_njit in _iter_imports_with_scope(tree, mod_name):
+            root_pkg = target.split(".")[0]
+            if root_pkg in optional_mpi_pkgs and (func_name is None or in_njit):
+                violations.append(
+                    f"{mod_name} (scope={func_name or 'top-level'}, njit={in_njit}): "
+                    f"forbidden non-lazy optional import '{target}'"
+                )
+    assert not violations, "Non-lazy optional MPI imports:\n" + "\n".join(violations)

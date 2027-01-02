@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 
 from pysubchannel.backends.base import SolverConfig
+from pysubchannel.backends.parallel import MPIParallelConfig, ParallelConfig
 from pysubchannel.benchmarks.psbt import PSBT_B5_RUN_5_1121, PSBT_S1_CASES
 from pysubchannel.core.builders import get_standard_guide_tube_positions
 from pysubchannel.core.core_map import VALID_FIDELITIES
@@ -84,6 +85,8 @@ from pysubchannel.io.schema import (
     OPERATING_CORE_FIELDS,
     OPERATING_PSBT_FIELDS,
     OUTPUTS_FIELDS,
+    PARALLEL_FIELDS,
+    PARALLEL_MPI_FIELDS,
     PSBT_GEOMETRY_FIELDS,
     ROOT_SPEC,
     SOLVER_FIELDS,
@@ -763,6 +766,7 @@ class SimulationInput:
     fluid: FluidInput = field(default_factory=FluidInput)
     fuel: FuelInput = field(default_factory=FuelInput)
     solver: SolverConfig = field(default_factory=SolverConfig)
+    parallel: ParallelConfig = field(default_factory=ParallelConfig)
     limits: LimitsInput = field(default_factory=LimitsInput)
     outputs: OutputsInput = field(default_factory=OutputsInput)
     transient: TransientInput | None = None
@@ -4772,6 +4776,143 @@ def _parse_solver(
     )
 
 
+def _parse_parallel(
+    root: Mapping[str, Any],
+    solver_cfg: SolverConfig,
+    line_map: Mapping[str, int],
+    issues: list[InputIssue],
+) -> tuple[ParallelConfig, SolverConfig]:
+    sec = _extract_section(root, "parallel", TOP_LEVEL_SCHEMA["parallel"], "parallel", line_map, issues)
+    if not sec:
+        # Preserve backwards compatibility with legacy `solver.parallel: false`
+        if not solver_cfg.parallel:
+            return ParallelConfig(mode="serial"), solver_cfg
+        return ParallelConfig(), solver_cfg
+
+    mode = _validate_enum(sec, "mode", PARALLEL_FIELDS["mode"], "parallel.mode", line_map, issues, default="auto") or "auto"
+    threads = _validate_int(sec, "threads", PARALLEL_FIELDS["threads"], "parallel.threads", line_map, issues, default=None)
+    t_layer = _validate_enum(
+        sec,
+        "threading_layer",
+        PARALLEL_FIELDS["threading_layer"],
+        "parallel.threading_layer",
+        line_map,
+        issues,
+        default="default",
+    ) or "default"
+    min_ch = _validate_int(
+        sec,
+        "min_channels_parallel",
+        PARALLEL_FIELDS["min_channels_parallel"],
+        "parallel.min_channels_parallel",
+        line_map,
+        issues,
+        default=64,
+    )
+    min_rods = _validate_int(
+        sec,
+        "min_rods_parallel",
+        PARALLEL_FIELDS["min_rods_parallel"],
+        "parallel.min_rods_parallel",
+        line_map,
+        issues,
+        default=64,
+    )
+    guard_blas = _validate_bool(
+        sec,
+        "guard_blas_threads",
+        PARALLEL_FIELDS["guard_blas_threads"],
+        "parallel.guard_blas_threads",
+        line_map,
+        issues,
+        default=True,
+    )
+
+    mpi_sec = _extract_section(sec, "mpi", PARALLEL_FIELDS["mpi"], "parallel.mpi", line_map, issues)
+    mpi_cfg = MPIParallelConfig()
+    if mpi_sec:
+        mpi_en = _validate_bool(mpi_sec, "enabled", PARALLEL_MPI_FIELDS["enabled"], "parallel.mpi.enabled", line_map, issues, default=False)
+        mpi_ranks = _validate_int(mpi_sec, "ranks", PARALLEL_MPI_FIELDS["ranks"], "parallel.mpi.ranks", line_map, issues, default=1)
+        mpi_part = _validate_enum(mpi_sec, "partitioner", PARALLEL_MPI_FIELDS["partitioner"], "parallel.mpi.partitioner", line_map, issues, default="auto") or "auto"
+        mpi_lnch = _validate_enum(mpi_sec, "launcher", PARALLEL_MPI_FIELDS["launcher"], "parallel.mpi.launcher", line_map, issues, default="auto") or "auto"
+        mpi_exe = _validate_string(mpi_sec, "executable", PARALLEL_MPI_FIELDS["executable"], "parallel.mpi.executable", line_map, issues, default=None)
+        mpi_wsl = _validate_string(mpi_sec, "wsl_distro", PARALLEL_MPI_FIELDS["wsl_distro"], "parallel.mpi.wsl_distro", line_map, issues, default=None)
+        mpi_hf = _validate_string(mpi_sec, "hostfile", PARALLEL_MPI_FIELDS["hostfile"], "parallel.mpi.hostfile", line_map, issues, default=None)
+        mpi_mb = _validate_string(mpi_sec, "map_by", PARALLEL_MPI_FIELDS["map_by"], "parallel.mpi.map_by", line_map, issues, default=None)
+        mpi_bt = _validate_string(mpi_sec, "bind_to", PARALLEL_MPI_FIELDS["bind_to"], "parallel.mpi.bind_to", line_map, issues, default=None)
+        mpi_over = _validate_bool(mpi_sec, "oversubscribe", PARALLEL_MPI_FIELDS["oversubscribe"], "parallel.mpi.oversubscribe", line_map, issues, default=False)
+        mpi_auto = _validate_bool(mpi_sec, "auto_launch", PARALLEL_MPI_FIELDS["auto_launch"], "parallel.mpi.auto_launch", line_map, issues, default=False)
+        mpi_pvtu = _validate_bool(mpi_sec, "vtk_distributed", PARALLEL_MPI_FIELDS["vtk_distributed"], "parallel.mpi.vtk_distributed", line_map, issues, default=False)
+        mpi_omc = _validate_bool(mpi_sec, "openmc_mpi", PARALLEL_MPI_FIELDS["openmc_mpi"], "parallel.mpi.openmc_mpi", line_map, issues, default=False)
+        mpi_omc_r = _validate_int(mpi_sec, "openmc_ranks", PARALLEL_MPI_FIELDS["openmc_ranks"], "parallel.mpi.openmc_ranks", line_map, issues, default=None)
+        mpi_dak = _validate_bool(mpi_sec, "dakota_mpi", PARALLEL_MPI_FIELDS["dakota_mpi"], "parallel.mpi.dakota_mpi", line_map, issues, default=False)
+
+        extra_args_tuple: tuple[str, ...] = ()
+        if "extra_args" in mpi_sec and mpi_sec["extra_args"] is not None:
+            raw_ea = mpi_sec["extra_args"]
+            if is_banana_token(raw_ea) or not isinstance(raw_ea, Sequence) or isinstance(raw_ea, (str, bytes)):
+                issues.append(
+                    _make_banana_or_invalid_issue(
+                        PARALLEL_MPI_FIELDS["extra_args"],
+                        "parallel.mpi.extra_args",
+                        raw_ea,
+                        "`parallel.mpi.extra_args` must be a YAML list of CLI argument strings.",
+                        line_map,
+                    )
+                )
+            else:
+                extra_args_tuple = tuple(str(x) for x in raw_ea)
+
+        eff_ranks = 1 if mpi_ranks is None else max(int(mpi_ranks), 1)
+        eff_enabled = bool(mpi_en) or eff_ranks > 1 or mode in ("mpi", "hybrid")
+        mpi_cfg = MPIParallelConfig(
+            enabled=eff_enabled,
+            ranks=eff_ranks,
+            partitioner=mpi_part,
+            launcher=mpi_lnch,
+            executable=mpi_exe,
+            wsl_distro=mpi_wsl,
+            hostfile=mpi_hf,
+            map_by=mpi_mb,
+            bind_to=mpi_bt,
+            oversubscribe=bool(mpi_over),
+            extra_args=extra_args_tuple,
+            auto_launch=bool(mpi_auto),
+            vtk_distributed=bool(mpi_pvtu),
+            openmc_mpi=bool(mpi_omc),
+            openmc_ranks=mpi_omc_r,
+            dakota_mpi=bool(mpi_dak),
+        )
+    elif mode in ("mpi", "hybrid"):
+        mpi_cfg = MPIParallelConfig(enabled=True, ranks=1)
+
+    par_cfg = ParallelConfig(
+        mode=mode,
+        threads=threads,
+        threading_layer=t_layer,
+        min_channels_parallel=64 if min_ch is None else int(min_ch),
+        min_rods_parallel=64 if min_rods is None else int(min_rods),
+        guard_blas_threads=True if guard_blas is None else bool(guard_blas),
+        mpi=mpi_cfg,
+    )
+    from dataclasses import replace as _dc_replace
+
+    eff_solver_parallel = bool(solver_cfg.parallel and par_cfg.wants_local_threads)
+    if par_cfg.mode in ("local", "hybrid"):
+        eff_solver_parallel = par_cfg.wants_local_threads
+    merged_solver = _dc_replace(
+        solver_cfg,
+        parallel=eff_solver_parallel,
+        num_threads=par_cfg.threads,
+        threading_layer=par_cfg.threading_layer,
+        min_channels_parallel=par_cfg.min_channels_parallel,
+        min_rods_parallel=par_cfg.min_rods_parallel,
+        guard_blas_threads=par_cfg.guard_blas_threads,
+        mpi_partitioner=par_cfg.mpi.partitioner,
+    )
+    return par_cfg, merged_solver
+
+
 def _parse_limits(
     root: Mapping[str, Any],
     line_map: Mapping[str, int],
@@ -5325,6 +5466,7 @@ def _parse_and_validate_input(
     fluid_in = _parse_fluid(data, line_map, issues)
     fuel_in = _parse_fuel(data, eff_mode, psbt_in, rod_diameter, line_map, issues)
     solver_cfg = _parse_solver(data, eff_mode, line_map, issues)
+    parallel_cfg, solver_cfg = _parse_parallel(data, solver_cfg, line_map, issues)
     limits_in = _parse_limits(data, line_map, issues)
     outputs_in = _parse_outputs(data, line_map, issues)
     transient_in = _parse_transient(data, eff_mode, core_in, line_map, issues, base_dir=base_dir)
@@ -5413,6 +5555,7 @@ def _parse_and_validate_input(
         fluid=fluid_in,
         fuel=fuel_in,
         solver=solver_cfg,
+        parallel=parallel_cfg,
         limits=limits_in,
         outputs=outputs_in,
         transient=transient_in,
@@ -6014,6 +6157,10 @@ def _simulation_input_to_dict(sim: SimulationInput) -> dict[str, Any]:
         "parallel": s.parallel,
         "direct_solver_max_unknowns": s.direct_solver_max_unknowns,
     }
+
+    # Parallel (emit section whenever non-default)
+    if sim.parallel != ParallelConfig():
+        doc["parallel"] = sim.parallel.to_dict()
 
     # Limits
     lm = sim.limits
